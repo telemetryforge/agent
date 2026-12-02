@@ -1,0 +1,22 @@
+# TLS syslog receiver run in a container on the host.
+# Accepts syslog over TLS and writes decoded records to stdout as JSON lines.
+service:
+  log_level: info
+  parsers_file: /fluent-bit/etc/parsers.conf
+
+pipeline:
+  inputs:
+    - name: syslog
+      mode: tcp
+      listen: 0.0.0.0
+      port: 6514
+      parser: syslog-rfc5424
+      tls: on
+      tls.verify: off
+      tls.crt_file: /certs/server.crt
+      tls.key_file: /certs/server.key
+
+  outputs:
+    - name: stdout
+      match: '*'
+      format: json_lines

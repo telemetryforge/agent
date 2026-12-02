@@ -1,0 +1,29 @@
+# Agent configuration under test on the Windows VM:
+# syslog input over plaintext TCP forwarded to a syslog output over TLS.
+# @RECEIVER_PORT@ is substituted by the test before upload.
+service:
+  log_level: info
+  parsers_file: C:\Program Files\telemetryforge-agent\conf\parsers.conf
+
+pipeline:
+  inputs:
+    - name: syslog
+      mode: tcp
+      listen: 0.0.0.0
+      port: 5140
+      parser: syslog-rfc5424
+
+  outputs:
+    - name: syslog
+      match: '*'
+      host: 10.0.2.2
+      port: @RECEIVER_PORT@
+      mode: tcp
+      syslog_format: rfc5424
+      syslog_message_key: message
+      syslog_hostname_key: host
+      syslog_appname_key: ident
+      syslog_procid_key: pid
+      syslog_msgid_key: msgid
+      tls: on
+      tls.verify: off
