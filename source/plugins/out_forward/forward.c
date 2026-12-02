@@ -1209,7 +1209,6 @@ static int forward_config_simple(struct flb_forward *ctx,
 #else
         flb_plg_error(ctx->ins, "unix_path is not supported");
         flb_free(fc);
-        flb_free(ctx);
         return -1;
 #endif /* FLB_HAVE_UNIX_SOCKET */
     }
@@ -1221,7 +1220,6 @@ static int forward_config_simple(struct flb_forward *ctx,
                                        io_flags, ins->tls);
         if (!upstream) {
             flb_free(fc);
-            flb_free(ctx);
             return -1;
         }
         fc->io_write = io_net_write;
@@ -1247,6 +1245,8 @@ static int forward_config_simple(struct flb_forward *ctx,
 
     return 0;
 }
+
+static int cb_forward_exit(void *data, struct flb_config *config);
 
 static int cb_forward_init(struct flb_output_instance *ins,
                            struct flb_config *config, void *data)
@@ -1295,6 +1295,11 @@ static int cb_forward_init(struct flb_output_instance *ins,
     }
     else {
         ret = forward_config_simple(ctx, ins, config);
+    }
+
+    if (ret == -1) {
+        cb_forward_exit(ctx, config);
+        flb_output_set_context(ins, NULL);
     }
 
     return ret;

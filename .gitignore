@@ -6,3 +6,6 @@ gha-creds*.json
 downloads/
 upstream/
 # Trigger rebuild
+
+# Added by ggshield
+.cache_ggshield

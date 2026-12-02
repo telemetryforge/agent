@@ -4274,7 +4274,7 @@ const char *rd_kafka_conf_finalize(rd_kafka_type_t cltype,
                 return "`https.ca.location` must be "
                        "an existing file or directory";
 
-#if !CURL_AT_LEAST_VERSION(7, 77, 0)
+#if LIBCURL_VERSION_NUM < 0x074d00
         if (conf->https.ca_pem)
                 return "`https.ca.pem` requires libcurl 7.77.0 or later";
 #endif

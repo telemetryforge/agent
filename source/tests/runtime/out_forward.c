@@ -1064,6 +1064,8 @@ void flb_test_secure_forward_oversized_pong_reason()
                    "host", "127.0.0.1",
                    "port", port,
                    "shared_key", "secret",
+                   "workers", "1",
+                   "retry_limit", "no_retries",
                    NULL);
 
     ret = flb_start(ctx);
@@ -1209,6 +1211,67 @@ void flb_test_forward_username_without_shared_key()
     flb_destroy(ctx);
 }
 
+void flb_test_forward_invalid_compression()
+{
+    int ret;
+    int in_ffd;
+    int out_ffd;
+    flb_ctx_t *ctx;
+
+    ctx = flb_create();
+    flb_service_set(ctx, "flush", "1", "grace", "1", NULL);
+
+    in_ffd = flb_input(ctx, (char *) "dummy", NULL);
+    TEST_CHECK(in_ffd >= 0);
+    flb_input_set(ctx, in_ffd, "tag", "test", NULL);
+
+    out_ffd = flb_output(ctx, (char *) "forward", NULL);
+    TEST_CHECK(out_ffd >= 0);
+    flb_output_set(ctx, out_ffd,
+                   "match", "test",
+                   "tag", "new.tag",
+                   "compress", "invalid",
+                   NULL);
+
+    ret = flb_start(ctx);
+    TEST_CHECK(ret != 0);
+    if (ret == 0) {
+        flb_stop(ctx);
+    }
+    flb_destroy(ctx);
+}
+
+#ifdef FLB_HAVE_LIBYAML
+void flb_test_forward_invalid_upstream_credentials()
+{
+    int ret;
+    int in_ffd;
+    int out_ffd;
+    flb_ctx_t *ctx;
+
+    ctx = flb_create();
+    flb_service_set(ctx, "flush", "1", "grace", "1", NULL);
+
+    in_ffd = flb_input(ctx, (char *) "dummy", NULL);
+    TEST_CHECK(in_ffd >= 0);
+    flb_input_set(ctx, in_ffd, "tag", "test", NULL);
+
+    out_ffd = flb_output(ctx, (char *) "forward", NULL);
+    TEST_CHECK(out_ffd >= 0);
+    flb_output_set(ctx, out_ffd,
+                   "match", "test",
+                   "upstream", FLB_TESTS_DATA_PATH "/data/forward_invalid_upstream.yaml",
+                   NULL);
+
+    ret = flb_start(ctx);
+    TEST_CHECK(ret != 0);
+    if (ret == 0) {
+        flb_stop(ctx);
+    }
+    flb_destroy(ctx);
+}
+#endif
+
 /* Test list */
 TEST_LIST = {
 #ifdef FLB_HAVE_RECORD_ACCESSOR
@@ -1230,5 +1293,10 @@ TEST_LIST = {
 #endif
     {"forward_username_without_shared_key",
      flb_test_forward_username_without_shared_key },
+    {"forward_invalid_compression", flb_test_forward_invalid_compression },
+#ifdef FLB_HAVE_LIBYAML
+    {"forward_invalid_upstream_credentials",
+     flb_test_forward_invalid_upstream_credentials },
+#endif
     {NULL, NULL}
 };

@@ -102,6 +102,20 @@ RUN tar -xzvf /openssl/openssl-3.5.2.tar.gz -C /openssl
 WORKDIR /openssl/openssl-3.5.2
 RUN ./Configure && make -j "$(getconf _NPROCESSORS_ONLN)" && make install
 
+# CentOS 7's libcurl predates the URL API required by librdkafka.
+ADD --checksum=sha256:8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5 https://curl.se/download/curl-8.23.0.tar.xz /curl/
+RUN mkdir -p /curl/src && tar -xJf /curl/curl-8.23.0.tar.xz -C /curl/src --strip-components=1 && \
+    cmake -S /curl/src -B /curl/build \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/curl \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DBUILD_SHARED_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+        -DCURL_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR=/openssl/openssl-3.5.2 \
+        -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_LIBRARY=/usr/lib64/libz.so \
+        -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF \
+        -DCURL_ZSTD=OFF -DCURL_BROTLI=OFF -DCURL_USE_LIBIDN2=OFF \
+        -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON && \
+    cmake --build /curl/build -j 4 && cmake --install /curl/build
+
 # Build libssh2 from source as static library with -fPIC (required for libgit2)
 ARG LIBSSH2_VER=1.11.1
 WORKDIR /tmp
@@ -152,6 +166,7 @@ RUN PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:$PKG_CON
     -DFLB_JEMALLOC_OPTIONS="$FLB_JEMALLOC_OPTIONS" \
     -DOPENSSL_ROOT_DIR=/openssl/openssl-3.5.2 \
     -DOPENSSL_USE_STATIC_LIBS=On \
+    -DCURL_DIR=/opt/curl/lib64/cmake/CURL \
     -DLIBSSH2_USE_STATIC_LIBS=On \
     -DLIBSSH2_LIBRARY_PATH=/usr/local/lib/libssh2.a \
     -DTELEMETRY_FORGE_AGENT_DISTRO="$TELEMETRY_FORGE_AGENT_DISTRO" \

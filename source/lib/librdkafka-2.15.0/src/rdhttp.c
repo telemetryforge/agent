@@ -248,7 +248,7 @@ static void rd_http_ssl_configure(rd_kafka_t *rk, CURL *hreq_curl) {
                         curl_easy_setopt(hreq_curl, CURLOPT_CAPATH, NULL);
                 }
         } else if (!force_probe && rk->rk_conf.https.ca_pem) {
-#if CURL_AT_LEAST_VERSION(7, 77, 0)
+#if LIBCURL_VERSION_NUM >= 0x074d00
                 struct curl_blob ca_blob = {
                     .data  = rk->rk_conf.https.ca_pem,
                     .len   = strlen(rk->rk_conf.https.ca_pem),
@@ -306,7 +306,7 @@ rd_http_req_init(rd_kafka_t *rk, rd_http_req_t *hreq, const char *url) {
         hreq->hreq_buf = rd_buf_new(1, 1024);
 
         curl_easy_setopt(hreq->hreq_curl, CURLOPT_URL, url);
-#if CURL_AT_LEAST_VERSION(7, 85, 0)
+#if LIBCURL_VERSION_NUM >= 0x075500
         curl_easy_setopt(hreq->hreq_curl, CURLOPT_PROTOCOLS_STR, "http,https");
 #else
         /* As of 06/10/2025 Debian 10 and CentOS Stream 9 ship with
