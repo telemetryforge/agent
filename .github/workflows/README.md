@@ -230,6 +230,9 @@ The main CI/CD pipeline is split across three workflow files based on trigger co
 
 **File:** [`.github/workflows/unit-tests.yaml`](./unit-tests.yaml)
 
+The address sanitiser build compresses debug sections in test executables to
+reduce runner disk usage while retaining debugging information.
+
 **Triggers:**
 
 - Push to `main` and `release/**`

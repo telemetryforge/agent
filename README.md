@@ -117,6 +117,10 @@ cd agent
 ./source/packaging/build.sh -d rockylinux/9
 ```
 
+The AlmaLinux, Rocky Linux, and CentOS 8+ package builders statically link
+libgit2 and libssh2 while using the target's OpenSSL. CentOS 7 also statically
+links a newer libcurl and OpenSSL because its system libcurl is too old.
+
 To build the UBI or distroless containers:
 
 ```bash
