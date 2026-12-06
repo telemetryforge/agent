@@ -103,6 +103,11 @@ static int zstd_uncompress_unknown_size(void *in_data, size_t in_len, void **out
             return -1;
         }
 
+        /* check if we have finished */
+        if (ret == 0) {
+            break;
+        }
+
         /* check if we need more space */
         if (output.pos == out_size) {
             if (out_size >= FLB_ZSTD_DECOMPRESS_MAX) {
@@ -125,11 +130,6 @@ static int zstd_uncompress_unknown_size(void *in_data, size_t in_len, void **out
             buf = tmp;
             output.dst = buf;
             output.size = out_size;
-        }
-
-        /* check if we have finished */
-        if (ret == 0) {
-            break;
         }
     }
 

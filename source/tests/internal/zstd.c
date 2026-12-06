@@ -164,6 +164,89 @@ static void test_decompress_unknown_size()
     flb_free(decompressed_data);
 }
 
+static void test_decompress_unknown_size_limit()
+{
+    const size_t limit = 100 * 1024 * 1024;
+    const size_t lengths[] = {limit, limit + 1};
+    ZSTD_CCtx *cctx;
+    char *input;
+    void *compressed;
+    void *decompressed;
+    size_t bound;
+    size_t compressed_len;
+    size_t decompressed_len;
+    size_t result;
+    size_t i;
+    int checksum;
+    int ret;
+
+    input = flb_malloc(limit + 1);
+    if (!TEST_CHECK(input != NULL)) {
+        return;
+    }
+    memset(input, 'A', limit + 1);
+
+    bound = ZSTD_compressBound(limit + 1);
+    compressed = flb_malloc(bound);
+    if (!TEST_CHECK(compressed != NULL)) {
+        flb_free(input);
+        return;
+    }
+
+    cctx = ZSTD_createCCtx();
+    if (!TEST_CHECK(cctx != NULL)) {
+        flb_free(compressed);
+        flb_free(input);
+        return;
+    }
+
+    result = ZSTD_CCtx_setParameter(cctx, ZSTD_c_contentSizeFlag, 0);
+    if (!TEST_CHECK(!ZSTD_isError(result))) {
+        goto cleanup;
+    }
+
+    for (checksum = 0; checksum <= 1; checksum++) {
+        result = ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, checksum);
+        if (!TEST_CHECK(!ZSTD_isError(result))) {
+            goto cleanup;
+        }
+
+        for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+            compressed_len = ZSTD_compress2(cctx, compressed, bound,
+                                            input, lengths[i]);
+            if (!TEST_CHECK(!ZSTD_isError(compressed_len))) {
+                goto cleanup;
+            }
+            TEST_CHECK(ZSTD_getFrameContentSize(compressed, compressed_len) ==
+                       ZSTD_CONTENTSIZE_UNKNOWN);
+
+            decompressed = NULL;
+            decompressed_len = 0;
+            ret = flb_zstd_uncompress(compressed, compressed_len,
+                                      &decompressed, &decompressed_len);
+            if (lengths[i] == limit) {
+                TEST_CHECK(ret == 0);
+                if (TEST_CHECK(decompressed != NULL)) {
+                    TEST_CHECK(decompressed_len == limit);
+                    if (decompressed_len == limit) {
+                        TEST_CHECK(memcmp(decompressed, input, limit) == 0);
+                    }
+                }
+            }
+            else {
+                TEST_CHECK(ret != 0);
+                TEST_CHECK(decompressed == NULL);
+            }
+            flb_free(decompressed);
+        }
+    }
+
+cleanup:
+    ZSTD_freeCCtx(cctx);
+    flb_free(compressed);
+    flb_free(input);
+}
+
 static void append_to_context(struct flb_decompression_context *ctx, const void *data, size_t size)
 {
     uint8_t *append_ptr;
@@ -359,6 +442,7 @@ TEST_LIST = {
     { "decompress_invalid_data",        test_decompress_invalid_data },
     { "compress_decompress_large_data", test_compress_decompress_large_data },
     { "decompress_unknown_size",        test_decompress_unknown_size },
+    { "decompress_unknown_size_limit",  test_decompress_unknown_size_limit },
     { "streaming_decompress_multi_chunk", test_zstd_streaming_decompress_multi_chunk },
     { "streaming_decompress_corrupted_data", test_zstd_streaming_decompress_corrupted_data },
     { NULL, NULL }
