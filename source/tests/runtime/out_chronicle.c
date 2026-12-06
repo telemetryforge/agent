@@ -578,6 +578,49 @@ void test_format_partially_suceeded_records()
     flb_destroy(ctx);
 }
 
+static void test_invalid_label(const char *value)
+{
+    flb_ctx_t *ctx;
+    int in_ffd;
+    int out_ffd;
+    int ret;
+
+    ctx = flb_create();
+    if (!TEST_CHECK(ctx != NULL)) {
+        return;
+    }
+    flb_service_set(ctx, "log_level", "error", NULL);
+
+    in_ffd = flb_input(ctx, (char *) "lib", NULL);
+    TEST_CHECK(in_ffd >= 0);
+    out_ffd = flb_output(ctx, (char *) "chronicle", NULL);
+    TEST_CHECK(out_ffd >= 0);
+    flb_output_set(ctx, out_ffd,
+                   "match", "*",
+                   "customer_id", "test-customer",
+                   "project_id", "TESTING_FORMAT",
+                   "log_type", "TEST_LOG",
+                   "label", value,
+                   NULL);
+    flb_output_set_test(ctx, out_ffd, "formatter",
+                        cb_check_format_namespace_and_labels, NULL, NULL);
+
+    ret = flb_start(ctx);
+    TEST_CHECK(ret != 0);
+    if (ret == 0) {
+        flb_stop(ctx);
+    }
+    flb_destroy(ctx);
+}
+
+static void test_invalid_label_values()
+{
+    test_invalid_label("empty \"\"");
+    test_invalid_label("empty ''");
+    test_invalid_label("invalid $");
+    test_invalid_label("invalid prefix$");
+}
+
 TEST_LIST = {
     { "format_no_log_key",           test_format_no_log_key },
     { "format_with_log_key_found",   test_format_with_log_key_found },
@@ -588,5 +631,6 @@ TEST_LIST = {
     { "format_namespace_fallback_and_missing_label",
       test_format_namespace_fallback_and_missing_label },
     { "format_split_on_metadata_change", test_format_split_on_metadata_change },
+    { "invalid_label_values", test_invalid_label_values },
     { NULL, NULL }
 };

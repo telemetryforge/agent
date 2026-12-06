@@ -68,7 +68,9 @@ static int chronicle_label_add(struct flb_chronicle *ctx,
 {
     struct flb_chronicle_label *label;
 
-    if (key == NULL || key_len == 0 || value == NULL) {
+    if (key == NULL || key_len == 0 || value == NULL || value_len == 0 ||
+        (value_len == 2 && (value[0] == '"' || value[0] == '\'') &&
+         value[1] == value[0])) {
         flb_plg_error(ctx->ins, "label requires a non-empty key and value");
         return -1;
     }
@@ -94,9 +96,13 @@ static int chronicle_label_add(struct flb_chronicle *ctx,
 
     if (memchr(value, '$', value_len) != NULL) {
         label->ra = flb_ra_create(label->value, FLB_FALSE);
-        if (!label->ra) {
+        if (!label->ra || mk_list_is_empty(&label->ra->list) == 0 ||
+            label->value[value_len - 1] == '$') {
             flb_plg_error(ctx->ins, "invalid label record accessor '%s'",
                           label->value);
+            if (label->ra) {
+                flb_ra_destroy(label->ra);
+            }
             flb_sds_destroy(label->key);
             flb_sds_destroy(label->value);
             flb_free(label);
