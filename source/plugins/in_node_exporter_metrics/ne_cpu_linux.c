@@ -135,7 +135,7 @@ static int cpu_thermal_update(struct flb_ne *ctx, uint64_t ts)
                                                  "thermal_throttle",
                                                  "core_throttle_count",
                                                  &core_throttle_count,
-                                                 FLB_LOG_DEBUG);
+                                                 FLB_LOG_TRACE);
         if (ret != 0) {
             flb_plg_debug(ctx->ins,
                           "CPU is missing core_throttle_count: %s",
@@ -157,7 +157,7 @@ static int cpu_thermal_update(struct flb_ne *ctx, uint64_t ts)
                                                  "thermal_throttle",
                                                  "package_throttle_count",
                                                  &package_throttle_count,
-                                                 FLB_LOG_DEBUG);
+                                                 FLB_LOG_TRACE);
         if (ret != 0) {
             flb_plg_debug(ctx->ins,
                           "CPU is missing package_throttle_count: %s",
