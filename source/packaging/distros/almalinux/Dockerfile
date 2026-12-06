@@ -145,10 +145,11 @@ ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
 # Docker context must be the base of the repo
 WORKDIR /source/fluent-bit/
-COPY . ./
-
+COPY packaging/build-static-git2.sh ./packaging/build-static-git2.sh
 RUN /bin/bash packaging/build-static-git2.sh
 ENV PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
+
+COPY . ./
 
 WORKDIR /source/fluent-bit/build/
 ARG CMAKE_INSTALL_PREFIX=/opt/telemetryforge-agent/
