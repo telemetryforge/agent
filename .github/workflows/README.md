@@ -634,6 +634,7 @@ get-metadata:
 - `version` - Version to build
 - `ref` - Git reference to checkout
 - `nightly-build-info` - Nightly build information
+- `run-tests` - Run CentOS 6 package checks (default: true)
 - `dockerhub-username` - Docker Hub username
 
 **Secrets:**
@@ -676,6 +677,7 @@ get-metadata:
 - `version` - Version to build
 - `ref` - Git reference to checkout
 - `nightly-build-info` - Nightly build information
+- `run-tests` - Run Windows event log tests (default: true)
 
 **Jobs:**
 
@@ -687,6 +689,7 @@ get-metadata:
 - vcpkg for dependency management
 - Static linking
 - CMake 3.31.6
+- Windows event log runtime regression tests, except for tagged builds
 - NSIS for installer creation
 - Multiple package formats (EXE, MSI, ZIP)
 
@@ -708,6 +711,7 @@ get-metadata:
 - `version` - Version to build
 - `ref` - Git reference to checkout
 - `nightly-build-info` - Nightly build information
+- `run-tests` - Reserved for package build tests (default: true; currently unused)
 
 **Jobs:**
 

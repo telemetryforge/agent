@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ""
+      run-tests:
+        description: Run package build tests after packaging.
+        required: false
+        type: boolean
+        default: true
 
 env:
   # Set once from repo variable or override here for testing
@@ -207,7 +212,18 @@ jobs:
       - name: Build hardened Fluent Bit packages
         run: |
           cmake --build .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cpack
+        working-directory: source/build
+
+      - name: Test Windows event log input
+        if: ${{ inputs.run-tests }}
+        run: |
+          cmake -DFLB_TESTS_RUNTIME=On .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build . --target flb-rt-in_winevtlog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --output-on-failure --no-tests=error -R '^flb-rt-in_winevtlog$'
         working-directory: source/build
 
       - name: Debug build output

@@ -57,6 +57,7 @@ jobs:
       ref: ${{ github.ref }}
       target-matrix: ${{ needs.get-meta.outputs.linux-targets }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      run-tests: ${{ github.ref_type != 'tag' }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
       dockerhub-token: ${{ secrets.DOCKERHUB_PUBLIC_READ_TOKEN }}
@@ -71,6 +72,7 @@ jobs:
       version: ${{ needs.get-meta.outputs.version }}
       ref: ${{ github.ref }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      run-tests: ${{ github.ref_type != 'tag' }}
 
   build-macos:
     uses: ./.github/workflows/call-build-macos-packages.yaml
@@ -82,6 +84,7 @@ jobs:
       version: ${{ needs.get-meta.outputs.version }}
       ref: ${{ github.ref }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      run-tests: ${{ github.ref_type != 'tag' }}
 
   test-containers:
     name: Test container images
