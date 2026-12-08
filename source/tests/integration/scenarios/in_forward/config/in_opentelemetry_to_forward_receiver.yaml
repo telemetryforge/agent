@@ -10,6 +10,7 @@ pipeline:
       port: ${FLUENT_BIT_TEST_LISTENER_PORT}
       http2: off
       tls: off
+      profiles_support: true
 
   outputs:
     - name: forward
