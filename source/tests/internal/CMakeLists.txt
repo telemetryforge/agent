@@ -43,6 +43,7 @@ set(UNIT_TESTS_FILES
   parser_regex.c
   parser_logfmt.c
   env.c
+  oauth2.c
   log.c
   log_event_decoder.c
   log_event_encoder.c
