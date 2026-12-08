@@ -36,6 +36,8 @@
 #include <stdio.h>
 #include <msgpack.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <time.h>
 
 /* Merge status used by merge_log_handler() */
 #define MERGE_NONE        0 /* merge unescaped string in temporary buffer */
@@ -52,8 +54,21 @@ pthread_t background_thread;
 struct task_args *task_args = {0};
 struct mk_event_loop *evl;
 
+/*
+ * Shutdown coordination for the refresh thread: the thread waits on the
+ * condition between refresh cycles so exit can wake it and join without
+ * pthread_cancel(), which could interrupt an in-flight HTTP request at a
+ * cancellation point and leak the client and connection.
+ */
+static pthread_mutex_t pod_service_stop_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pod_service_stop_cond = PTHREAD_COND_INITIALIZER;
+static int pod_service_stop = FLB_FALSE;
+
 void *update_pod_service_map(void *arg)
 {
+    int ret;
+    struct timespec deadline;
+
     flb_engine_evl_init();
     evl = mk_event_loop_create(256);
     if (evl == NULL) {
@@ -62,11 +77,30 @@ void *update_pod_service_map(void *arg)
         return NULL;
     }
     flb_engine_evl_set(evl);
-    while (1) {
+
+    pthread_mutex_lock(&pod_service_stop_mutex);
+    while (!pod_service_stop) {
+        pthread_mutex_unlock(&pod_service_stop_mutex);
+
         fetch_pod_service_map(task_args->ctx,task_args->api_server_url,&metadata_mutex);
         flb_plg_debug(task_args->ctx->ins, "Updating pod to service map after %d seconds", task_args->ctx->aws_pod_service_map_refresh_interval);
-        sleep(task_args->ctx->aws_pod_service_map_refresh_interval);
+
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += task_args->ctx->aws_pod_service_map_refresh_interval;
+
+        pthread_mutex_lock(&pod_service_stop_mutex);
+        while (!pod_service_stop) {
+            ret = pthread_cond_timedwait(&pod_service_stop_cond,
+                                         &pod_service_stop_mutex,
+                                         &deadline);
+            if (ret == ETIMEDOUT) {
+                break;
+            }
+        }
     }
+    pthread_mutex_unlock(&pod_service_stop_mutex);
+
+    return NULL;
 }
 
 static int get_stream(msgpack_object_map map)
@@ -817,12 +851,18 @@ static int cb_kube_exit(void *data, struct flb_config *config)
     /*
      * Stop the pod service map refresh thread before destroying the
      * context: the thread dereferences the hash table, upstream and TLS
-     * state owned by it.
+     * state owned by it. Signal the stop flag and join instead of
+     * cancelling so an in-flight refresh unwinds normally.
      */
     if (background_thread) {
-        pthread_cancel(background_thread);
+        pthread_mutex_lock(&pod_service_stop_mutex);
+        pod_service_stop = FLB_TRUE;
+        pthread_cond_signal(&pod_service_stop_cond);
+        pthread_mutex_unlock(&pod_service_stop_mutex);
+
         pthread_join(background_thread, NULL);
         background_thread = 0;
+        pod_service_stop = FLB_FALSE;
     }
 
     flb_kube_conf_destroy(ctx);
