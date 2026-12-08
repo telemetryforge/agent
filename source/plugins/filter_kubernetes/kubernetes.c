@@ -813,12 +813,19 @@ static int cb_kube_exit(void *data, struct flb_config *config)
     struct flb_kube *ctx;
 
     ctx = data;
-    
-    flb_kube_conf_destroy(ctx);
+
+    /*
+     * Stop the pod service map refresh thread before destroying the
+     * context: the thread dereferences the hash table, upstream and TLS
+     * state owned by it.
+     */
     if (background_thread) {
         pthread_cancel(background_thread);
         pthread_join(background_thread, NULL);
+        background_thread = 0;
     }
+
+    flb_kube_conf_destroy(ctx);
     pthread_mutex_destroy(&metadata_mutex);
 
     if (task_args) {
