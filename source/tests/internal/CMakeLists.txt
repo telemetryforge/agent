@@ -44,7 +44,6 @@ set(UNIT_TESTS_FILES
   parser_regex.c
   parser_logfmt.c
   env.c
-  oauth2.c
   log.c
   log_event_decoder.c
   log_event_encoder.c
@@ -67,6 +66,7 @@ if(FLB_TLS)
   set(UNIT_TESTS_FILES
     ${UNIT_TESTS_FILES}
     upstream_tls.c
+    oauth2.c
     )
 endif()
 
