@@ -259,7 +259,7 @@ static inline int prepare_destroy_conn_safe(struct flb_connection *connection)
     return result;
 }
 
-static int destroy_conn(struct flb_connection *connection)
+static int destroy_conn(struct flb_connection *connection, int force)
 {
     /*
      * Delay the destruction if the connection is still marked busy or if
@@ -271,9 +271,14 @@ static int destroy_conn(struct flb_connection *connection)
      *
      * The connection stays in the destroy_queue and is retried on the next
      * pending-destroy sweep, by which point the event has been drained.
+     *
+     * Terminal downstream teardown performs no later sweep, so it forces
+     * the release: a busy connection (e.g. an accept parked in a plugin
+     * coroutine) would otherwise leak along with its descriptor.
      */
-    if (connection->busy_flag ||
-        !mk_list_entry_is_orphan(&connection->event._priority_head)) {
+    if (force == FLB_FALSE &&
+        (connection->busy_flag ||
+         !mk_list_entry_is_orphan(&connection->event._priority_head))) {
         return 0;
     }
 
@@ -426,7 +431,7 @@ void flb_downstream_destroy(struct flb_downstream *stream)
                 mk_list_del(&connection->event._priority_head);
             }
 
-            destroy_conn(connection);
+            destroy_conn(connection, FLB_TRUE);
         }
 
         /* If the simulated UDP connection reference is set then
@@ -563,7 +568,7 @@ int flb_downstream_conn_pending_destroy(struct flb_downstream *stream)
     mk_list_foreach_safe(head, tmp, &stream->destroy_queue) {
         connection = mk_list_entry(head, struct flb_connection, _head);
 
-        destroy_conn(connection);
+        destroy_conn(connection, FLB_FALSE);
     }
 
     flb_stream_release_lock(&stream->base);
