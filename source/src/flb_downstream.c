@@ -274,7 +274,8 @@ static int destroy_conn(struct flb_connection *connection, int force)
      *
      * Terminal downstream teardown performs no later sweep, so it forces
      * the release: a busy connection (e.g. an accept parked in a plugin
-     * coroutine) would otherwise leak along with its descriptor.
+     * coroutine) would otherwise leak its memory; the descriptor itself
+     * is already closed by prepare_destroy_conn().
      */
     if (force == FLB_FALSE &&
         (connection->busy_flag ||
