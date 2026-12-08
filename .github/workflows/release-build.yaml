@@ -305,9 +305,12 @@ jobs:
           destination: fluentdo-agent-release/${{ needs.get-meta.outputs.version }}/
 
   update-docs:
-    # Always run
+    # Wait for image promotion: the docs workflow runs security scans against
+    # the top-level ghcr.io/telemetryforge/agent image, which only exists once
+    # copy-common-images has promoted it (see #408).
     needs:
       - get-meta
+      - build-image
     permissions:
       contents: read
       pull-requests: write
