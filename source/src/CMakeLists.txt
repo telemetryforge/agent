@@ -178,6 +178,7 @@ if(FLB_TLS)
     ${src}
     "tls/flb_tls.c"
     "flb_oauth2.c"
+    "flb_oauth2_jwt.c"
     )
 
   # Make sure our output targets links to the TLS library
@@ -385,6 +386,12 @@ if(FLB_PROCESSOR_DEDUP)
     )
 endif()
 
+# ripser
+if(FLB_RIPSER)
+  add_subdirectory(ripser)
+endif()
+
+
 # WAMRC compiler
 if(FLB_WAMRC)
   add_subdirectory(wamrc)
@@ -479,6 +486,16 @@ set(FLB_DEPS
   ${ROCKSDB_TARGET}
   )
 endif()
+
+# Ripser
+if(FLB_RIPSER)
+set(FLB_DEPS
+  ${FLB_DEPS}
+  ripser-static
+  flb-ripser-wrapper-static
+  )
+endif()
+
 
 # AWS specific
 if(FLB_AWS)

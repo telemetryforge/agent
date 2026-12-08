@@ -31,6 +31,7 @@ FLB_RT_CORE_TEST(FLB_DOWNSTREAM_ACCEPT_TIMEOUT "core_accept_timeout.c")
 if(NOT FLB_SYSTEM_WINDOWS)
   FLB_RT_CORE_TEST(FLB_CORE_SHUTDOWN_SPIN   "core_shutdown_spin.c")
 endif()
+FLB_RT_CORE_TEST(1 "http_client_chunked.c")
 
 
 # Input Plugins
@@ -84,6 +85,10 @@ if(FLB_IN_LIB AND FLB_OUT_HTTP AND FLB_OUT_NULL AND FLB_IN_STORAGE_BACKLOG)
   FLB_RT_TEST(FLB_IN_STORAGE_BACKLOG "in_storage_backlog.c")
 endif()
 
+if(FLB_IN_LIB AND FLB_OUT_HTTP AND FLB_OUT_NULL AND FLB_IN_STORAGE_BACKLOG)
+  FLB_RT_TEST(FLB_IN_STORAGE_BACKLOG "in_storage_backlog.c")
+endif()
+
 if(FLB_IN_EBPF)
     # Define common variables
     set(EBPF_TEST_INCLUDE_DIRS
@@ -91,7 +96,7 @@ if(FLB_IN_EBPF)
     )
 
     set(EBPF_TEST_LINK_LIBS
-        fluent-bit-static
+        ${FLB_TEST_LINK_LIBRARY}
         ${CMAKE_THREAD_LIBS_INIT}
         ${SYSTEMD_LIB}
         -lbpf
@@ -169,13 +174,13 @@ if(FLB_IN_EBPF)
         "../../plugins/in_ebpf/traces/sched/handler.c"
     )
 
-    add_dependencies(flb-rt-in_ebpf_bind_handler fluent-bit-static)
-    add_dependencies(flb-rt-in_ebpf_signal_handler fluent-bit-static)
-    add_dependencies(flb-rt-in_ebpf_malloc_handler fluent-bit-static)
-    add_dependencies(flb-rt-in_ebpf_tcp_handler fluent-bit-static)
-    add_dependencies(flb-rt-in_ebpf_exec_handler fluent-bit-static)
-    add_dependencies(flb-rt-in_ebpf_openssl_handler fluent-bit-static)
-    add_dependencies(flb-rt-in_ebpf_sched_handler fluent-bit-static)
+    add_dependencies(flb-rt-in_ebpf_bind_handler ${FLB_TEST_LINK_LIBRARY})
+    add_dependencies(flb-rt-in_ebpf_signal_handler ${FLB_TEST_LINK_LIBRARY})
+    add_dependencies(flb-rt-in_ebpf_malloc_handler ${FLB_TEST_LINK_LIBRARY})
+    add_dependencies(flb-rt-in_ebpf_tcp_handler ${FLB_TEST_LINK_LIBRARY})
+    add_dependencies(flb-rt-in_ebpf_exec_handler ${FLB_TEST_LINK_LIBRARY})
+    add_dependencies(flb-rt-in_ebpf_openssl_handler ${FLB_TEST_LINK_LIBRARY})
+    add_dependencies(flb-rt-in_ebpf_sched_handler ${FLB_TEST_LINK_LIBRARY})
 
 endif()
 
@@ -281,9 +286,9 @@ if (FLB_PROCESSOR_CONTENT_MODIFIER)
   FLB_RT_TEST(FLB_PROCESSOR_CONTENT_MODIFIER "processor_content_modifier.c")
 endif()
 
-if (FLB_IN_DUMMY AND FLB_IN_FLUENTBIT_METRICS AND FLB_OUT_LIB AND
-    FLB_OUT_STDOUT AND FLB_FILTER_LUA)
-  FLB_RT_CORE_TEST(ON "processor_output_counters.c")
+if (FLB_PROCESSOR_CUMULATIVE_TO_DELTA)
+  FLB_RT_TEST(FLB_PROCESSOR_CUMULATIVE_TO_DELTA
+              "processor_cumulative_to_delta.c")
 endif()
 
 if (FLB_PROCESSOR_CUMULATIVE_TO_DELTA)
@@ -347,7 +352,7 @@ foreach(source_file ${CHECK_PROGRAMS})
       target_compile_options(${source_file_we} PRIVATE /Zc:preprocessor)
     endif()
     target_link_libraries(${source_file_we}
-      fluent-bit-static
+      ${FLB_TEST_LINK_LIBRARY}
       ${CMAKE_THREAD_LIBS_INIT}
       ${SYSTEMD_LIB}
       )
