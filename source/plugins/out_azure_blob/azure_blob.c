@@ -2440,7 +2440,12 @@ static int cb_worker_exit(void *data, struct flb_config *config)
     struct worker_info *info;
     struct flb_azure_blob *ctx = data;
 
-    flb_plg_info(ctx->ins, "initializing worker");
+    /* The instance never initialized (e.g. dry run or failed start) */
+    if (ctx == NULL) {
+        return 0;
+    }
+
+    flb_plg_debug(ctx->ins, "tearing down worker");
 
     info = FLB_TLS_GET(worker_info);
     if (info != NULL) {
