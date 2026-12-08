@@ -231,6 +231,11 @@ int cb_nats_exit(void *data, struct flb_config *config)
     (void) config;
     struct flb_out_nats_config *ctx = data;
 
+    /* The instance never initialized (e.g. dry run or failed start) */
+    if (ctx == NULL) {
+        return 0;
+    }
+
     flb_upstream_destroy(ctx->u);
     flb_free(ctx);
 
