@@ -537,6 +537,13 @@ int flb_oauth2_parse_json_response(const char *json_data, size_t json_size,
             }
         }
         else if (key_cmp(key, key_len, "expires_in") == 0) {
+            /*
+             * Invalidate any value parsed from an earlier duplicate key
+             * first: an invalid duplicate must reject the response
+             * instead of silently keeping the earlier value.
+             */
+            new_expires_in = 0;
+
             if (val_len <= 0 || val_len >= sizeof(tmp_num)) {
                 break;
             }
@@ -564,11 +571,6 @@ int flb_oauth2_parse_json_response(const char *json_data, size_t json_size,
              * refreshes.
              */
             if (parsed_expires_in > FLB_OAUTH2_MAX_EXPIRES_IN) {
-                /*
-                 * Discard any value parsed from an earlier duplicate key
-                 * so the whole response is rejected.
-                 */
-                new_expires_in = 0;
                 break;
             }
 
