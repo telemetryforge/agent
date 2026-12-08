@@ -656,7 +656,7 @@ static int validate_auth_header(struct flb_splunk *ctx, struct mk_http_request *
         mk_list_foreach(head, &ctx->auth_tokens) {
             splunk_token = mk_list_entry(head, struct flb_splunk_tokens, _head);
             if (flb_sds_len(authorization) != splunk_token->length) {
-                ret = SPLUNK_AUTH_UNAUTHORIZED;
+                ret = SPLUNK_AUTH_INVALID_AUTHORIZATION;
                 continue;
             }
 
@@ -669,7 +669,7 @@ static int validate_auth_header(struct flb_splunk *ctx, struct mk_http_request *
             }
         }
 
-        ret = SPLUNK_AUTH_UNAUTHORIZED;
+        ret = SPLUNK_AUTH_INVALID_AUTHORIZATION;
         flb_sds_destroy(authorization);
         return ret;
     }
@@ -989,7 +989,7 @@ int splunk_prot_handle(struct flb_splunk *ctx, struct splunk_conn *conn,
         if (ret == SPLUNK_AUTH_MISSING_CRED) {
             flb_plg_warn(ctx->ins, "missing credentials in request headers");
         }
-        else if (ret == SPLUNK_AUTH_UNAUTHORIZED) {
+        else if (ret == SPLUNK_AUTH_INVALID_AUTHORIZATION) {
             flb_plg_warn(ctx->ins, "wrong credentials in request headers");
         }
 
@@ -1203,6 +1203,12 @@ static int send_json_message_response_ng(struct flb_http_response *response,
     else if (http_status == 400) {
         flb_http_response_set_message(response, "Bad Request");
     }
+    else if (http_status == 401) {
+        flb_http_response_set_message(response, "Unauthorized");
+    }
+    else if (http_status == 403) {
+        flb_http_response_set_message(response, "Forbidden");
+    }
 
     flb_http_response_set_header(response,
                                 "content-type", 0,
@@ -1250,7 +1256,12 @@ static int validate_auth_header_ng(struct flb_splunk *ctx, struct flb_http_reque
             }
         }
 
-        return SPLUNK_AUTH_UNAUTHORIZED;
+        if (strncasecmp(auth_header, "Splunk ", 7) == 0 &&
+            strlen(auth_header) > 7) {
+            return SPLUNK_AUTH_INVALID_TOKEN;
+        }
+
+        return SPLUNK_AUTH_INVALID_AUTHORIZATION;
     }
     else {
         return SPLUNK_AUTH_MISSING_CRED;
@@ -1388,12 +1399,19 @@ int splunk_prot_handle_ng(struct flb_http_request *request,
     ret = validate_auth_header_ng(context, request);
 
     if (ret < 0) {
-        send_response_ng(response, 401, "error: unauthorized\n");
-
         if (ret == SPLUNK_AUTH_MISSING_CRED) {
+            send_json_message_response_ng(response, 401,
+                                          "{\"text\":\"Token is required\",\"code\":2}");
             flb_plg_warn(context->ins, "missing credentials in request headers");
         }
-        else if (ret == SPLUNK_AUTH_UNAUTHORIZED) {
+        else if (ret == SPLUNK_AUTH_INVALID_AUTHORIZATION) {
+            send_json_message_response_ng(response, 401,
+                                          "{\"text\":\"Invalid authorization\",\"code\":3}");
+            flb_plg_warn(context->ins, "invalid authorization in request headers");
+        }
+        else if (ret == SPLUNK_AUTH_INVALID_TOKEN) {
+            send_json_message_response_ng(response, 403,
+                                          "{\"text\":\"Invalid token\",\"code\":4}");
             flb_plg_warn(context->ins, "wrong credentials in request headers");
         }
 

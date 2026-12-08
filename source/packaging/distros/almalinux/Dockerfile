@@ -145,6 +145,10 @@ ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
 # Docker context must be the base of the repo
 WORKDIR /source/fluent-bit/
+COPY packaging/build-static-git2.sh ./packaging/build-static-git2.sh
+RUN /bin/bash packaging/build-static-git2.sh
+ENV PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
+
 COPY . ./
 
 WORKDIR /source/fluent-bit/build/
@@ -155,6 +159,7 @@ RUN cmake -DCMAKE_INSTALL_PREFIX="$CMAKE_INSTALL_PREFIX" \
     -DCMAKE_INSTALL_SYSCONFDIR="$CMAKE_INSTALL_SYSCONFDIR" \
     -DFLB_NIGHTLY_BUILD="$FLB_NIGHTLY_BUILD" \
     -DFLB_JEMALLOC_OPTIONS="$FLB_JEMALLOC_OPTIONS" \
+    -DLIBSSH2_USE_STATIC_LIBS=On \
     -DTELEMETRY_FORGE_AGENT_DISTRO="$TELEMETRY_FORGE_AGENT_DISTRO" \
     -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE="$TELEMETRY_FORGE_AGENT_PACKAGE_TYPE" \
     ../

@@ -286,6 +286,7 @@ check_symbol_exists(accept4 "sys/socket.h" HAVE_ACCEPT4)
 # Core dependencies
 if(FLB_SYSTEM_WINDOWS)
   set(FLB_DEPS
+    ${FLB_DEPS}
     "ws2_32.lib"
     "crypt32.lib"
     "Bcrypt.lib"
@@ -293,7 +294,6 @@ if(FLB_SYSTEM_WINDOWS)
     "winhttp.lib"
     "rpcrt4.lib"
     ZLIB::ZLIB
-    "pcre.lib"
     )
 else()
   set(FLB_DEPS

@@ -118,9 +118,9 @@ static int cpufreq_update(struct flb_ne *ctx)
         cpu_id++;
 
         /* node_cpu_frequency_hertz */
-        ret = ne_utils_file_read_uint64(ctx->path_sysfs,
-                                        entry->str, "cpufreq", "cpuinfo_cur_freq",
-                                        &val);
+        ret = ne_utils_file_read_uint64_at_level(ctx, ctx->path_sysfs,
+                                                 entry->str, "cpufreq", "cpuinfo_cur_freq",
+                                                 &val, FLB_LOG_DEBUG);
         if (ret == 0) {
             cmt_gauge_set(ctx->cpu_freq_hertz, ts,
                           (double) (val * 1000.0),
@@ -128,9 +128,9 @@ static int cpufreq_update(struct flb_ne *ctx)
         }
 
         /* node_cpu_frequency_max_hertz */
-        ret = ne_utils_file_read_uint64(ctx->path_sysfs,
-                                        entry->str, "cpufreq", "cpuinfo_max_freq",
-                                        &val);
+        ret = ne_utils_file_read_uint64_at_level(ctx, ctx->path_sysfs,
+                                                 entry->str, "cpufreq", "cpuinfo_max_freq",
+                                                 &val, FLB_LOG_DEBUG);
         if (ret == 0) {
             cmt_gauge_set(ctx->cpu_freq_max_hertz, ts,
                           (double) (val * 1000.0),
@@ -138,9 +138,9 @@ static int cpufreq_update(struct flb_ne *ctx)
         }
 
         /* node_cpu_frequency_min_hertz */
-        ret = ne_utils_file_read_uint64(ctx->path_sysfs,
-                                        entry->str, "cpufreq", "cpuinfo_min_freq",
-                                        &val);
+        ret = ne_utils_file_read_uint64_at_level(ctx, ctx->path_sysfs,
+                                                 entry->str, "cpufreq", "cpuinfo_min_freq",
+                                                 &val, FLB_LOG_DEBUG);
         if (ret == 0) {
             cmt_gauge_set(ctx->cpu_freq_min_hertz, ts,
                           (double) (val * 1000.0),
@@ -149,9 +149,9 @@ static int cpufreq_update(struct flb_ne *ctx)
 
 
         /* node_cpu_scaling_frequency_hertz */
-        ret = ne_utils_file_read_uint64(ctx->path_sysfs,
-                                        entry->str, "cpufreq", "scaling_cur_freq",
-                                        &val);
+        ret = ne_utils_file_read_uint64_at_level(ctx, ctx->path_sysfs,
+                                                 entry->str, "cpufreq", "scaling_cur_freq",
+                                                 &val, FLB_LOG_DEBUG);
         if (ret == 0) {
             cmt_gauge_set(ctx->cpu_scaling_freq_hertz, ts,
                           ((double) val) * 1000.0,
@@ -159,9 +159,9 @@ static int cpufreq_update(struct flb_ne *ctx)
         }
 
         /* node_cpu_scaling_frequency_max_hertz */
-        ret = ne_utils_file_read_uint64(ctx->path_sysfs,
-                                        entry->str, "cpufreq", "scaling_max_freq",
-                                        &val);
+        ret = ne_utils_file_read_uint64_at_level(ctx, ctx->path_sysfs,
+                                                 entry->str, "cpufreq", "scaling_max_freq",
+                                                 &val, FLB_LOG_DEBUG);
         if (ret == 0) {
             cmt_gauge_set(ctx->cpu_scaling_freq_max_hertz, ts,
                           (double) (val * 1000.0),
@@ -169,9 +169,9 @@ static int cpufreq_update(struct flb_ne *ctx)
         }
 
         /* node_cpu_frequency_min_hertz */
-        ret = ne_utils_file_read_uint64(ctx->path_sysfs,
-                                        entry->str, "cpufreq", "scaling_min_freq",
-                                        &val);
+        ret = ne_utils_file_read_uint64_at_level(ctx, ctx->path_sysfs,
+                                                 entry->str, "cpufreq", "scaling_min_freq",
+                                                 &val, FLB_LOG_DEBUG);
         if (ret == 0) {
             cmt_gauge_set(ctx->cpu_scaling_freq_min_hertz, ts,
                           (double) (val * 1000.0),

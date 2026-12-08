@@ -1,0 +1,16 @@
+# -*- mode: ruby -*-
+# Windows Server 2022 VM used by the Vagrant-based Windows integration tests.
+Vagrant.configure("2") do |config|
+  config.vm.box = "gusztavvargadr/windows-server-2022-standard"
+  config.vm.communicator = "winrm"
+  config.vm.boot_timeout = 1200
+  config.winrm.timeout = 300
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  config.vm.provider "virtualbox" do |vb|
+    vb.name = "tfagent-bats-win2022"
+    vb.memory = 4096
+    vb.cpus = 2
+    vb.gui = false
+  end
+end

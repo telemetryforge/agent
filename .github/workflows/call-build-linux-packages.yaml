@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: ""
+      run-tests:
+        description: Run package build tests.
+        required: false
+        type: boolean
+        default: true
       dockerhub-username:
         description: The Dockerhub username to use for authenticated pulls.
         required: false
@@ -162,6 +167,6 @@ jobs:
         shell: bash
 
       - name: CentOS 6 checks
-        if: matrix.distro == 'centos/6'
+        if: matrix.distro == 'centos/6' && inputs.run-tests
         run: /bin/bash ./scripts/centos6-init-check.sh
         shell: bash

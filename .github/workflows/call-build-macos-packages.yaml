@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ""
+      run-tests:
+        description: Run package build tests (not currently used on macOS).
+        required: false
+        type: boolean
+        default: true
 env:
   # Set once from repo variable or override here for testing
   STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}

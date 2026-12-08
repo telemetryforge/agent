@@ -1,0 +1,11 @@
+upstream_servers:
+  - name: forward-test
+    nodes:
+      - name: valid
+        host: 127.0.0.1
+        port: 24224
+      - name: invalid
+        host: 127.0.0.1
+        port: 24225
+        username: alice
+        password: test

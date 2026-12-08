@@ -169,6 +169,41 @@ Example:
 ./run-k8s-integration-tests.sh ./tests/integration/k8s/example.bats
 ```
 
+### Windows Vagrant end-to-end tests (`tests/integration/windows/vagrant`)
+
+These tests boot a Windows Server 2022 VM (Vagrant + VirtualBox), install the
+released Windows MSI silently, then verify a syslog pipeline: syslog input over
+plaintext TCP on the VM forwarded via syslog output over TLS to a receiver
+container on the host.
+
+They are expensive (multi-GB box and package downloads, VM boot) so they are
+skipped unless explicitly enabled.
+
+Prerequisites: `vagrant`, VirtualBox, a container runtime, `curl`, `openssl`.
+
+Useful environment variables:
+
+- `TELEMETRY_FORGE_AGENT_VAGRANT_TESTS` (set to `true` to enable these tests)
+- `TELEMETRY_FORGE_AGENT_WINDOWS_VERSION` (MSI version to test; default: latest GitHub release)
+- `TELEMETRY_FORGE_AGENT_RELEASE_URL` (default: `https://storage.googleapis.com/fluentdo-agent-release`)
+- `TELEMETRY_FORGE_AGENT_IMAGE` (receiver image; default: `ghcr.io/telemetryforge/agent/debian`)
+- `TELEMETRY_FORGE_AGENT_TAG` (receiver image tag; default: the MSI version under test)
+- `TELEMETRY_FORGE_AGENT_SYSLOG_TLS_PORT` (host port for the TLS receiver; default: `6514`)
+- `SKIP_TEARDOWN` (set non-empty to keep the VM and receiver container for debugging)
+
+Example:
+
+```bash
+# Test the latest release end to end
+TELEMETRY_FORGE_AGENT_VAGRANT_TESTS=true ./run-bats.sh --filter-tags vagrant --recursive ./tests
+
+# Pin a specific version and keep the environment for inspection afterwards
+TELEMETRY_FORGE_AGENT_VAGRANT_TESTS=true \
+TELEMETRY_FORGE_AGENT_WINDOWS_VERSION=26.11.5 \
+SKIP_TEARDOWN=1 \
+./run-bats.sh --filter-tags vagrant --recursive ./tests
+```
+
 ## Tags
 
 We provide common tags for every test case to make it simpler to select (or exclude) tests: <https://bats-core.readthedocs.io/en/stable/writing-tests.html#tagging-tests>.
@@ -182,6 +217,7 @@ The currently supported tags are:
 - `windows`
 - `functional`
 - `integration`
+- `vagrant` (opt-in VM-based end-to-end tests; see the Windows Vagrant section above)
 
 Please ensure to correctly tag either the whole file or specific tests as required, e.g.
 

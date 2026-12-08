@@ -286,6 +286,7 @@ struct tail_file_lines {
 
 void wait_with_timeout(uint32_t timeout_ms, struct tail_test_result *result, int nExpected)
 {
+    int matched;
     struct flb_time start_time;
     struct flb_time end_time;
     struct flb_time diff_time;
@@ -294,7 +295,11 @@ void wait_with_timeout(uint32_t timeout_ms, struct tail_test_result *result, int
     flb_time_get(&start_time);
 
     while (true) {
-        if (result->nMatched == nExpected) {
+        pthread_mutex_lock(&result_mutex);
+        matched = result->nMatched;
+        pthread_mutex_unlock(&result_mutex);
+
+        if (matched == nExpected) {
             break;
         }
 
@@ -324,6 +329,35 @@ void wait_num_with_timeout(uint32_t timeout_ms, int *output_num)
         *output_num = get_output_num();
 
         if (*output_num > 0) {
+            break;
+        }
+
+        flb_time_msleep(100);
+        flb_time_get(&end_time);
+        flb_time_diff(&end_time, &start_time, &diff_time);
+        elapsed_time_flb = flb_time_to_nanosec(&diff_time) / 1000000;
+
+        if (elapsed_time_flb > timeout_ms) {
+            flb_warn("[timeout] elapsed_time: %ld", elapsed_time_flb);
+            /* Reached timeout. */
+            break;
+        }
+    }
+}
+
+void wait_expected_num_with_timeout(uint32_t timeout_ms, int expected_num, int *output_num)
+{
+    struct flb_time start_time;
+    struct flb_time end_time;
+    struct flb_time diff_time;
+    uint64_t elapsed_time_flb = 0;
+
+    flb_time_get(&start_time);
+
+    while (true) {
+        *output_num = get_output_num();
+
+        if (*output_num >= expected_num) {
             break;
         }
 
@@ -448,15 +482,18 @@ static int cb_check_result(void *record, size_t size, void *data)
       * in the output record.
       */
     int i;
+    pthread_mutex_lock(&result_mutex);
     result->nLines = out->lines_c;
     for (i=0; i<out->lines_c; i++) {
       check = strstr(record, out->lines[i]);
       if (check != NULL) {
           result->nMatched++;
+          pthread_mutex_unlock(&result_mutex);
           goto exit;
       }
     }
     result->nNotMatched++;
+    pthread_mutex_unlock(&result_mutex);
 exit:
     if (size > 0) {
         flb_free(record);
@@ -974,15 +1011,15 @@ void flb_test_in_tail_skip_long_lines()
 
     wait_with_timeout(5000, &result, nExpected);
 
+    ret = flb_stop(ctx);
+    TEST_CHECK_(ret == 0, "stopping engine");
+
     TEST_CHECK(result.nMatched == nExpected);
     TEST_MSG("result.nMatched: %i\nnExpected: %i", result.nMatched, nExpected);
     TEST_CHECK(result.nNotMatched == nExpectedNotMatched);
     TEST_MSG("result.nNotMatched: %i\nnExpectedNotMatched: %i", result.nNotMatched, nExpectedNotMatched);
     TEST_CHECK(result.nLines == nExpectedLines);
     TEST_MSG("result.nLines: %i\nnExpectedLines: %i", result.nLines, nExpectedLines);
-
-    ret = flb_stop(ctx);
-    TEST_CHECK_(ret == 0, "stopping engine");
 
     if (ctx) {
         flb_destroy(ctx);
@@ -1066,13 +1103,10 @@ void flb_test_in_tail_truncate_long_lines()
     flb_ctx_t    *ctx = NULL;
     int in_ffd, out_ffd;
     char path[PATH_MAX];
-    struct tail_test_result result = {0};
     int fd;
 
     const char *target = "truncate_long_lines_basic";
     int nExpected = 3;              /* before + truncated long line + after */
-    int nExpectedNotMatched = 0;    /* unused */
-    int nExpectedLines = 0;         /* unused */
 
     struct flb_lib_out_cb cb;
     int unused = 0;
@@ -1128,7 +1162,7 @@ void flb_test_in_tail_truncate_long_lines()
     ret = flb_start(ctx);
     TEST_CHECK_(ret == 0, "starting engine");
 
-    wait_num_with_timeout(5000, &num);
+    wait_expected_num_with_timeout(5000, nExpected, &num);
 
     num = get_output_num();
     TEST_CHECK(num == nExpected);
@@ -2243,10 +2277,7 @@ void flb_test_db()
         exit(EXIT_FAILURE);
     }
 
-    /* waiting to flush */
-    flb_time_msleep(500);
-
-    num = get_output_num();
+    wait_expected_num_with_timeout(5000, 1, &num);
     if (!TEST_CHECK(num > 0))  {
         TEST_MSG("no output");
     }
@@ -2292,8 +2323,8 @@ void flb_test_db()
     ret = flb_start(ctx->flb);
     TEST_CHECK(ret == 0);
 
-    /* waiting to flush */
-    flb_time_msleep(500);
+    wait_expected_num_with_timeout(5000, 1, &num);
+    TEST_CHECK(num == 1);
 
     ret = write_msg(ctx, msg_end, strlen(msg_end));
     if (!TEST_CHECK(ret > 0)) {
@@ -2302,10 +2333,7 @@ void flb_test_db()
         exit(EXIT_FAILURE);
     }
 
-    /* waiting to flush */
-    flb_time_msleep(500);
-
-    num = get_output_num();
+    wait_expected_num_with_timeout(5000, 2, &num);
     if (!TEST_CHECK(num == 2))  {
         /* 2 = msg + msg_end */
         TEST_MSG("num error. expect=2 got=%d", num);
