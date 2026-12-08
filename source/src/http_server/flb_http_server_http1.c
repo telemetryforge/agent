@@ -377,6 +377,8 @@ int flb_http1_response_commit(struct flb_http_response *response)
         return -7;
     }
 
+    response_buffer = sds_result;
+
     if (response->body != NULL) {
         sds_result = cfl_sds_cat(response_buffer,
                                  response->body,
