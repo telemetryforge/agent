@@ -1195,6 +1195,11 @@ int flb_main(int argc, char **argv)
 #endif
 
     if (config->dry_run == FLB_TRUE) {
+        ret = flb_reload_property_check_all(config);
+        if (ret != 0) {
+            exit(EXIT_FAILURE);
+        }
+
         fprintf(stderr, "configuration test is successful\n");
         flb_init_env();
         flb_cf_destroy(cf_opts);
