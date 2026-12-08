@@ -153,6 +153,7 @@ void flb_net_setup_init(struct flb_net_setup *net)
     net->io_timeout = 0; /* Infinite time */
     net->source_address = NULL;
     net->backlog = FLB_NETWORK_DEFAULT_BACKLOG_SIZE;
+    net->share_port = FLB_FALSE;
     net->proxy_env_ignore = FLB_FALSE;
 }
 
