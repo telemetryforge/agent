@@ -134,11 +134,38 @@ static int fetch_metadata(struct flb_stackdriver *ctx,
 int gce_metadata_read_token(struct flb_stackdriver *ctx)
 {
     int ret;
-    flb_sds_t uri = flb_sds_create(FLB_STD_METADATA_SERVICE_ACCOUNT_URI);
-    flb_sds_t payload = flb_sds_create_size(FLB_STD_METADATA_TOKEN_SIZE_MAX);
+    flb_sds_t tmp;
+    flb_sds_t uri;
+    flb_sds_t payload;
 
-    uri = flb_sds_cat(uri, ctx->client_email, flb_sds_len(ctx->client_email));
-    uri = flb_sds_cat(uri, "/token", 6);
+    uri = flb_sds_create(FLB_STD_METADATA_SERVICE_ACCOUNT_URI);
+    payload = flb_sds_create_size(FLB_STD_METADATA_TOKEN_SIZE_MAX);
+
+    if (!uri || !payload) {
+        flb_sds_destroy(payload);
+        flb_sds_destroy(uri);
+
+        return -1;
+    }
+
+    tmp = flb_sds_cat(uri, ctx->client_email, flb_sds_len(ctx->client_email));
+    if (!tmp) {
+        flb_sds_destroy(payload);
+        flb_sds_destroy(uri);
+
+        return -1;
+    }
+    uri = tmp;
+
+    tmp = flb_sds_cat(uri, "/token", 6);
+    if (!tmp) {
+        flb_sds_destroy(payload);
+        flb_sds_destroy(uri);
+
+        return -1;
+    }
+    uri = tmp;
+
     ret = fetch_metadata(ctx, ctx->metadata_u, uri, &payload);
     if (ret != 0) {
         flb_plg_error(ctx->ins, "can't fetch token from the metadata server");

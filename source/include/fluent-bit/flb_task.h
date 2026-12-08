@@ -263,7 +263,7 @@ static FLB_INLINE void flb_task_set_route_status(
     }
 }
 
-static FLB_INLINE void flb_task_set_route_metrics(
+static FLB_INLINE void flb_task_set_route_data(
                         struct flb_task *task,
                         struct flb_output_instance *o_ins,
                         int records,
@@ -283,7 +283,7 @@ static FLB_INLINE void flb_task_set_route_metrics(
     }
 }
 
-static FLB_INLINE int flb_task_get_route_metrics(
+static FLB_INLINE int flb_task_get_route_data(
                         struct flb_task *task,
                         struct flb_output_instance *o_ins,
                         int *records,
@@ -292,18 +292,16 @@ static FLB_INLINE int flb_task_get_route_metrics(
     struct mk_list        *iterator;
     struct flb_task_route *route;
 
+    if (records == NULL || bytes == NULL) {
+        return -1;
+    }
+
     mk_list_foreach(iterator, &task->routes) {
         route = mk_list_entry(iterator, struct flb_task_route, _head);
 
         if (route->out == o_ins) {
-            if (records != NULL) {
-                *records = route->records;
-            }
-
-            if (bytes != NULL) {
-                *bytes = route->bytes;
-            }
-
+            *records = route->records;
+            *bytes = route->bytes;
             return 0;
         }
     }
