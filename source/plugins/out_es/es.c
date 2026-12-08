@@ -1146,6 +1146,7 @@ static int cb_es_init(struct flb_output_instance *ins,
 
     if (ctx->index == NULL && ctx->logstash_format == FLB_FALSE && ctx->generate_id == FLB_FALSE) {
         flb_plg_error(ins, "cannot initialize plugin, index is not set and logstash_format and generate_id are both off");
+        flb_es_conf_destroy(ctx);
         return -1;
     }
 
