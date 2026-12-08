@@ -85,10 +85,6 @@ if(FLB_IN_LIB AND FLB_OUT_HTTP AND FLB_OUT_NULL AND FLB_IN_STORAGE_BACKLOG)
   FLB_RT_TEST(FLB_IN_STORAGE_BACKLOG "in_storage_backlog.c")
 endif()
 
-if(FLB_IN_LIB AND FLB_OUT_HTTP AND FLB_OUT_NULL AND FLB_IN_STORAGE_BACKLOG)
-  FLB_RT_TEST(FLB_IN_STORAGE_BACKLOG "in_storage_backlog.c")
-endif()
-
 if(FLB_IN_EBPF)
     # Define common variables
     set(EBPF_TEST_INCLUDE_DIRS
@@ -284,11 +280,6 @@ endif()
 
 if (FLB_PROCESSOR_CONTENT_MODIFIER)
   FLB_RT_TEST(FLB_PROCESSOR_CONTENT_MODIFIER "processor_content_modifier.c")
-endif()
-
-if (FLB_PROCESSOR_CUMULATIVE_TO_DELTA)
-  FLB_RT_TEST(FLB_PROCESSOR_CUMULATIVE_TO_DELTA
-              "processor_cumulative_to_delta.c")
 endif()
 
 if (FLB_PROCESSOR_CUMULATIVE_TO_DELTA)
