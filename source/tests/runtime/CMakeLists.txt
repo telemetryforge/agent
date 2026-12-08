@@ -227,6 +227,11 @@ if (FLB_IN_DUMMY AND FLB_IN_FLUENTBIT_METRICS AND FLB_OUT_LIB AND
   FLB_RT_CORE_TEST(ON "processor_output_counters.c")
 endif()
 
+if (FLB_PROCESSOR_CUMULATIVE_TO_DELTA)
+  FLB_RT_TEST(FLB_PROCESSOR_CUMULATIVE_TO_DELTA
+              "processor_cumulative_to_delta.c")
+endif()
+
 # HTTP Client Debug (requires -DFLB_HTTP_CLIENT_DEBUG=On)
 if(FLB_HTTP_CLIENT_DEBUG)
   FLB_RT_TEST(FLB_OUT_TD           "http_callbacks.c")
