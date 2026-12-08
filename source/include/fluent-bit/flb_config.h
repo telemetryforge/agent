@@ -117,6 +117,7 @@ struct flb_config {
 
     /* Used in library mode */
     pthread_t worker;               /* worker tid */
+    int worker_active;              /* worker spawned and not yet joined */
     flb_pipefd_t ch_data[2];        /* pipe to communicate caller with worker */
     flb_pipefd_t ch_manager[2];     /* channel to administrate fluent bit     */
     flb_pipefd_t ch_notif[2];       /* channel to receive notifications       */

@@ -971,6 +971,7 @@ int static do_start(flb_ctx_t *ctx)
         return -1;
     }
     config->worker = tid;
+    config->worker_active = FLB_TRUE;
 
     /* Wait for the started signal so we can return to the caller */
     mk_event_wait(config->ch_evl);
@@ -982,6 +983,7 @@ int static do_start(flb_ctx_t *ctx)
             pthread_cancel(tid);
 #endif
             pthread_join(tid, NULL);
+            config->worker_active = FLB_FALSE;
             ctx->status = FLB_LIB_ERROR;
             return -1;
         }
@@ -997,6 +999,7 @@ int static do_start(flb_ctx_t *ctx)
             pthread_cancel(tid);
 #endif
             pthread_join(tid, NULL);
+            config->worker_active = FLB_FALSE;
             ctx->status = FLB_LIB_ERROR;
             return -1;
         }
@@ -1050,12 +1053,17 @@ int flb_stop(flb_ctx_t *ctx)
         /*
          * There is a chance the worker thread is still active while
          * the service exited for some reason (plugin action). Always
-         * wait and double check that the child thread is not running.
+         * wait and double check that the child thread is not running,
+         * but never join a worker that was not spawned or that a failed
+         * do_start() already joined.
          */
+        if (ctx->config->worker_active == FLB_TRUE) {
 #if defined(FLB_SYSTEM_MACOS)
-        pthread_cancel(tid);
+            pthread_cancel(tid);
 #endif
-        pthread_join(tid, NULL);
+            pthread_join(tid, NULL);
+            ctx->config->worker_active = FLB_FALSE;
+        }
         return 0;
     }
 
@@ -1078,6 +1086,7 @@ int flb_stop(flb_ctx_t *ctx)
     if (ret != 0) {
         flb_errno();
     }
+    ctx->config->worker_active = FLB_FALSE;
     flb_debug("[lib] Fluent Bit engine stopped");
 
     return ret;
