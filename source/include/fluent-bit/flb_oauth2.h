@@ -59,6 +59,13 @@ struct flb_oauth2_config {
     int connect_timeout;
 };
 
+/*
+ * Upper bound accepted for 'expires_in' (10 years, in seconds): larger
+ * intervals are nonsensical for a token lifetime and cannot be safely
+ * represented by the time_t expiration arithmetic on every platform.
+ */
+#define FLB_OAUTH2_MAX_EXPIRES_IN 315360000
+
 struct flb_oauth2 {
     flb_sds_t auth_url;
     flb_sds_t payload;
