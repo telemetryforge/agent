@@ -21,6 +21,9 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <time.h>
+#ifndef FLB_SYSTEM_WINDOWS
+#include <unistd.h>
+#endif
 #ifdef FLB_SYSTEM_FREEBSD
 #include <sys/user.h>
 #include <libutil.h>
@@ -53,9 +56,236 @@
 
 #include <cfl/cfl.h>
 
+#define FLB_TAIL_DB_OFFSET_MARKER_SIZE 32
+
+#ifdef FLB_SYSTEM_WINDOWS
+static inline int tail_file_open(struct flb_tail_config *ctx, const char *path,
+                                 int flags)
+{
+    if (ctx->windows_path_encoding == FLB_TAIL_WINDOWS_PATH_ENCODING_UTF8) {
+        return win32_open_utf8(path, flags);
+    }
+
+    return open(path, flags);
+}
+
+static inline int tail_file_stat(struct flb_tail_config *ctx, const char *path,
+                                 struct stat *st)
+{
+    if (ctx->windows_path_encoding == FLB_TAIL_WINDOWS_PATH_ENCODING_UTF8) {
+        return win32_stat_utf8(path, st);
+    }
+
+    return stat(path, st);
+}
+
+static inline int tail_file_lstat(struct flb_tail_config *ctx, const char *path,
+                                  struct stat *st)
+{
+    if (ctx->windows_path_encoding == FLB_TAIL_WINDOWS_PATH_ENCODING_UTF8) {
+        return win32_lstat_utf8(path, st);
+    }
+
+    return lstat(path, st);
+}
+#else
+static inline int tail_file_open(struct flb_tail_config *ctx, const char *path,
+                                 int flags)
+{
+    (void) ctx;
+
+    return open(path, flags);
+}
+
+static inline int tail_file_stat(struct flb_tail_config *ctx, const char *path,
+                                 struct stat *st)
+{
+    (void) ctx;
+
+    return stat(path, st);
+}
+
+static inline int tail_file_lstat(struct flb_tail_config *ctx, const char *path,
+                                  struct stat *st)
+{
+    (void) ctx;
+
+    return lstat(path, st);
+}
+#endif
+
 static inline void consume_bytes(char *buf, int bytes, int length)
 {
     memmove(buf, buf + bytes, length - bytes);
+}
+
+static int compute_offset_marker(struct flb_tail_file *file,
+                                 int64_t offset,
+                                 uint64_t *marker,
+                                 size_t *marker_size)
+{
+    off_t current;
+    off_t start;
+    ssize_t bytes;
+    size_t window;
+    char buf[FLB_TAIL_DB_OFFSET_MARKER_SIZE];
+
+    *marker = 0;
+    *marker_size = 0;
+
+    if (offset <= 0) {
+        return 0;
+    }
+
+    current = lseek(file->fd, 0, SEEK_CUR);
+    if (current == -1) {
+        flb_errno();
+        return -1;
+    }
+
+    window = offset;
+    if (window > sizeof(buf)) {
+        window = sizeof(buf);
+    }
+
+    start = offset - window;
+    if (lseek(file->fd, start, SEEK_SET) == -1) {
+        flb_errno();
+        return -1;
+    }
+
+    bytes = read(file->fd, buf, window);
+    if (bytes == -1) {
+        flb_errno();
+        lseek(file->fd, current, SEEK_SET);
+        return -1;
+    }
+
+    if (lseek(file->fd, current, SEEK_SET) == -1) {
+        flb_errno();
+        return -1;
+    }
+
+    if (bytes != window) {
+        return -1;
+    }
+
+    *marker = cfl_hash_64bits(buf, window);
+    *marker_size = window;
+    return 0;
+}
+
+int flb_tail_file_update_offset_marker(struct flb_tail_file *file)
+{
+    int ret;
+    uint64_t marker;
+    size_t marker_size;
+    off_t db_offset;
+
+    db_offset = flb_tail_file_db_offset(file);
+
+    ret = compute_offset_marker(file, db_offset, &marker, &marker_size);
+    if (ret != 0) {
+        file->db_offset_marker = 0;
+        file->db_offset_marker_size = 0;
+        return -1;
+    }
+
+    file->db_offset_marker = marker;
+    file->db_offset_marker_size = marker_size;
+    return 0;
+}
+
+int flb_tail_file_offset_marker_matches(struct flb_tail_file *file)
+{
+    int ret;
+    uint64_t marker;
+    size_t marker_size;
+    off_t db_offset;
+
+    db_offset = flb_tail_file_db_offset(file);
+
+    if (db_offset <= 0 || file->db_offset_marker_size == 0) {
+        return FLB_TRUE;
+    }
+
+    ret = compute_offset_marker(file, db_offset, &marker, &marker_size);
+    if (ret != 0) {
+        return FLB_FALSE;
+    }
+
+    if (marker_size != file->db_offset_marker_size) {
+        return FLB_FALSE;
+    }
+
+    if (marker != file->db_offset_marker) {
+        return FLB_FALSE;
+    }
+
+    return FLB_TRUE;
+}
+
+int flb_tail_file_read_offset_is_valid(struct flb_tail_file *file)
+{
+    int ret;
+    uint64_t marker;
+    size_t marker_size;
+
+    /*
+     * The saved marker covers the resumable offset, not buffered bytes.
+     * Probe through the raw read offset even when no saved marker exists.
+     * This distinguishes stale size metadata from EOF without replacing
+     * the persisted resumable-offset marker.
+     */
+    ret = compute_offset_marker(file, file->offset, &marker, &marker_size);
+    if (ret != 0) {
+        return FLB_FALSE;
+    }
+
+    if (file->db_offset_marker_size > 0 &&
+        flb_tail_file_offset_marker_matches(file) != FLB_TRUE) {
+        return FLB_FALSE;
+    }
+
+    return FLB_TRUE;
+}
+
+static void update_resumable_offset_state(struct flb_tail_file *file)
+{
+#ifdef FLB_HAVE_SQLDB
+    if (file->config->db) {
+        flb_tail_db_file_offset(file, file->config);
+        return;
+    }
+#endif
+
+    flb_tail_file_update_offset_marker(file);
+}
+
+int flb_tail_file_reset_on_truncate(struct flb_tail_file *file,
+                                    int64_t size_delta,
+                                    const char *caller)
+{
+    int64_t offset;
+    struct flb_tail_config *ctx = file->config;
+
+    offset = lseek(file->fd, 0, SEEK_SET);
+    if (offset == -1) {
+        flb_errno();
+        return -1;
+    }
+
+    flb_plg_debug(ctx->ins,
+                  "%s: inode=%"PRIu64" file truncated %s (diff: %"PRId64" bytes)",
+                  caller, file->inode, file->name, size_delta);
+
+    file->offset = offset;
+    file->stream_offset = offset;
+    file->last_processed_bytes = 0;
+    file->buf_len = 0;
+
+    update_resumable_offset_state(file);
+    return 0;
 }
 
 static uint64_t stat_get_st_dev(struct stat *st)
@@ -313,9 +543,12 @@ int flb_tail_pack_line_map(struct flb_time *time, char **data,
         if (result == FLB_EVENT_ENCODER_SUCCESS) {
             result = flb_log_event_encoder_append_body_values(
                         file->sl_log_event_encoder,
-                        FLB_LOG_EVENT_CSTRING_VALUE(file->config->offset_key),
-                        FLB_LOG_EVENT_UINT64_VALUE(file->stream_offset +
-                                                   processed_bytes));
+                        FLB_LOG_EVENT_CSTRING_VALUE(file->config->offset_key));
+        }
+        if (result == FLB_EVENT_ENCODER_SUCCESS) {
+            result = flb_log_event_encoder_append_body_uint64(
+                        file->sl_log_event_encoder,
+                        (uint64_t)(file->stream_offset + processed_bytes));
         }
     }
 
@@ -363,9 +596,12 @@ int flb_tail_file_pack_line(struct flb_time *time, char *data, size_t data_size,
         if (result == FLB_EVENT_ENCODER_SUCCESS) {
             result = flb_log_event_encoder_append_body_values(
                         file->sl_log_event_encoder,
-                        FLB_LOG_EVENT_CSTRING_VALUE(file->config->offset_key),
-                        FLB_LOG_EVENT_UINT64_VALUE(file->stream_offset +
-                                                   processed_bytes));
+                        FLB_LOG_EVENT_CSTRING_VALUE(file->config->offset_key));
+        }
+        if (result == FLB_EVENT_ENCODER_SUCCESS) {
+            result = flb_log_event_encoder_append_body_uint64(
+                        file->sl_log_event_encoder,
+                        (uint64_t)(file->stream_offset + processed_bytes));
         }
     }
 
@@ -480,6 +716,7 @@ static int process_content(struct flb_tail_file *file, size_t *bytes)
     size_t len;
     int lines = 0;
     int ret;
+    int data_len;
     size_t processed_bytes = 0;
     char *data;
     char *end;
@@ -532,7 +769,9 @@ static int process_content(struct flb_tail_file *file, size_t *bytes)
             end  = data + decoded_len;
         }
         else if (ret == FLB_UNICODE_CONVERT_NOP) {
-            flb_plg_debug(ctx->ins, "nothing to convert encoding '%.*s'", end - data, data);
+            data_len = (int) (end - data);
+            flb_plg_debug(ctx->ins, "nothing to convert encoding '%.*s'",
+                          data_len, data);
             /* Skip the UTF-8 BOM */
             if (file->buf_len >= 3 &&
                 data[0] == '\xEF' &&
@@ -543,7 +782,8 @@ static int process_content(struct flb_tail_file *file, size_t *bytes)
             }
         }
         else {
-            flb_plg_error(ctx->ins, "encoding failed '%.*s'", end - data, data);
+            data_len = (int) (end - data);
+            flb_plg_error(ctx->ins, "encoding failed '%.*s'", data_len, data);
         }
     }
 #endif
@@ -559,7 +799,9 @@ static int process_content(struct flb_tail_file *file, size_t *bytes)
             end  = data + (size_t) ret;
         }
         else {
-            flb_plg_error(ctx->ins, "encoding failed '%.*s' with status %d", end - data, data, ret);
+            data_len = (int) (end - data);
+            flb_plg_error(ctx->ins, "encoding failed '%.*s' with status %d",
+                          data_len, data, ret);
         }
     }
 
@@ -1024,7 +1266,8 @@ static inline int flb_tail_file_exists(struct stat *st,
  * file in question.
  */
 static int set_file_position(struct flb_tail_config *ctx,
-                             struct flb_tail_file *file)
+                             struct flb_tail_file *file,
+                             int explicit_offset)
 {
     int64_t ret;
 
@@ -1036,11 +1279,27 @@ static int set_file_position(struct flb_tail_config *ctx,
     if (ctx->db) {
         ret = flb_tail_db_file_set(file, ctx);
         if (ret == 0) {
+            if (file->offset > file->size ||
+                flb_tail_file_offset_marker_matches(file) != FLB_TRUE) {
+                /*
+                 * A persisted offset can become invalid after a stop + copytruncate
+                 * sequence or after inode reuse. Reset to the beginning of the
+                 * current inode instead of seeking into the middle of replacement
+                 * content.
+                 */
+                file->offset = 0;
+                file->stream_offset = 0;
+                flb_tail_db_file_offset(file, ctx);
+            }
+
             if (file->offset > 0) {
                 ret = lseek(file->fd, file->offset, SEEK_SET);
                 if (ret == -1) {
                     flb_errno();
                     return -1;
+                }
+                if (file->decompression_context == NULL) {
+                    file->stream_offset = ret;
                 }
             }
             else if (ctx->read_from_head == FLB_FALSE) {
@@ -1050,6 +1309,9 @@ static int set_file_position(struct flb_tail_config *ctx,
                     return -1;
                 }
                 file->offset = ret;
+                if (file->decompression_context == NULL) {
+                    file->stream_offset = ret;
+                }
                 flb_tail_db_file_offset(file, ctx);
             }
             return 0;
@@ -1057,29 +1319,37 @@ static int set_file_position(struct flb_tail_config *ctx,
     }
 #endif
 
-    if (ctx->read_from_head == FLB_TRUE) {
-        /* no need to seek, offset position is already zero */
-        return 0;
-    }
-
-    if (file->offset > 0) {
+    /* A pre-set offset (e.g. from an aged-out re-pickup) must be honoured
+     * even when read_from_head is true; the flag only governs truly new
+     * files that have no prior read position. */
+    if (explicit_offset) {
         ret = lseek(file->fd, file->offset, SEEK_SET);
 
         if (ret == -1) {
             flb_errno();
             return -1;
         }
-    }
-    else {
-        ret = lseek(file->fd, 0, SEEK_END);
 
-        if (ret == -1) {
-            flb_errno();
-            return -1;
+        if (file->decompression_context == NULL) {
+            file->stream_offset = ret;
         }
 
-        file->offset = ret;
+        return 0;
     }
+
+    if (ctx->read_from_head == FLB_TRUE) {
+        /* no need to seek, offset position is already zero */
+        return 0;
+    }
+
+    ret = lseek(file->fd, 0, SEEK_END);
+
+    if (ret == -1) {
+        flb_errno();
+        return -1;
+    }
+
+    file->offset = ret;
 
     if (file->decompression_context == NULL) {
         file->stream_offset = ret;
@@ -1169,7 +1439,7 @@ int flb_tail_file_append(char *path, struct stat *st, int mode,
     }
     #endif
 
-    fd = open(path, O_RDONLY);
+    fd = tail_file_open(ctx, path, O_RDONLY);
     if (fd == -1) {
         flb_errno();
         flb_plg_error(ctx->ins, "cannot open %s", path);
@@ -1189,7 +1459,7 @@ int flb_tail_file_append(char *path, struct stat *st, int mode,
     file->tail_mode = mode;
 
     /* On non-windows environments check if the original path is a link */
-    ret = lstat(path, &lst);
+    ret = tail_file_lstat(ctx, path, &lst);
     if (ret == 0) {
         if (S_ISLNK(lst.st_mode)) {
             file->is_link = FLB_TRUE;
@@ -1292,6 +1562,8 @@ int flb_tail_file_append(char *path, struct stat *st, int mode,
 #ifdef FLB_HAVE_SQLDB
     file->db_id     = 0;
 #endif
+    file->db_offset_marker = 0;
+    file->db_offset_marker_size = 0;
     file->skip_next = FLB_FALSE;
     file->skip_warn = FLB_FALSE;
 
@@ -1410,7 +1682,7 @@ int flb_tail_file_append(char *path, struct stat *st, int mode,
     }
 
     /* Set the file position (database offset, head or tail) */
-    ret = set_file_position(ctx, file);
+    ret = set_file_position(ctx, file, (offset != -1));
     if (ret == -1) {
         goto err_fs_remove;
     }
@@ -1616,8 +1888,10 @@ int flb_tail_file_remove_all(struct flb_tail_config *ctx)
 static int adjust_counters(struct flb_tail_config *ctx, struct flb_tail_file *file)
 {
     int ret;
-    int64_t offset;
+    int64_t size_delta;
     struct stat st;
+
+    (void) ctx;
 
     ret = fstat(file->fd, &st);
     if (ret == -1) {
@@ -1625,30 +1899,19 @@ static int adjust_counters(struct flb_tail_config *ctx, struct flb_tail_file *fi
         return FLB_TAIL_ERROR;
     }
 
-    int64_t size_delta = st.st_size - file->size;
+    size_delta = st.st_size - file->size;
     if (size_delta != 0) {
         file->size = st.st_size;
     }
 
-    /* Check if the file was truncated by comparing current size with previous size */
-    if (size_delta < 0) {
-        offset = lseek(file->fd, 0, SEEK_SET);
-        if (offset == -1) {
-            flb_errno();
+    /* Confirm a size/offset discrepancy through the raw read position. */
+    if (size_delta < 0 ||
+        (st.st_size < file->offset &&
+         flb_tail_file_read_offset_is_valid(file) != FLB_TRUE)) {
+        if (flb_tail_file_reset_on_truncate(file, size_delta,
+                                            "adjust_counters") == -1) {
             return FLB_TAIL_ERROR;
         }
-
-        flb_plg_debug(ctx->ins, "adjust_counters: inode=%"PRIu64" file truncated %s (diff: %"PRId64" bytes)",
-                      file->inode, file->name, size_delta);
-        file->offset = offset;
-        file->buf_len = 0;
-
-        /* Update offset in the database file */
-#ifdef FLB_HAVE_SQLDB
-        if (ctx->db) {
-            flb_tail_db_file_offset(file, ctx);
-        }
-#endif
     }
     else {
         // Avoid negative pending_bytes when fstat() has stale data and size < offset
@@ -1704,11 +1967,7 @@ int flb_tail_file_chunk(struct flb_tail_file *file)
                 file->buf_len -= processed_bytes;
                 file->buf_data[file->buf_len] = '\0';
 
-#ifdef FLB_HAVE_SQLDB
-                if (file->config->db) {
-                    flb_tail_db_file_offset(file, file->config);
-                }
-#endif
+                update_resumable_offset_state(file);
                 return adjust_counters(ctx, file);
             }
         }
@@ -1892,11 +2151,7 @@ int flb_tail_file_chunk(struct flb_tail_file *file)
         file->buf_len -= processed_bytes;
         file->buf_data[file->buf_len] = '\0';
 
-#ifdef FLB_HAVE_SQLDB
-        if (file->config->db) {
-            flb_tail_db_file_offset(file, file->config);
-        }
-#endif
+        update_resumable_offset_state(file);
 
         /* adjust file counters, returns FLB_TAIL_OK or FLB_TAIL_ERROR */
         ret = adjust_counters(ctx, file);
@@ -1942,7 +2197,7 @@ int flb_tail_file_is_rotated(struct flb_tail_config *ctx,
 
     /* Check if the 'original monitored file' is a link and rotated */
     if (file->is_link == FLB_TRUE) {
-        ret = lstat(file->name, &st);
+        ret = tail_file_lstat(ctx, file->name, &st);
         if (ret == -1) {
             /* Broken link or missing file */
             if (errno == ENOENT) {
@@ -1977,7 +2232,7 @@ int flb_tail_file_is_rotated(struct flb_tail_config *ctx,
 
 
     /* Get stats from the file name */
-    ret = stat(name, &st);
+    ret = tail_file_stat(ctx, name, &st);
     if (ret == -1) {
         flb_errno();
         flb_free(name);
@@ -2112,6 +2367,7 @@ char *flb_tail_file_name(struct flb_tail_file *file)
 
 #elif defined(FLB_SYSTEM_WINDOWS)
     int len;
+    wchar_t *wide_buf;
 
     h = (HANDLE) _get_osfhandle(file->fd);
     if (h == INVALID_HANDLE_VALUE) {
@@ -2123,14 +2379,41 @@ char *flb_tail_file_name(struct flb_tail_file *file)
     /* This function returns the length of the string excluding "\0"
      * and the resulting path has a "\\?\" prefix.
      */
-    len = GetFinalPathNameByHandleA(h, buf, PATH_MAX, FILE_NAME_NORMALIZED);
-    if (len == 0 || len >= PATH_MAX) {
-        flb_free(buf);
-        return NULL;
-    }
+    if (file->config->windows_path_encoding == FLB_TAIL_WINDOWS_PATH_ENCODING_UTF8) {
+        wide_buf = flb_calloc(PATH_MAX, sizeof(wchar_t));
+        if (wide_buf == NULL) {
+            flb_free(buf);
+            return NULL;
+        }
 
-    if (strstr(buf, "\\\\?\\")) {
-        memmove(buf, buf + 4, len + 1);
+        len = GetFinalPathNameByHandleW(h, wide_buf, PATH_MAX,
+                                        FILE_NAME_NORMALIZED);
+        if (len == 0 || len >= PATH_MAX) {
+            flb_free(wide_buf);
+            flb_free(buf);
+            return NULL;
+        }
+
+        len = (int) win32_remove_extended_path_prefix(wide_buf, (size_t) len);
+
+        flb_free(buf);
+        buf = win32_wide_to_utf8(wide_buf);
+        flb_free(wide_buf);
+
+        if (buf == NULL) {
+            return NULL;
+        }
+    }
+    else {
+        len = GetFinalPathNameByHandleA(h, buf, PATH_MAX, FILE_NAME_NORMALIZED);
+        if (len == 0 || len >= PATH_MAX) {
+            flb_free(buf);
+            return NULL;
+        }
+
+        if (strstr(buf, "\\\\?\\")) {
+            memmove(buf, buf + 4, len + 1);
+        }
     }
 #elif defined(FLB_SYSTEM_FREEBSD)
     if ((file_entries = kinfo_getfile(getpid(), &file_count)) == NULL) {
@@ -2225,7 +2508,7 @@ int flb_tail_file_rotated(struct flb_tail_file *file)
 #endif
 
         /* Check if a new file has been created */
-        ret = stat(tmp, &st);
+        ret = tail_file_stat(ctx, tmp, &st);
         if (ret == 0 && st.st_ino != file->inode) {
             if (flb_tail_file_exists(&st, ctx) == FLB_FALSE) {
                 ret = flb_tail_file_append(tmp, &st, FLB_TAIL_STATIC, -1, ctx);
@@ -2278,6 +2561,17 @@ static int check_purge_deleted_file(struct flb_tail_config *ctx,
             if ((ts - ctx->ignore_older) > mtime) {
                 flb_plg_debug(ctx->ins, "purge: monitored file (ignore older): %s",
                               file->name);
+                flb_tail_scan_register_aged_out_inode(ctx,
+                                                      file->name,
+                                                      strlen(file->name),
+                                                      file->inode);
+                /* Preserve read offset for re-pickup if mtime is later refreshed.
+                 * Use flb_tail_file_db_offset() rather than file->offset so that
+                 * any buffered but unparsed bytes are not skipped on re-pickup. */
+                flb_tail_scan_register_ignored_file_size(ctx,
+                                                         file->name,
+                                                         strlen(file->name),
+                                                         flb_tail_file_db_offset(file));
                 flb_tail_file_remove(file);
                 return FLB_TRUE;
             }

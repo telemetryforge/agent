@@ -78,6 +78,13 @@ static struct flb_sqldb *flb_kubernetes_event_db_open(const char *path,
         }
     }
 
+    ret = flb_sqldb_query(db, SQL_CREATE_KUBERNETES_EVENTS_INDEXES, NULL, NULL);
+    if (ret != FLB_OK) {
+        flb_plg_error(ctx->ins, "db: could not create 'in_kubernetes_events' indexes");
+        flb_sqldb_close(db);
+        return NULL;
+    }
+
     return db;
 }
 
@@ -232,6 +239,45 @@ struct k8s_events *k8s_events_conf_create(struct flb_input_instance *ins)
     }
 
 #ifdef FLB_HAVE_SQLDB
+    /* Database sync mode (needs to be set before opening the database) */
+    ctx->db_sync = 1;  /* default: sqlite sync 'normal' */
+    tmp = flb_input_get_property("db.sync", ins);
+    if (tmp) {
+        if (strcasecmp(tmp, "extra") == 0) {
+            ctx->db_sync = 3;
+        }
+        else if (strcasecmp(tmp, "full") == 0) {
+            ctx->db_sync = 2;
+        }
+        else if (strcasecmp(tmp, "normal") == 0) {
+            ctx->db_sync = 1;
+        }
+        else if (strcasecmp(tmp, "off") == 0) {
+            ctx->db_sync = 0;
+        }
+        else {
+            flb_plg_error(ctx->ins, "invalid database 'db.sync' value: %s", tmp);
+            k8s_events_conf_destroy(ctx);
+            return NULL;
+        }
+    }
+
+    /* Journal mode validation */
+    tmp = flb_input_get_property("db.journal_mode", ins);
+    if (tmp) {
+        if (strcasecmp(tmp, "DELETE") != 0 &&
+            strcasecmp(tmp, "TRUNCATE") != 0 &&
+            strcasecmp(tmp, "PERSIST") != 0 &&
+            strcasecmp(tmp, "MEMORY") != 0 &&
+            strcasecmp(tmp, "WAL") != 0 &&
+            strcasecmp(tmp, "OFF") != 0) {
+
+            flb_plg_error(ctx->ins, "invalid db.journal_mode=%s", tmp);
+            k8s_events_conf_destroy(ctx);
+            return NULL;
+        }
+    }
+
     /* Initialize database */
     tmp = flb_input_get_property("db", ins);
     if (tmp) {
@@ -323,6 +369,9 @@ void k8s_events_conf_destroy(struct k8s_events *ctx)
 
 #ifdef FLB_HAVE_SQLDB
     if (ctx->db) {
+        sqlite3_finalize(ctx->stmt_get_kubernetes_event_exists_by_uid);
+        sqlite3_finalize(ctx->stmt_insert_kubernetes_event);
+        sqlite3_finalize(ctx->stmt_delete_old_kubernetes_events);
         flb_kubernetes_event_db_close(ctx->db);
     }
 #endif

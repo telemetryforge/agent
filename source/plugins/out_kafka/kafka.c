@@ -17,16 +17,48 @@
  *  limitations under the License.
  */
 
+#include <inttypes.h>
+
 #include <fluent-bit/flb_output_plugin.h>
 #include <fluent-bit/flb_time.h>
 #include <fluent-bit/flb_pack.h>
 #include <fluent-bit/flb_utils.h>
 #include <fluent-bit/flb_log_event_decoder.h>
+#include <fluent-bit/flb_opentelemetry.h>
 #include <fluent-bit/aws/flb_aws_msk_iam.h>
 #include <fluent-bit/flb_kafka.h>
 
+#include <cmetrics/cmt_encode_opentelemetry.h>
+#include <cfl/cfl_hash.h>
+#include <ctraces/ctr_decode_msgpack.h>
+#include <ctraces/ctr_encode_opentelemetry.h>
+
 #include "kafka_config.h"
 #include "kafka_topic.h"
+
+#define FLB_OTEL_LOGS_SCHEMA_KEY "schema"
+#define FLB_OTEL_LOGS_SCHEMA_OTLP "otlp"
+#define FLB_KAFKA_PARTIAL_QUEUE_FULL_RETRIES 10
+
+struct otlp_logs_resource_partition {
+    int64_t resource_id;
+    uint64_t resource_hash;
+    int has_key;
+    char key[17];
+    msgpack_sbuffer buffer;
+};
+
+static const char *default_logs_body_keys[] = {"log", "message"};
+
+static void init_otlp_logs_options(struct flb_opentelemetry_otlp_logs_options *options)
+{
+    memset(options, 0, sizeof(*options));
+    options->logs_require_otel_metadata = FLB_FALSE;
+    options->logs_body_keys = default_logs_body_keys;
+    options->logs_body_key_count = sizeof(default_logs_body_keys) /
+                                   sizeof(default_logs_body_keys[0]);
+    options->logs_body_key_attributes = FLB_FALSE;
+}
 
 void cb_kafka_msg(rd_kafka_t *rk, const rd_kafka_message_t *rkmessage,
                   void *opaque)
@@ -112,10 +144,15 @@ int produce_message(struct flb_time *tm, msgpack_object *map,
     msgpack_object key;
     msgpack_object val;
     flb_sds_t s = NULL;
+#ifdef FLB_HAVE_PROTOBUF_ENCODER
+    char *protobuf_payload;
+    char protobuf_error[512];
+#endif
 
 #ifdef FLB_HAVE_AVRO_ENCODER
     // used to flag when a buffer needs to be freed for avro
     bool avro_fast_buffer = true;
+    struct flb_avro_fields avro_fields;
 
     // avro encoding uses a buffer
     // the majority of lines are fairly small
@@ -276,6 +313,7 @@ int produce_message(struct flb_time *tm, msgpack_object *map,
                                 flb_info("[out_kafka] new topic added: %s", dynamic_topic);
                             }
                         }
+                        flb_utils_split_free(topics);
                         flb_free(dynamic_topic);
                     }
                 }
@@ -309,32 +347,68 @@ int produce_message(struct flb_time *tm, msgpack_object *map,
         out_buf = s;
         out_size = flb_sds_len(s);
     }
+#ifdef FLB_HAVE_PROTOBUF_ENCODER
+    else if (ctx->format == FLB_KAFKA_FMT_PROTOBUF) {
+        ret = flb_kafka_schema_registry_resolve(ctx);
+        if (ret != FLB_OK) {
+            msgpack_sbuffer_destroy(&mp_sbuf);
+            return ret;
+        }
+        s = flb_msgpack_raw_to_json_sds(mp_sbuf.data, mp_sbuf.size, config->json_escape_unicode);
+        if (s == NULL) {
+            msgpack_sbuffer_destroy(&mp_sbuf);
+            return FLB_ERROR;
+        }
+        ret = flb_kafka_protobuf_encode(ctx->protobuf, ctx->schema_id, s, flb_sds_len(s),
+                                       &protobuf_payload, &out_size,
+                                       protobuf_error, sizeof(protobuf_error));
+        flb_sds_destroy(s);
+        if (ret != 0) {
+            flb_plg_error(ctx->ins, "cannot encode Protobuf event: %s", protobuf_error);
+            msgpack_sbuffer_destroy(&mp_sbuf);
+            return FLB_ERROR;
+        }
+        s = flb_sds_create_len(protobuf_payload, out_size);
+        flb_kafka_protobuf_free(protobuf_payload);
+        if (s == NULL) {
+            msgpack_sbuffer_destroy(&mp_sbuf);
+            return FLB_ERROR;
+        }
+        out_buf = s;
+    }
+#endif
 #ifdef FLB_HAVE_AVRO_ENCODER
     else if (ctx->format == FLB_KAFKA_FMT_AVRO) {
 
-        flb_plg_debug(ctx->ins, "avro schema ID:%d:\n", ctx->avro_fields.schema_id);
-        flb_plg_debug(ctx->ins, "avro schema string:%s:\n", ctx->avro_fields.schema_str);
+        ret = flb_kafka_schema_registry_resolve(ctx);
+        if (ret != FLB_OK) {
+            msgpack_sbuffer_destroy(&mp_sbuf);
+            return ret;
+        }
+
+        flb_plg_debug(ctx->ins, "avro schema ID:%d:\n", ctx->schema_id);
+        flb_plg_debug(ctx->ins, "avro schema string:%s:\n", ctx->schema_str);
 
 	// if there's no data then log it and return
         if (mp_sbuf.size == 0) {
-            flb_plg_error(ctx->ins, "got zero bytes decoding to avro AVRO:schemaID:%d:\n", ctx->avro_fields.schema_id);
+            flb_plg_error(ctx->ins, "got zero bytes decoding to avro AVRO:schemaID:%d:\n", ctx->schema_id);
             msgpack_sbuffer_destroy(&mp_sbuf);
             return FLB_OK;
         }
 
 	// is the line is too long log it and return
         if (mp_sbuf.size > AVRO_LINE_MAX_LEN) {
-            flb_plg_warn(ctx->ins, "skipping long line AVRO:len:%zu:limit:%zu:schemaID:%d:\n", (size_t)mp_sbuf.size, (size_t)AVRO_LINE_MAX_LEN, ctx->avro_fields.schema_id);
+            flb_plg_warn(ctx->ins, "skipping long line AVRO:len:%zu:limit:%zu:schemaID:%d:\n", (size_t)mp_sbuf.size, (size_t)AVRO_LINE_MAX_LEN, ctx->schema_id);
             msgpack_sbuffer_destroy(&mp_sbuf);
             return FLB_OK;
         }
 
-        flb_plg_debug(ctx->ins, "using default buffer AVRO:len:%zu:limit:%zu:schemaID:%d:\n", (size_t)mp_sbuf.size, (size_t)AVRO_DEFAULT_BUFFER_SIZE, ctx->avro_fields.schema_id);
+        flb_plg_debug(ctx->ins, "using default buffer AVRO:len:%zu:limit:%zu:schemaID:%d:\n", (size_t)mp_sbuf.size, (size_t)AVRO_DEFAULT_BUFFER_SIZE, ctx->schema_id);
         out_buf = avro_buff;
         out_size = AVRO_DEFAULT_BUFFER_SIZE;
 
 	if (mp_sbuf.size + AVRO_SCHEMA_OVERHEAD >= AVRO_DEFAULT_BUFFER_SIZE) {
-            flb_plg_info(ctx->ins, "upsizing to dynamic buffer AVRO:len:%zu:schemaID:%d:\n", (size_t)mp_sbuf.size, ctx->avro_fields.schema_id);
+            flb_plg_info(ctx->ins, "upsizing to dynamic buffer AVRO:len:%zu:schemaID:%d:\n", (size_t)mp_sbuf.size, ctx->schema_id);
             avro_fast_buffer = false;
             // avro will always be  smaller than msgpack
             // it contains no meta-info aside from the schemaid
@@ -344,14 +418,16 @@ int produce_message(struct flb_time *tm, msgpack_object *map,
             out_size = mp_sbuf.size + AVRO_SCHEMA_OVERHEAD;
             out_buf = flb_malloc(out_size);
             if (!out_buf) {
-                flb_plg_error(ctx->ins, "error allocating memory for decoding to AVRO:schema:%s:schemaID:%d:\n", ctx->avro_fields.schema_str, ctx->avro_fields.schema_id);
+                flb_plg_error(ctx->ins, "error allocating memory for decoding to AVRO:schema:%s:schemaID:%d:\n", ctx->schema_str, ctx->schema_id);
                 msgpack_sbuffer_destroy(&mp_sbuf);
                 return FLB_ERROR;
             }
 	}
 
-        if(!flb_msgpack_raw_to_avro_sds(mp_sbuf.data, mp_sbuf.size, &ctx->avro_fields, out_buf, &out_size)) {
-            flb_plg_error(ctx->ins, "error encoding to AVRO:schema:%s:schemaID:%d:\n", ctx->avro_fields.schema_str, ctx->avro_fields.schema_id);
+        avro_fields.schema_str = ctx->schema_str;
+        avro_fields.schema_id = ctx->schema_id;
+        if(!flb_msgpack_raw_to_avro_sds(mp_sbuf.data, mp_sbuf.size, &avro_fields, out_buf, &out_size)) {
+            flb_plg_error(ctx->ins, "error encoding to AVRO:schema:%s:schemaID:%d:\n", ctx->schema_str, ctx->schema_id);
             msgpack_sbuffer_destroy(&mp_sbuf);
             if (!avro_fast_buffer) {
                 flb_free(out_buf);
@@ -381,6 +457,7 @@ int produce_message(struct flb_time *tm, msgpack_object *map,
     }
     if (!topic) {
         flb_plg_error(ctx->ins, "no default topic found");
+        flb_sds_destroy(s);
         msgpack_sbuffer_destroy(&mp_sbuf);
 #ifdef FLB_HAVE_AVRO_ENCODER
         if (ctx->format == FLB_KAFKA_FMT_AVRO) {
@@ -462,6 +539,21 @@ int produce_message(struct flb_time *tm, msgpack_object *map,
             queue_full_retries++;
             goto retry;
         }
+
+        ctx->blocked = FLB_FALSE;
+        if (ctx->format == FLB_KAFKA_FMT_JSON ||
+            ctx->format == FLB_KAFKA_FMT_GELF ||
+            ctx->format == FLB_KAFKA_FMT_PROTOBUF) {
+            flb_sds_destroy(s);
+        }
+        msgpack_sbuffer_destroy(&mp_sbuf);
+#ifdef FLB_HAVE_AVRO_ENCODER
+        if (ctx->format == FLB_KAFKA_FMT_AVRO) {
+            AVRO_FREE(avro_fast_buffer, out_buf)
+        }
+#endif
+        flb_sds_destroy(raw_key);
+        return FLB_ERROR;
     }
     else {
         flb_plg_debug(ctx->ins, "enqueued message (%zd bytes) for topic '%s'",
@@ -470,7 +562,7 @@ int produce_message(struct flb_time *tm, msgpack_object *map,
     ctx->blocked = FLB_FALSE;
 
     rd_kafka_poll(ctx->kafka.rk, 0);
-    if (ctx->format == FLB_KAFKA_FMT_JSON) {
+    if (ctx->format == FLB_KAFKA_FMT_JSON || ctx->format == FLB_KAFKA_FMT_PROTOBUF) {
         flb_sds_destroy(s);
     }
     if (ctx->format == FLB_KAFKA_FMT_GELF) {
@@ -485,6 +577,787 @@ int produce_message(struct flb_time *tm, msgpack_object *map,
 
     msgpack_sbuffer_destroy(&mp_sbuf);
     return FLB_OK;
+}
+
+static int produce_raw_payload_with_key_retry_control(const void *payload,
+                                                      size_t payload_size,
+                                                      char *key,
+                                                      size_t key_len,
+                                                      int use_default_key,
+                                                      int allow_engine_retry,
+                                                      struct flb_out_kafka *ctx)
+{
+    int ret;
+    int queue_full_retries;
+    int queue_full_retry_limit;
+    char *message_key;
+    size_t message_key_len;
+    struct flb_kafka_topic *topic;
+
+    if (payload == NULL || payload_size == 0) {
+        return FLB_OK;
+    }
+
+    queue_full_retries = 0;
+    queue_full_retry_limit = ctx->queue_full_retries;
+    if (key != NULL) {
+        message_key = key;
+        message_key_len = key_len;
+    }
+    else if (use_default_key == FLB_TRUE) {
+        message_key = ctx->message_key;
+        message_key_len = ctx->message_key_len;
+    }
+    else {
+        message_key = NULL;
+        message_key_len = 0;
+    }
+
+    if (queue_full_retry_limit <= 0 && allow_engine_retry == FLB_FALSE) {
+        queue_full_retry_limit = FLB_KAFKA_PARTIAL_QUEUE_FULL_RETRIES;
+    }
+
+    topic = flb_kafka_topic_default(ctx);
+
+    if (topic == NULL) {
+        flb_plg_error(ctx->ins, "no default topic found");
+        return FLB_ERROR;
+    }
+
+retry:
+    if (queue_full_retry_limit > 0 &&
+        queue_full_retries >= queue_full_retry_limit) {
+        ctx->blocked = FLB_FALSE;
+        if (allow_engine_retry == FLB_TRUE) {
+            return FLB_RETRY;
+        }
+
+        flb_plg_error(ctx->ins,
+                      "failed to produce partitioned OTLP payload to topic %s: "
+                      "internal queue is full after %d retries",
+                      rd_kafka_topic_name(topic->tp),
+                      queue_full_retries);
+        return FLB_ERROR;
+    }
+
+    ret = rd_kafka_produce(topic->tp,
+                           RD_KAFKA_PARTITION_UA,
+                           RD_KAFKA_MSG_F_COPY,
+                           (void *) payload,
+                           payload_size,
+                           message_key,
+                           message_key_len,
+                           ctx);
+    if (ret == -1) {
+        if (rd_kafka_last_error() == RD_KAFKA_RESP_ERR__QUEUE_FULL) {
+            ctx->blocked = FLB_TRUE;
+            flb_time_sleep(1000);
+            rd_kafka_poll(ctx->kafka.rk, 0);
+            queue_full_retries++;
+            goto retry;
+        }
+
+        ctx->blocked = FLB_FALSE;
+        flb_plg_error(ctx->ins,
+                      "failed to produce OTLP payload to topic %s: %s",
+                      rd_kafka_topic_name(topic->tp),
+                      rd_kafka_err2str(rd_kafka_last_error()));
+        return FLB_ERROR;
+    }
+
+    ctx->blocked = FLB_FALSE;
+    rd_kafka_poll(ctx->kafka.rk, 0);
+
+    return FLB_OK;
+}
+
+static int produce_raw_payload_with_key(const void *payload, size_t payload_size,
+                                        char *key, size_t key_len,
+                                        struct flb_out_kafka *ctx)
+{
+    return produce_raw_payload_with_key_retry_control(payload,
+                                                      payload_size,
+                                                      key,
+                                                      key_len,
+                                                      FLB_TRUE,
+                                                      FLB_TRUE,
+                                                      ctx);
+}
+
+static int produce_raw_payload(const void *payload, size_t payload_size,
+                               struct flb_out_kafka *ctx)
+{
+    return produce_raw_payload_with_key(payload, payload_size, NULL, 0, ctx);
+}
+
+static msgpack_object *msgpack_map_get_object(msgpack_object_map *map,
+                                              const char *key)
+{
+    size_t index;
+    size_t key_length;
+    msgpack_object_kv *entry;
+
+    if (map == NULL || key == NULL) {
+        return NULL;
+    }
+
+    key_length = strlen(key);
+
+    for (index = 0; index < map->size; index++) {
+        entry = &map->ptr[index];
+
+        if (entry->key.type != MSGPACK_OBJECT_STR) {
+            continue;
+        }
+
+        if (entry->key.via.str.size != key_length) {
+            continue;
+        }
+
+        if (strncmp(entry->key.via.str.ptr, key, key_length) == 0) {
+            return &entry->val;
+        }
+    }
+
+    return NULL;
+}
+
+static int msgpack_map_entry_is_string(msgpack_object_map *map,
+                                       const char *key,
+                                       const char *expected)
+{
+    msgpack_object *value;
+
+    value = msgpack_map_get_object(map, key);
+    if (value == NULL || value->type != MSGPACK_OBJECT_STR) {
+        return FLB_FALSE;
+    }
+
+    if (value->via.str.size != strlen(expected)) {
+        return FLB_FALSE;
+    }
+
+    if (strncmp(value->via.str.ptr, expected, value->via.str.size) != 0) {
+        return FLB_FALSE;
+    }
+
+    return FLB_TRUE;
+}
+
+static int msgpack_map_get_int64(msgpack_object_map *map,
+                                 const char *key,
+                                 int64_t *output)
+{
+    msgpack_object *value;
+
+    value = msgpack_map_get_object(map, key);
+    if (value == NULL) {
+        return -1;
+    }
+
+    if (value->type == MSGPACK_OBJECT_POSITIVE_INTEGER) {
+        *output = (int64_t) value->via.u64;
+        return 0;
+    }
+    else if (value->type == MSGPACK_OBJECT_NEGATIVE_INTEGER) {
+        *output = value->via.i64;
+        return 0;
+    }
+
+    return -1;
+}
+
+static uint64_t msgpack_object_hash(msgpack_object *object)
+{
+    uint64_t hash;
+    msgpack_sbuffer buffer;
+    msgpack_packer packer;
+
+    if (object == NULL) {
+        return cfl_hash_64bits("null", 4);
+    }
+
+    msgpack_sbuffer_init(&buffer);
+    msgpack_packer_init(&packer, &buffer, msgpack_sbuffer_write);
+
+    if (msgpack_pack_object(&packer, *object) != 0) {
+        msgpack_sbuffer_destroy(&buffer);
+        return 0;
+    }
+
+    hash = cfl_hash_64bits(buffer.data, buffer.size);
+    msgpack_sbuffer_destroy(&buffer);
+
+    return hash;
+}
+
+static uint64_t msgpack_object_pair_hash(msgpack_object *left,
+                                         msgpack_object *right)
+{
+    uint64_t hash;
+    msgpack_sbuffer buffer;
+    msgpack_packer packer;
+
+    msgpack_sbuffer_init(&buffer);
+    msgpack_packer_init(&packer, &buffer, msgpack_sbuffer_write);
+
+    if (msgpack_pack_array(&packer, 2) != 0) {
+        msgpack_sbuffer_destroy(&buffer);
+        return 0;
+    }
+
+    if (left == NULL) {
+        msgpack_pack_nil(&packer);
+    }
+    else if (msgpack_pack_object(&packer, *left) != 0) {
+        msgpack_sbuffer_destroy(&buffer);
+        return 0;
+    }
+
+    if (right == NULL) {
+        msgpack_pack_nil(&packer);
+    }
+    else if (msgpack_pack_object(&packer, *right) != 0) {
+        msgpack_sbuffer_destroy(&buffer);
+        return 0;
+    }
+
+    hash = cfl_hash_64bits(buffer.data, buffer.size);
+    msgpack_sbuffer_destroy(&buffer);
+
+    return hash;
+}
+
+static msgpack_object *resource_schema_url_object(msgpack_object *resource_object,
+                                                  msgpack_object *resource_body)
+{
+    msgpack_object *schema_url;
+
+    if (resource_body != NULL && resource_body->type == MSGPACK_OBJECT_MAP) {
+        schema_url = msgpack_map_get_object(&resource_body->via.map, "schema_url");
+        if (schema_url != NULL) {
+            return schema_url;
+        }
+    }
+
+    if (resource_object != NULL && resource_object->type == MSGPACK_OBJECT_MAP) {
+        schema_url = msgpack_map_get_object(&resource_object->via.map, "schema_url");
+        if (schema_url != NULL) {
+            return schema_url;
+        }
+    }
+
+    return NULL;
+}
+
+static uint64_t resource_identity_hash(msgpack_object *resource_object,
+                                       msgpack_object *resource_body)
+{
+    msgpack_object *schema_url;
+
+    schema_url = resource_schema_url_object(resource_object, resource_body);
+
+    return msgpack_object_pair_hash(resource_object, schema_url);
+}
+
+static uint64_t resource_attributes_hash(msgpack_object *resource_object)
+{
+    msgpack_object *attributes;
+
+    if (resource_object == NULL || resource_object->type != MSGPACK_OBJECT_MAP) {
+        return msgpack_object_hash(NULL);
+    }
+
+    attributes = msgpack_map_get_object(&resource_object->via.map, "attributes");
+
+    return msgpack_object_hash(attributes);
+}
+
+static void destroy_otlp_logs_partitions(
+    struct otlp_logs_resource_partition *partitions,
+    size_t count)
+{
+    size_t index;
+
+    if (partitions == NULL) {
+        return;
+    }
+
+    for (index = 0; index < count; index++) {
+        msgpack_sbuffer_destroy(&partitions[index].buffer);
+    }
+
+    flb_free(partitions);
+}
+
+static struct otlp_logs_resource_partition *find_otlp_logs_partition(
+    struct otlp_logs_resource_partition *partitions,
+    size_t count,
+    int64_t resource_id,
+    uint64_t resource_hash,
+    int has_key)
+{
+    size_t index;
+
+    for (index = 0; index < count; index++) {
+        if (partitions[index].resource_id == resource_id &&
+            partitions[index].resource_hash == resource_hash &&
+            partitions[index].has_key == has_key) {
+            return &partitions[index];
+        }
+    }
+
+    return NULL;
+}
+
+static struct otlp_logs_resource_partition *get_otlp_logs_partition(
+    struct otlp_logs_resource_partition **partitions,
+    size_t *count,
+    int64_t resource_id,
+    uint64_t resource_hash,
+    uint64_t key_hash,
+    int has_key)
+{
+    struct otlp_logs_resource_partition *partition;
+    struct otlp_logs_resource_partition *tmp;
+
+    partition = find_otlp_logs_partition(*partitions,
+                                         *count,
+                                         resource_id,
+                                         resource_hash,
+                                         has_key);
+    if (partition != NULL) {
+        return partition;
+    }
+
+    tmp = flb_realloc(*partitions,
+                      sizeof(struct otlp_logs_resource_partition) * (*count + 1));
+    if (tmp == NULL) {
+        flb_errno();
+        return NULL;
+    }
+
+    *partitions = tmp;
+    partition = &(*partitions)[*count];
+    memset(partition, 0, sizeof(struct otlp_logs_resource_partition));
+
+    partition->resource_id = resource_id;
+    partition->resource_hash = resource_hash;
+    partition->has_key = has_key;
+    if (has_key == FLB_TRUE) {
+        snprintf(partition->key, sizeof(partition->key), "%016" PRIx64, key_hash);
+    }
+
+    msgpack_sbuffer_init(&partition->buffer);
+    (*count)++;
+
+    return partition;
+}
+
+static int append_partition_record(
+    struct otlp_logs_resource_partition *partition,
+    struct flb_log_event_decoder *decoder)
+{
+    if (partition == NULL || decoder->record_base == NULL ||
+        decoder->record_length == 0) {
+        return 0;
+    }
+
+    return msgpack_sbuffer_write(&partition->buffer,
+                                 decoder->record_base,
+                                 decoder->record_length);
+}
+
+static int get_otlp_group_resource(msgpack_object *group_metadata,
+                                   msgpack_object *group_body,
+                                   int64_t *resource_id,
+                                   msgpack_object **resource_object)
+{
+    int ret;
+    int64_t scope_id;
+
+    if (group_metadata == NULL ||
+        group_metadata->type != MSGPACK_OBJECT_MAP ||
+        msgpack_map_entry_is_string(&group_metadata->via.map,
+                                    FLB_OTEL_LOGS_SCHEMA_KEY,
+                                    FLB_OTEL_LOGS_SCHEMA_OTLP) != FLB_TRUE ||
+        msgpack_map_get_int64(&group_metadata->via.map,
+                              "resource_id",
+                              resource_id) != 0) {
+        return -1;
+    }
+
+    if (group_body != NULL && group_body->type == MSGPACK_OBJECT_MAP) {
+        *resource_object = msgpack_map_get_object(&group_body->via.map,
+                                                  "resource");
+    }
+    else {
+        *resource_object = NULL;
+    }
+
+    ret = msgpack_map_get_int64(&group_metadata->via.map, "scope_id", &scope_id);
+    if (ret != 0) {
+        return -1;
+    }
+    (void) scope_id;
+
+    return 0;
+}
+
+static int produce_partitioned_otlp_logs(struct flb_out_kafka *ctx,
+                                         struct flb_event_chunk *event_chunk,
+                                         int format)
+{
+    int ret;
+    int result;
+    int32_t record_type;
+    int64_t resource_id;
+    uint64_t resource_hash;
+    uint64_t key_hash;
+    flb_sds_t payload;
+    char *key;
+    size_t key_len;
+    size_t index;
+    size_t partition_count;
+    msgpack_object *group_body;
+    msgpack_object *group_metadata;
+    msgpack_object *resource_object;
+    struct flb_log_event event;
+    struct flb_log_event_decoder decoder;
+    struct otlp_logs_resource_partition *partition;
+    struct otlp_logs_resource_partition *current_partition;
+    struct otlp_logs_resource_partition *partitions;
+    struct flb_opentelemetry_otlp_logs_options options;
+    size_t produced_count;
+
+    partitions = NULL;
+    partition_count = 0;
+    current_partition = NULL;
+    produced_count = 0;
+
+    ret = flb_log_event_decoder_init(&decoder,
+                                     (char *) event_chunk->data,
+                                     event_chunk->size);
+    if (ret != FLB_EVENT_DECODER_SUCCESS) {
+        flb_plg_error(ctx->ins,
+                      "could not decode OTLP log chunk for partitioning: %d",
+                      ret);
+        return FLB_ERROR;
+    }
+
+    flb_log_event_decoder_read_groups(&decoder, FLB_TRUE);
+
+    while ((ret = flb_log_event_decoder_next(&decoder, &event)) ==
+           FLB_EVENT_DECODER_SUCCESS) {
+        ret = flb_log_event_decoder_get_record_type(&event, &record_type);
+        if (ret != 0) {
+            flb_plg_error(ctx->ins,
+                          "could not read OTLP log record type for partitioning");
+            ret = FLB_ERROR;
+            goto cleanup;
+        }
+
+        if (record_type == FLB_LOG_EVENT_GROUP_START) {
+            group_metadata = event.group_metadata != NULL ? event.group_metadata : event.metadata;
+            group_body = event.body;
+            resource_object = NULL;
+
+            ret = get_otlp_group_resource(group_metadata,
+                                          group_body,
+                                          &resource_id,
+                                          &resource_object);
+            if (ret == 0) {
+                resource_hash = resource_identity_hash(resource_object, group_body);
+                key_hash = resource_attributes_hash(resource_object);
+                current_partition = get_otlp_logs_partition(&partitions,
+                                                            &partition_count,
+                                                            resource_id,
+                                                            resource_hash,
+                                                            key_hash,
+                                                            FLB_TRUE);
+            }
+            else {
+                current_partition = get_otlp_logs_partition(&partitions,
+                                                            &partition_count,
+                                                            -1,
+                                                            0,
+                                                            0,
+                                                            FLB_FALSE);
+            }
+
+            if (current_partition == NULL) {
+                ret = FLB_ERROR;
+                goto cleanup;
+            }
+
+            ret = append_partition_record(current_partition, &decoder);
+            if (ret != 0) {
+                ret = FLB_ERROR;
+                goto cleanup;
+            }
+            continue;
+        }
+        else if (record_type == FLB_LOG_EVENT_GROUP_END) {
+            if (current_partition != NULL) {
+                ret = append_partition_record(current_partition, &decoder);
+                if (ret != 0) {
+                    ret = FLB_ERROR;
+                    goto cleanup;
+                }
+            }
+            current_partition = NULL;
+            continue;
+        }
+
+        if (current_partition == NULL) {
+            current_partition = get_otlp_logs_partition(&partitions,
+                                                        &partition_count,
+                                                        -1,
+                                                        0,
+                                                        0,
+                                                        FLB_FALSE);
+            if (current_partition == NULL) {
+                ret = FLB_ERROR;
+                goto cleanup;
+            }
+        }
+
+        ret = append_partition_record(current_partition, &decoder);
+        if (ret != 0) {
+            ret = FLB_ERROR;
+            goto cleanup;
+        }
+    }
+
+    ret = flb_log_event_decoder_get_last_result(&decoder);
+    if (ret != FLB_EVENT_DECODER_SUCCESS) {
+        flb_plg_error(ctx->ins,
+                      "could not decode OTLP log chunk for partitioning: %d",
+                      ret);
+        ret = FLB_ERROR;
+        goto cleanup;
+    }
+
+    init_otlp_logs_options(&options);
+
+    for (index = 0; index < partition_count; index++) {
+        partition = &partitions[index];
+        payload = NULL;
+
+        if (format == FLB_KAFKA_FMT_OTLP_JSON) {
+            payload = flb_opentelemetry_logs_to_otlp_json(partition->buffer.data,
+                                                          partition->buffer.size,
+                                                          &options,
+                                                          &result);
+        }
+        else {
+            payload = flb_opentelemetry_logs_to_otlp_proto(partition->buffer.data,
+                                                           partition->buffer.size,
+                                                           &options,
+                                                           &result);
+        }
+
+        if (payload == NULL) {
+            flb_plg_error(ctx->ins,
+                          "could not convert partitioned OTLP logs: %d",
+                          result);
+            ret = FLB_ERROR;
+            goto cleanup;
+        }
+
+        if (partition->has_key == FLB_TRUE) {
+            key = partition->key;
+            key_len = strlen(partition->key);
+        }
+        else {
+            key = NULL;
+            key_len = 0;
+        }
+
+        /*
+         * Partitioned OTLP log sends are at-most-once after the first partition
+         * is accepted by librdkafka. If a later partition fails, return FLB_ERROR
+         * instead of FLB_RETRY so engine replay does not duplicate partitions
+         * already enqueued. Under sustained back-pressure this can partially
+         * deliver the original chunk; disable this option or reduce Kafka
+         * back-pressure when chunk-level retry durability is required.
+         */
+        ret = produce_raw_payload_with_key_retry_control(payload,
+                                                         flb_sds_len(payload),
+                                                         key,
+                                                         key_len,
+                                                         FLB_FALSE,
+                                                         produced_count == 0,
+                                                         ctx);
+
+        if (format == FLB_KAFKA_FMT_OTLP_JSON) {
+            flb_sds_destroy(payload);
+        }
+        else {
+            flb_opentelemetry_logs_proto_destroy(payload);
+        }
+
+        if (ret != FLB_OK) {
+            goto cleanup;
+        }
+        produced_count++;
+    }
+
+    ret = FLB_OK;
+
+cleanup:
+    flb_log_event_decoder_destroy(&decoder);
+    destroy_otlp_logs_partitions(partitions, partition_count);
+
+    return ret;
+}
+
+static int produce_otlp_json(struct flb_out_kafka *ctx,
+                             struct flb_event_chunk *event_chunk)
+{
+    int result;
+    flb_sds_t payload;
+    struct flb_opentelemetry_otlp_logs_options options;
+
+    payload = NULL;
+
+    if (event_chunk->type == FLB_EVENT_TYPE_LOGS) {
+        if (ctx->otlp_logs_partition_by_resource == FLB_TRUE) {
+            return produce_partitioned_otlp_logs(ctx,
+                                                 event_chunk,
+                                                 FLB_KAFKA_FMT_OTLP_JSON);
+        }
+
+        init_otlp_logs_options(&options);
+
+        payload = flb_opentelemetry_logs_to_otlp_json(event_chunk->data,
+                                                      event_chunk->size,
+                                                      &options,
+                                                      &result);
+    }
+#ifdef FLB_HAVE_METRICS
+    else if (event_chunk->type == FLB_EVENT_TYPE_METRICS) {
+        payload = flb_opentelemetry_metrics_msgpack_to_otlp_json(
+            event_chunk->data,
+            event_chunk->size,
+            &result);
+    }
+#endif
+    else if (event_chunk->type == FLB_EVENT_TYPE_TRACES) {
+        payload = flb_opentelemetry_traces_msgpack_to_otlp_json(
+            event_chunk->data,
+            event_chunk->size,
+            &result);
+    }
+    else {
+        return FLB_ERROR;
+    }
+
+    if (payload == NULL) {
+        flb_plg_error(ctx->ins,
+                      "could not convert event chunk to OTLP JSON: %d",
+                      result);
+        return FLB_ERROR;
+    }
+
+    result = produce_raw_payload(payload, flb_sds_len(payload), ctx);
+    flb_sds_destroy(payload);
+
+    return result;
+}
+
+static int produce_otlp_proto(struct flb_out_kafka *ctx,
+                              struct flb_event_chunk *event_chunk)
+{
+    int ret;
+    int result;
+    size_t off;
+    struct ctrace *ctr;
+    flb_sds_t payload;
+    struct flb_opentelemetry_otlp_logs_options options;
+
+    if (event_chunk->type == FLB_EVENT_TYPE_LOGS) {
+        if (ctx->otlp_logs_partition_by_resource == FLB_TRUE) {
+            return produce_partitioned_otlp_logs(ctx,
+                                                 event_chunk,
+                                                 FLB_KAFKA_FMT_OTLP_PROTO);
+        }
+
+        init_otlp_logs_options(&options);
+
+        payload = flb_opentelemetry_logs_to_otlp_proto(event_chunk->data,
+                                                       event_chunk->size,
+                                                       &options,
+                                                       &result);
+        if (payload == NULL) {
+            flb_plg_error(ctx->ins,
+                          "could not convert event chunk to OTLP protobuf: %d",
+                          result);
+            return FLB_ERROR;
+        }
+
+        result = produce_raw_payload(payload, flb_sds_len(payload), ctx);
+        flb_opentelemetry_logs_proto_destroy(payload);
+        return result;
+    }
+#ifdef FLB_HAVE_METRICS
+    else if (event_chunk->type == FLB_EVENT_TYPE_METRICS) {
+        payload = flb_opentelemetry_metrics_msgpack_to_otlp_proto(event_chunk->data,
+                                                                  event_chunk->size,
+                                                                  &result);
+        if (payload == NULL) {
+            flb_plg_error(ctx->ins,
+                          "could not convert metrics chunk to OTLP protobuf: %d",
+                          result);
+            return FLB_ERROR;
+        }
+
+        result = produce_raw_payload(payload, cfl_sds_len((cfl_sds_t) payload), ctx);
+        flb_opentelemetry_metrics_proto_destroy(payload);
+
+        return result;
+    }
+#endif
+    else if (event_chunk->type == FLB_EVENT_TYPE_TRACES) {
+        off = 0;
+
+        while ((ret = ctr_decode_msgpack_create(&ctr,
+                                                (char *) event_chunk->data,
+                                                event_chunk->size,
+                                                &off)) == CTR_DECODE_MSGPACK_SUCCESS) {
+            payload = flb_opentelemetry_traces_to_otlp_proto(ctr, &result);
+
+            if (payload == NULL) {
+                ctr_destroy(ctr);
+                flb_plg_error(ctx->ins,
+                              "could not convert trace context to OTLP protobuf: %d",
+                              result);
+                return FLB_ERROR;
+            }
+
+            result = produce_raw_payload(payload, flb_sds_len(payload), ctx);
+            flb_opentelemetry_traces_proto_destroy(payload);
+            ctr_destroy(ctr);
+            if (result != FLB_OK) {
+                return result;
+            }
+        }
+
+        if (ret == CTR_MPACK_INSUFFICIENT_DATA && off >= event_chunk->size) {
+            return FLB_OK;
+        }
+
+        if (ret == CTR_MPACK_ENGINE_ERROR && off >= event_chunk->size) {
+            return FLB_OK;
+        }
+
+        if (ret != CTR_DECODE_MSGPACK_SUCCESS) {
+            flb_plg_error(ctx->ins, "could not decode traces msgpack: %d", ret);
+            return FLB_ERROR;
+        }
+    }
+
+    return FLB_ERROR;
 }
 
 static void cb_kafka_flush(struct flb_event_chunk *event_chunk,
@@ -506,6 +1379,21 @@ static void cb_kafka_flush(struct flb_event_chunk *event_chunk,
      */
     if (ctx->blocked == FLB_TRUE) {
         FLB_OUTPUT_RETURN(FLB_RETRY);
+    }
+
+    if (ctx->format == FLB_KAFKA_FMT_OTLP_JSON) {
+        FLB_OUTPUT_RETURN(produce_otlp_json(ctx, event_chunk));
+    }
+
+    if (ctx->format == FLB_KAFKA_FMT_OTLP_PROTO) {
+        FLB_OUTPUT_RETURN(produce_otlp_proto(ctx, event_chunk));
+    }
+
+    if (event_chunk->type != FLB_EVENT_TYPE_LOGS) {
+        flb_plg_error(ctx->ins,
+                      "format '%s' only supports logs; use 'otlp_json' or 'otlp_proto' for metrics and traces",
+                      ctx->format_str != NULL ? ctx->format_str : "json");
+        FLB_OUTPUT_RETURN(FLB_ERROR);
     }
 
     ret = flb_log_event_decoder_init(&log_decoder,
@@ -543,13 +1431,21 @@ static void kafka_flush_force(struct flb_out_kafka *ctx,
                               struct flb_config *config)
 {
     int ret;
+    int timeout;
 
     if (!ctx) {
         return;
     }
 
     if (ctx->kafka.rk) {
-        ret = rd_kafka_flush(ctx->kafka.rk, config->grace * 1000);
+        timeout = config->grace;
+
+        /* Preserve the no-wait and infinite timeout (-1) sentinels. */
+        if (timeout > 0) {
+            timeout *= 1000;
+        }
+
+        ret = rd_kafka_flush(ctx->kafka.rk, timeout);
         if (ret != RD_KAFKA_RESP_ERR_NO_ERROR) {
             flb_plg_warn(ctx->ins, "Failed to force flush: %s",
                          rd_kafka_err2str(ret));
@@ -580,7 +1476,18 @@ static struct flb_config_map config_map[] = {
    {
     FLB_CONFIG_MAP_STR, "format", (char *)NULL,
     0, FLB_TRUE, offsetof(struct flb_out_kafka, format_str),
-    "Set the record output format."
+    "Set the record output format. Supported values include json, msgpack, gelf, raw, avro, protobuf, otlp_json and otlp_proto."
+   },
+   {
+    FLB_CONFIG_MAP_BOOL, "otlp_logs_partition_by_resource", "false",
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, otlp_logs_partition_by_resource),
+    "When using format otlp_json or otlp_proto, split OTLP log payloads by "
+    "resource and use a hash of the resource attributes as the Kafka message key. "
+    "This supersedes message_key and message_key_field for those chunks; logs "
+    "without resource information are unkeyed. After partial partition delivery, "
+    "later produce failures are not retried by the engine to avoid duplicates; "
+    "disable this option or reduce Kafka back-pressure for chunk-level retry "
+    "durability."
    },
    {
     FLB_CONFIG_MAP_STR, "message_key", (char *)NULL,
@@ -632,7 +1539,14 @@ static struct flb_config_map config_map[] = {
     0, FLB_FALSE,  0,
     "Set the level key for gelf  output."
    },
-#ifdef FLB_HAVE_AVRO_ENCODER
+#ifdef FLB_HAVE_PROTOBUF_ENCODER
+   {
+    FLB_CONFIG_MAP_STR, "protobuf_message", NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, protobuf_message),
+    "Fully qualified Protobuf message name. Required when the root schema has multiple messages."
+   },
+#endif
+#ifdef FLB_HAVE_KAFKA_SCHEMA_REGISTRY
    {
     FLB_CONFIG_MAP_STR, "schema_str", (char *)NULL,
     0, FLB_FALSE, 0,
@@ -640,8 +1554,78 @@ static struct flb_config_map config_map[] = {
    },
    {
     FLB_CONFIG_MAP_INT, "schema_id", (char *)NULL,
-    0, FLB_TRUE, offsetof(struct flb_out_kafka, avro_fields) + offsetof(struct flb_avro_fields, schema_id),
-    "Set AVRO schema ID."
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_id),
+    "Set the Avro or Protobuf schema ID."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema_registry_url", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_url),
+    "Set the Confluent Schema Registry base URL for Avro or Protobuf schemas."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema.registry.url", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_url),
+    "Set the Confluent Schema Registry base URL for Avro or Protobuf schemas."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema_registry_subject", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_subject),
+    "Set the Confluent Schema Registry subject for Avro or Protobuf schemas."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema.registry.subject", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_subject),
+    "Set the Confluent Schema Registry subject for Avro or Protobuf schemas."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema_registry_version", "latest",
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_version),
+    "Set the Confluent Schema Registry subject version for Avro or Protobuf schemas."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema.registry.version", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_version),
+    "Set the Confluent Schema Registry subject version for Avro or Protobuf schemas."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema_registry_http_user", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_http_user),
+    "Set the Confluent Schema Registry HTTP basic authentication user."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema.registry.http.user", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_http_user),
+    "Set the Confluent Schema Registry HTTP basic authentication user."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema_registry_http_passwd", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_http_passwd),
+    "Set the Confluent Schema Registry HTTP basic authentication password."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema.registry.http.password", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_http_passwd),
+    "Set the Confluent Schema Registry HTTP basic authentication password."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema_registry_bearer_token", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_bearer_token),
+    "Set the Confluent Schema Registry bearer token."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema.registry.bearer.token", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_bearer_token),
+    "Set the Confluent Schema Registry bearer token."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "schema_registry_framing", "cp1",
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_framing),
+    "Set the Schema Registry serializer framing. Only cp1 is supported."
+   },
+   {
+    FLB_CONFIG_MAP_STR, "serializer.framing", (char *)NULL,
+    0, FLB_TRUE, offsetof(struct flb_out_kafka, schema_registry_framing),
+    "Set the Schema Registry serializer framing. Only cp1 is supported."
    },
 #endif
    {
@@ -702,5 +1686,6 @@ struct flb_output_plugin out_kafka_plugin = {
     .cb_flush     = cb_kafka_flush,
     .cb_exit      = cb_kafka_exit,
     .config_map   = config_map,
-    .flags        = 0
+    .flags        = FLB_IO_OPT_TLS,
+    .event_type   = FLB_OUTPUT_LOGS
 };

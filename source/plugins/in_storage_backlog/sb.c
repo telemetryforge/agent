@@ -225,7 +225,17 @@ static void sb_remove_chunk_from_segregated_backlog(struct cio_chunk    *target_
         if (chunk->chunk == target_chunk) {
             mk_list_del(&chunk->_head);
 
-            backlog->ins->fs_backlog_chunks_size -= cio_chunk_get_real_size(target_chunk);
+            if (chunk->size > backlog->ins->fs_backlog_chunks_size) {
+                flb_warn("[storage backlog] filesystem chunk accounting underflow for "
+                         "output %s: current=%zu, subtract=%zu; resetting to zero",
+                         flb_output_name(backlog->ins),
+                         backlog->ins->fs_backlog_chunks_size,
+                         chunk->size);
+                backlog->ins->fs_backlog_chunks_size = 0;
+            }
+            else {
+                backlog->ins->fs_backlog_chunks_size -= chunk->size;
+            }
 
             if (destroy) {
                 sb_destroy_chunk(chunk);
@@ -264,7 +274,17 @@ static int sb_append_chunk_to_segregated_backlog(struct cio_chunk    *target_chu
 
     mk_list_add(&chunk->_head, &backlog->chunks);
 
-    backlog->ins->fs_backlog_chunks_size += target_chunk_size;
+    if (target_chunk_size > SIZE_MAX - backlog->ins->fs_backlog_chunks_size) {
+        flb_warn("[storage backlog] filesystem chunk accounting overflow for output %s: "
+                 "current=%zu, add=%zu; saturating at maximum",
+                 flb_output_name(backlog->ins),
+                 backlog->ins->fs_backlog_chunks_size,
+                 target_chunk_size);
+        backlog->ins->fs_backlog_chunks_size = SIZE_MAX;
+    }
+    else {
+        backlog->ins->fs_backlog_chunks_size += target_chunk_size;
+    }
 
     return 0;
 }
@@ -312,8 +332,11 @@ static int sb_append_chunk_to_segregated_backlogs(struct cio_chunk  *target_chun
         return -2;
     }
 
-    flb_routes_mask_set_by_tag(dummy_input_chunk.routes_mask, tag_buf, tag_len,
-                               context->ins);
+    result = flb_routes_mask_set_by_tag(dummy_input_chunk.routes_mask, tag_buf, tag_len,
+                                        context->ins);
+    if (result == 0) {
+        return -4;
+    }
 
     mk_list_foreach_safe(head, tmp, &context->backlogs) {
         backlog = mk_list_entry(head, struct sb_out_queue, _head);
@@ -329,6 +352,25 @@ static int sb_append_chunk_to_segregated_backlogs(struct cio_chunk  *target_chun
     }
 
     return 0;
+}
+
+static inline int sb_is_rejected_stream(struct flb_config *config,
+                                        struct cio_stream *stream)
+{
+    const char *rp;
+
+    if (!config || !stream || !stream->name) {
+        return FLB_FALSE;
+    }
+
+    if (config->storage_keep_rejected != FLB_TRUE) {
+        return FLB_FALSE;
+    }
+
+    rp = config->storage_rejected_path ?
+         config->storage_rejected_path : "rejected";
+
+    return strcmp(stream->name, rp) == 0;
 }
 
 int sb_segregate_chunks(struct flb_config *config)
@@ -357,6 +399,12 @@ int sb_segregate_chunks(struct flb_config *config)
     mk_list_foreach(stream_iterator, &context->cio->streams) {
         stream = mk_list_entry(stream_iterator, struct cio_stream, _head);
 
+        /* DLQ stream is not part of backlog. Just skip. */
+        if (sb_is_rejected_stream(config, stream)) {
+            flb_debug("[storage backlog] skipping DLQ stream '%s'", stream->name);
+            continue;
+        }
+
         mk_list_foreach_safe(chunk_iterator, tmp, &stream->chunks) {
             chunk = mk_list_entry(chunk_iterator, struct cio_chunk, _head);
 
@@ -366,7 +414,8 @@ int sb_segregate_chunks(struct flb_config *config)
                     if (config->storage_del_bad_chunks) {
                         chunk_error = cio_error_get(chunk);
 
-                        if (chunk_error == CIO_ERR_BAD_FILE_SIZE ||
+                        if (chunk_error == CIO_ERR_BAD_CHECKSUM ||
+                            chunk_error == CIO_ERR_BAD_FILE_SIZE ||
                             chunk_error == CIO_ERR_BAD_LAYOUT)
                         {
                             flb_plg_error(context->ins, "discarding irrecoverable chunk %s/%s", stream->name, chunk->name);
@@ -386,6 +435,20 @@ int sb_segregate_chunks(struct flb_config *config)
             /* try to segregate a chunk */
             ret = sb_append_chunk_to_segregated_backlogs(chunk, stream, context);
             if (ret) {
+                /*
+                 * Leave chunks without a route on disk so a future configuration
+                 * can reconsider them. Closing the ChunkIO handle removes them
+                 * from this context's active chunk accounting without deleting
+                 * the underlying files.
+                 */
+                if (ret == -4) {
+                    flb_plg_info(context->ins,
+                                 "no matching route for %s/%s, keeping it on disk",
+                                 stream->name, chunk->name);
+                    cio_chunk_close(chunk, CIO_FALSE);
+                    continue;
+                }
+
                 /*
                  * if the chunk could not be segregated, just remove it from the
                  * queue, delete it and continue.
@@ -490,6 +553,16 @@ int sb_release_output_queue_space(struct flb_output_instance *output_plugin,
 
         released_space += chunk->size;
         underlying_chunk = chunk->chunk;
+
+        flb_warn("[storage backlog] chunk '%s' evicted from output queue to make room "
+                 "under storage.total_limit_size: input=%s > output=%s "
+                 "(out_id=%d), bytes=%zu, limit=%zu",
+                 underlying_chunk->name,
+                 chunk->stream->name,
+                 flb_output_name(output_plugin),
+                 output_plugin->id,
+                 chunk->size,
+                 output_plugin->total_limit_size);
 
         sb_remove_chunk_from_segregated_backlogs(underlying_chunk, context);
         cio_chunk_close(underlying_chunk, FLB_TRUE);

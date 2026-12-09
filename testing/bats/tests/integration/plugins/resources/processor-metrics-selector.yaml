@@ -1,0 +1,17 @@
+service:
+  flush: 1
+  log_level: info
+pipeline:
+  inputs:
+    - name: fluentbit_metrics
+      tag: metrics
+      scrape_interval: 1
+      scrape_on_start: true
+      processors:
+        metrics:
+          - name: metrics_selector
+            metric_name: /uptime/
+            action: include
+  outputs:
+    - name: stdout
+      match: '*'

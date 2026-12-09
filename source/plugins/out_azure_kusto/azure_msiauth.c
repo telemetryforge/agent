@@ -34,15 +34,15 @@ char *flb_azure_msiauth_token_get(struct flb_oauth2 *ctx)
      time_t now;
      struct flb_connection *u_conn;
      struct flb_http_client *c;
- 
+
      now = time(NULL);
      if (ctx->access_token) {
          /* validate unexpired token */
-         if (ctx->expires > now && flb_sds_len(ctx->access_token) > 0) {
+         if (ctx->expires_at > now && flb_sds_len(ctx->access_token) > 0) {
              return ctx->access_token;
          }
      }
- 
+
      /* Get Token and store it in the context */
      u_conn = flb_upstream_conn_get(ctx->u);
      if (!u_conn) {
@@ -50,7 +50,7 @@ char *flb_azure_msiauth_token_get(struct flb_oauth2 *ctx)
                    ctx->u->tcp_host, ctx->u->tcp_port);
          return NULL;
      }
- 
+
      /* Create HTTP client context */
      c = flb_http_client(u_conn, FLB_HTTP_GET, ctx->uri,
                          NULL, 0,
@@ -61,10 +61,13 @@ char *flb_azure_msiauth_token_get(struct flb_oauth2 *ctx)
          flb_upstream_conn_release(u_conn);
          return NULL;
      }
- 
+
+     /* Allow response buffer to grow as needed */
+     flb_http_buffer_size(c, 0);
+
      /* Append HTTP Header */
      flb_http_add_header(c, "Metadata", 8, "true", 4);
- 
+
      /* Issue request */
      ret = flb_http_do(c, &b_sent);
      if (ret != 0) {
@@ -74,14 +77,16 @@ char *flb_azure_msiauth_token_get(struct flb_oauth2 *ctx)
          flb_info("[azure msi auth] HTTP Status=%i", c->resp.status);
          if (c->resp.payload_size > 0) {
              if (c->resp.status == 200) {
-                 flb_debug("[azure msi auth] payload:\n%s", c->resp.payload);
+                 /* the payload carries the access token, never log its content */
+                 flb_debug("[azure msi auth] token response received (%zu bytes)",
+                           c->resp.payload_size);
              }
              else {
                  flb_info("[azure msi auth] payload:\n%s", c->resp.payload);
              }
          }
      }
- 
+
      /* Extract token */
      if (c->resp.payload_size > 0 && c->resp.status == 200) {
          ret = flb_oauth2_parse_json_response(c->resp.payload,
@@ -91,15 +96,14 @@ char *flb_azure_msiauth_token_get(struct flb_oauth2 *ctx)
                       ctx->host, ctx->port);
              flb_http_client_destroy(c);
              flb_upstream_conn_release(u_conn);
-             ctx->issued = time(NULL);
-             ctx->expires = ctx->issued + ctx->expires_in;
+             ctx->expires_at = time(NULL) + ctx->expires_in;
              return ctx->access_token;
          }
      }
- 
+
      flb_http_client_destroy(c);
      flb_upstream_conn_release(u_conn);
- 
+
      return NULL;
  }
 
@@ -144,6 +148,7 @@ int flb_azure_workload_identity_token_get(struct flb_oauth2 *ctx, const char *to
     struct flb_http_client *c;
     flb_sds_t federated_token;
     flb_sds_t body = NULL;
+    flb_sds_t tmp;
 
     flb_info("[azure workload identity] inside flb_azure_workload_identity_token_get");
 
@@ -159,7 +164,9 @@ int flb_azure_workload_identity_token_get(struct flb_oauth2 *ctx, const char *to
         return -1;
     }
 
-    flb_info("[azure workload identity] after read token from file %s", federated_token);
+    /* the federated token is a credential, only log its size */
+    flb_debug("[azure workload identity] federated token read from %s (%zu bytes)",
+              token_file, flb_sds_len(federated_token));
 
     /* Build the form data for token exchange *before* creating the client */
     body = flb_sds_create_size(4096);
@@ -169,22 +176,51 @@ int flb_azure_workload_identity_token_get(struct flb_oauth2 *ctx, const char *to
         return -1;
     }
 
-    body = flb_sds_cat(body, "client_id=", 10);
-    body = flb_sds_cat(body, client_id, strlen(client_id));
-    /* Use the correct grant_type and length for workload identity */
-    body = flb_sds_cat(body, "&grant_type=client_credentials", 30);
-    body = flb_sds_cat(body, "&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer", 77);
-    body = flb_sds_cat(body, "&client_assertion=", 18);
-    body = flb_sds_cat(body, federated_token, flb_sds_len(federated_token));
-    /* Use the correct scope and length for Kusto */
-    body = flb_sds_cat(body, "&scope=https://help.kusto.windows.net/.default", 46);
-
-    if (!body) {
-        /* This check might be redundant if flb_sds_cat handles errors, but safe */
-        flb_error("[azure workload identity] failed to build request body");
-        flb_sds_destroy(federated_token);
-        return -1;
+    tmp = flb_sds_cat(body, "client_id=", 10);
+    if (!tmp) {
+        goto body_error;
     }
+    body = tmp;
+
+    tmp = flb_sds_cat(body, client_id, strlen(client_id));
+    if (!tmp) {
+        goto body_error;
+    }
+    body = tmp;
+
+    /* Use the correct grant_type and length for workload identity */
+    tmp = flb_sds_cat(body, "&grant_type=client_credentials", 30);
+    if (!tmp) {
+        goto body_error;
+    }
+    body = tmp;
+
+    tmp = flb_sds_cat(body,
+                      "&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                      77);
+    if (!tmp) {
+        goto body_error;
+    }
+    body = tmp;
+
+    tmp = flb_sds_cat(body, "&client_assertion=", 18);
+    if (!tmp) {
+        goto body_error;
+    }
+    body = tmp;
+
+    tmp = flb_sds_cat(body, federated_token, flb_sds_len(federated_token));
+    if (!tmp) {
+        goto body_error;
+    }
+    body = tmp;
+
+    /* Use the correct scope and length for Kusto */
+    tmp = flb_sds_cat(body, "&scope=https://help.kusto.windows.net/.default", 46);
+    if (!tmp) {
+        goto body_error;
+    }
+    body = tmp;
 
     /* Get upstream connection to Azure AD token endpoint */
     u_conn = flb_upstream_conn_get(ctx->u);
@@ -207,6 +243,9 @@ int flb_azure_workload_identity_token_get(struct flb_oauth2 *ctx, const char *to
         return -1;
     }
 
+    /* Allow response buffer to grow as needed */
+    flb_http_buffer_size(c, 0);
+
     /* Prepare token exchange request headers */
     flb_http_add_header(c, "Content-Type", 12, "application/x-www-form-urlencoded", 33);
 
@@ -214,8 +253,9 @@ int flb_azure_workload_identity_token_get(struct flb_oauth2 *ctx, const char *to
     /* c->body_buf = body; */
     /* c->body_len = flb_sds_len(body); */
 
-    /* Add a debug log to verify the body content just before sending */
-    flb_debug("[azure workload identity] Sending request body (len=%zu): %s", flb_sds_len(body), body);
+    /* the body embeds the client assertion, never log its content */
+    flb_debug("[azure workload identity] sending token exchange request (body len=%zu)",
+              flb_sds_len(body));
 
     /* Issue request */
     ret = flb_http_do(c, &b_sent);
@@ -258,8 +298,7 @@ int flb_azure_workload_identity_token_get(struct flb_oauth2 *ctx, const char *to
             flb_upstream_conn_release(u_conn);
             flb_sds_destroy(federated_token);
             /* body already destroyed */
-            ctx->issued = time(NULL);
-            ctx->expires = ctx->issued + ctx->expires_in;
+            ctx->expires_at = time(NULL) + ctx->expires_in;
             return 0;
         }
     }
@@ -269,6 +308,13 @@ int flb_azure_workload_identity_token_get(struct flb_oauth2 *ctx, const char *to
     flb_upstream_conn_release(u_conn);
     flb_sds_destroy(federated_token);
     /* body already destroyed */
+
+    return -1;
+
+body_error:
+    flb_error("[azure workload identity] failed to build request body");
+    flb_sds_destroy(federated_token);
+    flb_sds_destroy(body);
 
     return -1;
 }

@@ -33,6 +33,7 @@ DEFINE_OPTION(FLB_IN_EXEC                     "Enable Exec input plugin"        
 DEFINE_OPTION(FLB_IN_EXEC_WASI                "Enable Exec WASI input plugin"                OFF)
 DEFINE_OPTION(FLB_IN_FLUENTBIT_METRICS        "Enable Fluent Bit metrics plugin"             ON)
 DEFINE_OPTION(FLB_IN_GIT_CONFIG               "Enable Git Config input plugin"               ON)
+DEFINE_OPTION(FLB_IN_FLUENTBIT_LOGS           "Enable Fluent Bit internal logs plugin"       ON)
 DEFINE_OPTION(FLB_IN_FORWARD                  "Enable Forward input plugin"                  ON)
 DEFINE_OPTION(FLB_IN_GPU_METRICS              "Enable GPU metrics input plugin"              ON)
 DEFINE_OPTION(FLB_IN_HEAD                     "Enable Head input plugin"                     ON)
@@ -67,8 +68,15 @@ DEFINE_OPTION(FLB_IN_TCP                      "Enable TCP input plugin"         
 DEFINE_OPTION(FLB_IN_THERMAL                  "Enable Thermal plugin"                        OFF)
 DEFINE_OPTION(FLB_IN_UDP                      "Enable UDP input plugin"                      ON)
 DEFINE_OPTION(FLB_IN_UNIX_SOCKET              "Enable Unix socket input plugin"              OFF)
+DEFINE_OPTION(FLB_IN_ETW                      "Enable Event Tracing for Windows input plugin" OFF)
 DEFINE_OPTION(FLB_IN_WINLOG                   "Enable Windows Log input plugin"              OFF)
-DEFINE_OPTION(FLB_IN_WINDOWS_EXPORTER_METRICS "Enable windows exporter metrics input plugin" ON)
+if(WIN32 AND FLB_WINDOWS_DEFAULTS)
+  set(FLB_WINDOWS_EXPORTER_DEFAULT ON)
+else()
+  set(FLB_WINDOWS_EXPORTER_DEFAULT OFF)
+endif()
+DEFINE_OPTION(FLB_IN_WINDOWS_EXPORTER_METRICS "Enable windows exporter metrics input plugin" ${FLB_WINDOWS_EXPORTER_DEFAULT})
+unset(FLB_WINDOWS_EXPORTER_DEFAULT)
 DEFINE_OPTION(FLB_IN_WINEVTLOG                "Enable Windows EvtLog input plugin"           OFF)
 DEFINE_OPTION(FLB_IN_WINSTAT                  "Enable Windows Stat input plugin"             OFF)
 DEFINE_OPTION(FLB_IN_EBPF                     "Enable Linux eBPF input plugin"               OFF)
@@ -76,6 +84,7 @@ DEFINE_OPTION(FLB_IN_EBPF                     "Enable Linux eBPF input plugin"  
 # Processors
 # ==========
 DEFINE_OPTION(FLB_PROCESSOR_CONTENT_MODIFIER  "Enable content modifier processor"            ON)
+DEFINE_OPTION(FLB_PROCESSOR_CUMULATIVE_TO_DELTA "Enable cumulative to delta metrics processor" ON)
 DEFINE_OPTION(FLB_PROCESSOR_LABELS            "Enable metrics label manipulation processor"  ON)
 DEFINE_OPTION(FLB_PROCESSOR_LOG_SAMPLING      "Enable log sampling processor"                ON)
 DEFINE_OPTION(FLB_PROCESSOR_METRICS_SELECTOR  "Enable metrics selector processor"            ON)
@@ -83,6 +92,7 @@ DEFINE_OPTION(FLB_PROCESSOR_OPENTELEMETRY_ENVELOPE "Enable OpenTelemetry envelop
 DEFINE_OPTION(FLB_PROCESSOR_SQL               "Enable SQL processor"                         ON)
 DEFINE_OPTION(FLB_PROCESSOR_SAMPLING          "Enable sampling processor"                    ON)
 DEFINE_OPTION(FLB_PROCESSOR_DEDUP          "Enable record deduplication processor"                    ON)
+DEFINE_OPTION(FLB_PROCESSOR_TDA               "Enable TDA processor"                         ON)
 
 # Filters
 # =======
@@ -129,6 +139,7 @@ DEFINE_OPTION(FLB_OUT_EXIT                    "Enable Exit output plugin"       
 DEFINE_OPTION(FLB_OUT_FILE                    "Enable file output plugin"                    ON)
 DEFINE_OPTION(FLB_OUT_FLOWCOUNTER             "Enable flowcount output plugin"               ON)
 DEFINE_OPTION(FLB_OUT_FORWARD                 "Enable Forward output plugin"                 ON)
+DEFINE_OPTION(FLB_OUT_GCS                     "Enable GCS output plugin"                     ON)
 DEFINE_OPTION(FLB_OUT_GELF                    "Enable GELF output plugin"                    ON)
 DEFINE_OPTION(FLB_OUT_HTTP                    "Enable HTTP output plugin"                    ON)
 DEFINE_OPTION(FLB_OUT_INFLUXDB                "Enable InfluxDB output plugin"                ON)
@@ -162,6 +173,7 @@ DEFINE_OPTION(FLB_OUT_TCP                     "Enable TCP output plugin"        
 DEFINE_OPTION(FLB_OUT_UDP                     "Enable UDP output plugin"                     ON)
 DEFINE_OPTION(FLB_OUT_VIVO_EXPORTER           "Enable Vivo exporter output plugin"           OFF)
 DEFINE_OPTION(FLB_OUT_WEBSOCKET               "Enable Websocket output plugin"               ON)
+DEFINE_OPTION(FLB_OUT_ARVANCLOUD_CLOUDLOGS    "Enable ArvanCloud CloudLogs output plugin"    ON)
 
 # Custom Plugins
 # ===============

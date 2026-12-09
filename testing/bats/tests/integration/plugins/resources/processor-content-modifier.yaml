@@ -1,0 +1,17 @@
+service:
+  flush: 1
+  log_level: info
+pipeline:
+  inputs:
+    - name: dummy
+      tag: smoke
+      dummy: '{"proc_key":"proc-smoke"}'
+      processors:
+        logs:
+          - name: content_modifier
+            action: insert
+            key: cm_added
+            value: yes
+  outputs:
+    - name: stdout
+      match: '*'

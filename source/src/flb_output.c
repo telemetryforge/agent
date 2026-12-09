@@ -27,6 +27,7 @@
 #include <fluent-bit/flb_env.h>
 #include <fluent-bit/flb_coro.h>
 #include <fluent-bit/flb_output.h>
+#include <fluent-bit/flb_oauth2.h>
 #include <fluent-bit/flb_kv.h>
 #include <fluent-bit/flb_io.h>
 #include <fluent-bit/flb_uri.h>
@@ -34,9 +35,11 @@
 #include <fluent-bit/flb_macros.h>
 #include <fluent-bit/flb_utils.h>
 #include <fluent-bit/flb_plugin.h>
+#include <fluent-bit/flb_plugin_alias.h>
 #include <fluent-bit/flb_plugin_proxy.h>
 #include <fluent-bit/flb_http_client_debug.h>
 #include <fluent-bit/flb_output_thread.h>
+#include <fluent-bit/http_server/flb_http_server_config_map.h>
 #include <fluent-bit/flb_mp.h>
 #include <fluent-bit/flb_pack.h>
 
@@ -45,6 +48,10 @@ FLB_TLS_DEFINE(struct flb_out_flush_params, out_flush_params);
 /* Histogram buckets for output latency in seconds */
 static const double output_latency_buckets[] = {
     0.5, 1.0, 1.5, 2.5, 5.0, 10.0, 20.0, 30.0
+};
+
+static const double output_backpressure_wait_buckets[] = {
+    0.010, 0.050, 0.100, 0.250, 0.500, 1.0, 2.0, 5.0, 15.0, 30.0, 60.0
 };
 
 struct flb_config_map output_global_properties[] = {
@@ -131,12 +138,9 @@ static int check_protocol(const char *prot, const char *output)
         len = strlen(output);
     }
 
-    if (strlen(prot) != len) {
-        return 0;
-    }
-
     /* Output plugin match */
-    if (strncasecmp(prot, output, len) == 0) {
+    if (strlen(prot) == (size_t) len &&
+        strncasecmp(prot, output, len) == 0) {
         return 1;
     }
 
@@ -165,6 +169,8 @@ static void flb_output_free_properties(struct flb_output_instance *ins)
 
     flb_kv_release(&ins->properties);
     flb_kv_release(&ins->net_properties);
+    flb_kv_release(&ins->http_server_properties);
+    flb_kv_release(&ins->oauth2_properties);
 
 #ifdef FLB_HAVE_TLS
     if (ins->tls_vhost) {
@@ -185,6 +191,9 @@ static void flb_output_free_properties(struct flb_output_instance *ins)
     if (ins->tls_key_passwd) {
         flb_sds_destroy(ins->tls_key_passwd);
     }
+    if (ins->tls_crl_file) {
+        flb_sds_destroy(ins->tls_crl_file);
+    }
     if (ins->tls_min_version) {
         flb_sds_destroy(ins->tls_min_version);
     }
@@ -193,6 +202,12 @@ static void flb_output_free_properties(struct flb_output_instance *ins)
     }
     if (ins->tls_ciphers) {
         flb_sds_destroy(ins->tls_ciphers);
+    }
+    if (ins->tls_proxy_ca_path) {
+        flb_sds_destroy(ins->tls_proxy_ca_path);
+    }
+    if (ins->tls_proxy_ca_file) {
+        flb_sds_destroy(ins->tls_proxy_ca_file);
     }
 # if defined(FLB_SYSTEM_WINDOWS)
     if (ins->tls_win_certstore_name) {
@@ -397,6 +412,54 @@ int flb_output_task_singleplex_flush_next(struct flb_task_queue *queue)
 }
 
 /*
+ * No flush could be started for the task on the given output instance (e.g.
+ * flb_output_flush_create() failed because the chunk could not be decoded for
+ * the processors pipeline). The engine is waiting for a return status for the
+ * route, so report FLB_ERROR the same way a flush callback does through
+ * flb_output_return(): the engine accounts the dropped chunk and releases its
+ * reference to the task, otherwise the task and its chunk are retained forever.
+ *
+ * The caller must already hold a user reference on the task, it's released by
+ * the engine once the status is processed.
+ */
+int flb_output_task_flush_error(struct flb_task *task,
+                                struct flb_output_instance *out_ins)
+{
+    int n;
+    uint32_t set;
+    uint64_t val;
+
+    flb_error("[output] chunk '%s' could not be prepared for flushing, "
+              "dropping it: task_id=%i, input=%s > output=%s (out_id=%i)",
+              flb_input_chunk_get_name(task->ic), task->id,
+              flb_input_name(task->i_ins),
+              flb_output_name(out_ins), out_ins->id);
+
+    flb_task_acquire_lock(task);
+    flb_task_set_route_data(task, out_ins,
+                            task->event_chunk->total_events,
+                            task->event_chunk->size);
+    flb_task_deactivate_route(task, out_ins);
+    flb_task_release_lock(task);
+
+    set = FLB_TASK_SET(FLB_ERROR, task->id, out_ins->id);
+    val = FLB_BITS_U64_SET(FLB_ENGINE_TASK, set);
+
+    /*
+     * Notify the parent event loop about the return status. No coroutine was
+     * created, so there is nothing for a worker thread event loop to clean up
+     * and the status can go straight to the engine channel.
+     */
+    n = flb_pipe_w(out_ins->ch_events[1], (void *) &val, sizeof(val));
+    if (n == -1) {
+        flb_pipe_error();
+        return -1;
+    }
+
+    return 0;
+}
+
+/*
  * Flush a task through the output plugin, either using a worker thread + coroutine
  * or a simple co-routine in the current thread.
  */
@@ -420,6 +483,10 @@ int flb_output_task_flush(struct flb_task *task,
                 flb_output_task_singleplex_flush_next(out_ins->singleplex_queue);
             }
         }
+        else {
+            /* released when the engine processes the return status */
+            config->flush_in_flight++;
+        }
     }
     else {
         /* Queue co-routine handling */
@@ -428,7 +495,27 @@ int flb_output_task_flush(struct flb_task *task,
                                            out_ins,
                                            config);
         if (!out_flush) {
-            return -1;
+            /*
+             * Nothing to flush: report the error so the engine ends the
+             * route (and releases the task) like it does after a flush
+             * callback returns, callers don't end the task on -1.
+             */
+            flb_task_users_inc(task);
+            ret = flb_output_task_flush_error(task, out_ins);
+            if (ret == -1) {
+                flb_task_users_dec(task, FLB_FALSE);
+
+                /* If we are in synchronous mode, flush one waiting task */
+                if (out_ins->flags & FLB_OUTPUT_SYNCHRONOUS) {
+                    flb_output_task_singleplex_flush_next(out_ins->singleplex_queue);
+                }
+
+                return -1;
+            }
+
+            /* released when the engine processes the return status */
+            config->flush_in_flight++;
+            return 0;
         }
 
         flb_task_users_inc(task);
@@ -446,6 +533,9 @@ int flb_output_task_flush(struct flb_task *task,
 
             return -1;
         }
+
+        /* released when the engine processes the return status */
+        config->flush_in_flight++;
     }
 
     return 0;
@@ -453,6 +543,25 @@ int flb_output_task_flush(struct flb_task *task,
 
 int flb_output_instance_destroy(struct flb_output_instance *ins)
 {
+    struct mk_list *head;
+    struct mk_list *tmp;
+    struct flb_output_flush *out_flush;
+
+    /* Unlink queued completion events before freeing their owning instance. */
+    if (ins->event.status & MK_EVENT_REGISTERED) {
+        mk_event_del(ins->config->evl, &ins->event);
+    }
+
+    /* The shutdown deadline may leave unstarted or completed flushes queued. */
+    mk_list_foreach_safe(head, tmp, &ins->flush_list) {
+        out_flush = mk_list_entry(head, struct flb_output_flush, _head);
+        flb_output_flush_destroy(out_flush);
+    }
+    mk_list_foreach_safe(head, tmp, &ins->flush_list_destroy) {
+        out_flush = mk_list_entry(head, struct flb_output_flush, _head);
+        flb_output_flush_destroy(out_flush);
+    }
+
     if (ins->alias) {
         flb_sds_destroy(ins->alias);
     }
@@ -510,6 +619,22 @@ int flb_output_instance_destroy(struct flb_output_instance *ins)
         flb_config_map_destroy(ins->net_config_map);
     }
 
+    if (ins->http_server_config_map) {
+        flb_config_map_destroy(ins->http_server_config_map);
+    }
+
+    if (ins->http_server_config) {
+        flb_free(ins->http_server_config);
+    }
+
+    if (ins->oauth2_config_map) {
+        flb_config_map_destroy(ins->oauth2_config_map);
+    }
+
+    if (ins->event.status & MK_EVENT_REGISTERED) {
+        mk_event_del(ins->config->evl, &ins->event);
+    }
+
     if (ins->ch_events[0] > 0) {
         mk_event_closesocket(ins->ch_events[0]);
     }
@@ -543,8 +668,11 @@ void flb_output_exit(struct flb_config *config)
 {
     struct mk_list *tmp;
     struct mk_list *head;
+    struct mk_list *flush_tmp;
+    struct mk_list *flush_head;
     struct flb_output_instance *ins;
     struct flb_output_plugin *p;
+    struct flb_output_flush *out_flush;
     void *params;
 
     mk_list_foreach_safe(head, tmp, &config->outputs) {
@@ -562,10 +690,33 @@ void flb_output_exit(struct flb_config *config)
             flb_output_thread_pool_destroy(ins);
         }
 
+        /* Release queued flushes whose output callback has not started. */
+        mk_list_foreach_safe(flush_head, flush_tmp, &ins->flush_list) {
+            out_flush = mk_list_entry(flush_head, struct flb_output_flush, _head);
+            if (flb_task_get_route_status(out_flush->task, ins) == FLB_TASK_ROUTE_ACTIVE) {
+                continue;
+            }
+            if (out_flush->processed_event_chunk) {
+                if (out_flush->processed_event_chunk->data != out_flush->task->event_chunk->data) {
+                    flb_free(out_flush->processed_event_chunk->data);
+                }
+                flb_event_chunk_destroy(out_flush->processed_event_chunk);
+                /* The flush destructor must not release this chunk again. */
+                out_flush->processed_event_chunk = NULL;
+            }
+            flb_output_flush_destroy(out_flush);
+        }
+
         /* Check a exit callback */
         if (p->cb_exit) {
             p->cb_exit(ins->context, config);
         }
+
+        mk_list_foreach_safe(flush_head, flush_tmp, &ins->flush_list_destroy) {
+            out_flush = mk_list_entry(flush_head, struct flb_output_flush, _head);
+            flb_output_flush_destroy(out_flush);
+        }
+
         flb_output_instance_destroy(ins);
     }
 
@@ -656,17 +807,24 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
 {
     int ret = -1;
     int flags = 0;
+    size_t output_name_length;
+    const char *alias_target;
+    const char *output_name;
+    const char *separator;
     struct mk_list *head;
-    struct flb_output_plugin *plugin;
+    struct flb_output_plugin *plugin = NULL;
     struct flb_output_instance *instance = NULL;
 
     if (!output) {
         return NULL;
     }
 
+    output_name = output;
+
+    /* Prefer an exact registered plugin name over an alias with the same name. */
     mk_list_foreach(head, &config->out_plugins) {
         plugin = mk_list_entry(head, struct flb_output_plugin, _head);
-        if (!check_protocol(plugin->name, output)) {
+        if (!check_protocol(plugin->name, output_name)) {
             plugin = NULL;
             continue;
         }
@@ -675,6 +833,34 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
             return NULL;
         }
         break;
+    }
+
+    if (plugin == NULL) {
+        separator = strstr(output, "://");
+        if (separator != NULL && separator != output) {
+            output_name_length = separator - output;
+        }
+        else {
+            output_name_length = strlen(output);
+        }
+        alias_target = flb_plugin_alias_get(FLB_PLUGIN_OUTPUT, output,
+                                            output_name_length);
+        if (alias_target != NULL) {
+            output_name = alias_target;
+
+            mk_list_foreach(head, &config->out_plugins) {
+                plugin = mk_list_entry(head, struct flb_output_plugin, _head);
+                if (!check_protocol(plugin->name, output_name)) {
+                    plugin = NULL;
+                    continue;
+                }
+
+                if (public_only && plugin->flags & FLB_OUTPUT_PRIVATE) {
+                    return NULL;
+                }
+                break;
+            }
+        }
     }
 
     if (!plugin) {
@@ -687,6 +873,15 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
         flb_errno();
         return NULL;
     }
+
+    instance->http_server_config = flb_calloc(1, sizeof(struct flb_http_server_config));
+    if (!instance->http_server_config) {
+        flb_errno();
+        flb_free(instance);
+        return NULL;
+    }
+
+    flb_http_server_config_init(instance->http_server_config);
 
     /* Initialize event type, if not set, default to FLB_OUTPUT_LOGS */
     if (plugin->event_type == 0) {
@@ -714,6 +909,7 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
         if (instance->flags & FLB_OUTPUT_SYNCHRONOUS) {
             flb_task_queue_destroy(instance->singleplex_queue);
         }
+        flb_free(instance->http_server_config);
         flb_free(instance);
         return NULL;
     }
@@ -730,6 +926,7 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
             if (instance->flags & FLB_OUTPUT_SYNCHRONOUS) {
                 flb_task_queue_destroy(instance->singleplex_queue);
             }
+            flb_free(instance->http_server_config);
             flb_free(instance);
             return NULL;
         }
@@ -747,6 +944,7 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
     instance->match_regex = NULL;
 #endif
     instance->retry_limit = 1;
+    instance->retry_limit_is_set = FLB_FALSE;
     instance->host.name   = NULL;
     instance->host.address = NULL;
     instance->net_config_map = NULL;
@@ -779,19 +977,39 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
     instance->tls_crt_file          = NULL;
     instance->tls_key_file          = NULL;
     instance->tls_key_passwd        = NULL;
+    instance->tls_crl_file          = NULL;
 # if defined(FLB_SYSTEM_WINDOWS)
     instance->tls_win_certstore_name = NULL;
     instance->tls_win_use_enterprise_certstore = FLB_FALSE;
     instance->tls_win_thumbprints = NULL;
 # endif
+    instance->tls_proxy_verify          = FLB_TRUE;
+    instance->tls_proxy_verify_hostname = FLB_TRUE;
+    instance->tls_proxy_ca_path         = NULL;
+    instance->tls_proxy_ca_file         = NULL;
 #endif
 
     if (plugin->flags & FLB_OUTPUT_NET) {
-        ret = flb_net_host_set(plugin->name, &instance->host, output);
+        if (strstr(output, "://") != NULL) {
+            ret = flb_net_host_set(plugin->name, &instance->host, output);
+        }
+        else {
+            ret = flb_net_host_set(plugin->name, &instance->host, output_name);
+        }
+
         if (ret != 0) {
-            if (instance->flags & FLB_OUTPUT_SYNCHRONOUS) {
+            if ((instance->flags & FLB_OUTPUT_SYNCHRONOUS) &&
+                 instance->singleplex_queue != NULL) {
                 flb_task_queue_destroy(instance->singleplex_queue);
             }
+            if (instance->callback != NULL) {
+                flb_callback_destroy(instance->callback);
+            }
+            if (plugin->type != FLB_OUTPUT_PLUGIN_CORE &&
+                instance->context != NULL) {
+                flb_free(instance->context);
+            }
+            flb_free(instance->http_server_config);
             flb_free(instance);
             return NULL;
         }
@@ -802,6 +1020,7 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
     if (instance->flags & FLB_OUTPUT_SYNCHRONOUS) {
         instance->singleplex_queue = flb_task_queue_create();
         if (!instance->singleplex_queue) {
+            flb_free(instance->http_server_config);
             flb_free(instance);
             flb_errno();
             return NULL;
@@ -810,6 +1029,8 @@ struct flb_output_instance *flb_output_new(struct flb_config *config,
 
     flb_kv_init(&instance->properties);
     flb_kv_init(&instance->net_properties);
+    flb_kv_init(&instance->http_server_properties);
+    flb_kv_init(&instance->oauth2_properties);
     mk_list_init(&instance->upstreams);
     mk_list_init(&instance->flush_list);
     mk_list_init(&instance->flush_list_destroy);
@@ -905,6 +1126,7 @@ int flb_output_set_property(struct flb_output_instance *ins,
         flb_sds_destroy(tmp);
     }
     else if (prop_key_check("retry_limit", k, len) == 0) {
+        ins->retry_limit_is_set = FLB_TRUE;
         if (tmp) {
             if (strcasecmp(tmp, "no_limits") == 0 ||
                 strcasecmp(tmp, "false") == 0 ||
@@ -931,6 +1153,28 @@ int flb_output_set_property(struct flb_output_instance *ins,
     }
     else if (strncasecmp("net.", k, 4) == 0 && tmp) {
         kv = flb_kv_item_create(&ins->net_properties, (char *) k, NULL);
+        if (!kv) {
+            if (tmp) {
+                flb_sds_destroy(tmp);
+            }
+            return -1;
+        }
+        kv->val = tmp;
+    }
+    else if (strncasecmp("oauth2", k, 6) == 0 && tmp) {
+        kv = flb_kv_item_create(&ins->oauth2_properties, (char *) k, NULL);
+        if (!kv) {
+            if (tmp) {
+                flb_sds_destroy(tmp);
+            }
+            return -1;
+        }
+        kv->val = tmp;
+    }
+    else if ((ins->p->flags & FLB_OUTPUT_HTTP_SERVER) != 0 &&
+             flb_http_server_property_is_allowed(k) == FLB_TRUE &&
+             tmp != NULL) {
+        kv = flb_kv_item_create(&ins->http_server_properties, (char *) k, NULL);
         if (!kv) {
             if (tmp) {
                 flb_sds_destroy(tmp);
@@ -999,6 +1243,9 @@ int flb_output_set_property(struct flb_output_instance *ins,
     else if (prop_key_check("tls.key_passwd", k, len) == 0) {
         flb_utils_set_plugin_string_property("tls.key_passwd", &ins->tls_key_passwd, tmp);
     }
+    else if (prop_key_check("tls.crl_file", k, len) == 0) {
+        flb_utils_set_plugin_string_property("tls.crl_file", &ins->tls_crl_file, tmp);
+    }
     else if (prop_key_check("tls.min_version", k, len) == 0) {
         flb_utils_set_plugin_string_property("tls.min_version", &ins->tls_min_version, tmp);
     }
@@ -1007,6 +1254,20 @@ int flb_output_set_property(struct flb_output_instance *ins,
     }
     else if (prop_key_check("tls.ciphers", k, len) == 0) {
         flb_utils_set_plugin_string_property("tls.ciphers", &ins->tls_ciphers, tmp);
+    }
+    else if (prop_key_check("tls.proxy.verify", k, len) == 0 && tmp) {
+        ins->tls_proxy_verify = flb_utils_bool(tmp);
+        flb_sds_destroy(tmp);
+    }
+    else if (prop_key_check("tls.proxy.verify_hostname", k, len) == 0 && tmp) {
+        ins->tls_proxy_verify_hostname = flb_utils_bool(tmp);
+        flb_sds_destroy(tmp);
+    }
+    else if (prop_key_check("tls.proxy.ca_path", k, len) == 0) {
+        flb_utils_set_plugin_string_property("tls.proxy.ca_path", &ins->tls_proxy_ca_path, tmp);
+    }
+    else if (prop_key_check("tls.proxy.ca_file", k, len) == 0) {
+        flb_utils_set_plugin_string_property("tls.proxy.ca_file", &ins->tls_proxy_ca_file, tmp);
     }
 #  if defined(FLB_SYSTEM_WINDOWS)
     else if (prop_key_check("tls.windows.certstore_name", k, len) == 0 && tmp) {
@@ -1054,6 +1315,16 @@ int flb_output_set_property(struct flb_output_instance *ins,
          * Create the property, we don't pass the value since we will
          * map it directly to avoid an extra memory allocation.
          */
+        if (flb_config_map_property_has_dynamic_env(ins->p->config_map, k) == FLB_TRUE) {
+            if (tmp) {
+                flb_sds_destroy(tmp);
+            }
+            tmp = flb_sds_create(v);
+            if (!tmp) {
+                return -1;
+            }
+        }
+
         kv = flb_kv_item_create(&ins->properties, (char *) k, NULL);
         if (!kv) {
             if (tmp) {
@@ -1149,12 +1420,95 @@ int flb_output_net_property_check(struct flb_output_instance *ins,
     return 0;
 }
 
+int flb_output_oauth2_property_check(struct flb_output_instance *ins,
+                                      struct flb_config *config)
+{
+    int ret = 0;
+
+    /* Get OAuth2 configmap */
+    ins->oauth2_config_map = flb_oauth2_get_config_map(config);
+    if (!ins->oauth2_config_map) {
+        return -1;
+    }
+
+    /*
+     * Validate 'oauth2*' properties: if the plugin uses OAuth2,
+     * it might receive OAuth2 settings.
+     */
+    if (mk_list_size(&ins->oauth2_properties) > 0) {
+        ret = flb_config_map_properties_check(ins->p->name,
+                                              &ins->oauth2_properties,
+                                              ins->oauth2_config_map);
+        if (ret == -1) {
+            if (config->program_name) {
+                flb_helper("try the command: %s -o %s -h\n",
+                           config->program_name, ins->p->name);
+            }
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static int flb_output_http_server_property_check(struct flb_output_instance *ins,
+                                                 struct flb_config *config)
+{
+    int ret = 0;
+
+    if (ins->http_server_config_map == NULL) {
+        ins->http_server_config_map = flb_http_server_get_config_map(config);
+        if (!ins->http_server_config_map) {
+            return -1;
+        }
+    }
+
+    if (mk_list_size(&ins->http_server_properties) > 0) {
+        ret = flb_config_map_properties_check(ins->p->name,
+                                              &ins->http_server_properties,
+                                              ins->http_server_config_map);
+        if (ret == -1) {
+            if (config->program_name) {
+                flb_helper("try the command: %s -o %s -h\n",
+                           config->program_name, ins->p->name);
+            }
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 int flb_output_plugin_property_check(struct flb_output_instance *ins,
                                      struct flb_config *config)
 {
     int ret = 0;
+    struct mk_list *tmp;
+    struct mk_list *head;
     struct mk_list *config_map;
+    struct flb_kv *kv;
+    struct flb_kv *moved;
     struct flb_output_plugin *p = ins->p;
+
+    if ((p->flags & FLB_OUTPUT_HTTP_SERVER) != 0) {
+        mk_list_foreach_safe(head, tmp, &ins->properties) {
+            kv = mk_list_entry(head, struct flb_kv, _head);
+
+            if (flb_http_server_property_is_allowed(kv->key) == FLB_FALSE) {
+                continue;
+            }
+
+            moved = flb_kv_item_create(&ins->http_server_properties, kv->key, NULL);
+            if (moved == NULL) {
+                return -1;
+            }
+
+            moved->val = kv->val;
+            kv->val = NULL;
+            mk_list_del(&kv->_head);
+            flb_kv_item_destroy(kv);
+        }
+    }
 
     if (p->config_map) {
         /*
@@ -1183,6 +1537,36 @@ int flb_output_plugin_property_check(struct flb_output_instance *ins,
 
     return 0;
 }
+
+#ifdef FLB_HAVE_TLS
+/* Eagerly validate tls.proxy.ca_file/ca_path so a bad path fails init here,
+ * instead of being silently ignored later in flb_output_upstream_set(). */
+int flb_output_proxy_tls_ca_check(struct flb_output_instance *ins)
+{
+    struct flb_tls *tls_proxy_validate;
+
+    if (ins->tls_proxy_ca_file == NULL && ins->tls_proxy_ca_path == NULL) {
+        return 0;
+    }
+
+    tls_proxy_validate = flb_tls_create(FLB_TLS_CLIENT_MODE,
+                                        ins->tls_proxy_verify,
+                                        0,
+                                        NULL,
+                                        ins->tls_proxy_ca_path,
+                                        ins->tls_proxy_ca_file,
+                                        NULL, NULL, NULL);
+    if (!tls_proxy_validate) {
+        flb_error("[output %s] error initializing TLS context for "
+                  "tls.proxy.ca_file/tls.proxy.ca_path",
+                  ins->name);
+        return -1;
+    }
+
+    flb_tls_destroy(tls_proxy_validate);
+    return 0;
+}
+#endif
 
 /* Trigger the output plugins setup callbacks to prepare them. */
 int flb_output_init_all(struct flb_config *config)
@@ -1354,6 +1738,22 @@ int flb_output_init_all(struct flb_config *config)
                                                 buckets,
                                                 2, (char *[]) {"input", "output"});
 
+        buckets = cmt_histogram_buckets_create_size((double *) output_backpressure_wait_buckets,
+                                                    sizeof(output_backpressure_wait_buckets) / sizeof(double));
+        if (!buckets) {
+            flb_error("could not create backpressure wait histogram buckets for %s", name);
+            flb_output_instance_destroy(ins);
+            return -1;
+        }
+
+        ins->cmt_backpressure_wait = cmt_histogram_create(ins->cmt,
+                                                "fluentbit",
+                                                "output",
+                                                "backpressure_wait_seconds",
+                                                "Output backpressure wait in seconds",
+                                                buckets,
+                                                1, (char *[]) {"output"});
+
         /* old API */
         ins->metrics = flb_metrics_create(name);
         if (ins->metrics) {
@@ -1422,6 +1822,16 @@ int flb_output_init_all(struct flb_config *config)
                 }
             }
 
+            if (ins->tls_crl_file != NULL) {
+                ret = flb_tls_set_crl_file(ins->tls, ins->tls_crl_file);
+                if (ret != 0) {
+                    flb_error("[output %s] error setting up TLS CRL file",
+                              ins->name);
+                    flb_output_instance_destroy(ins);
+                    return -1;
+                }
+            }
+
 # if defined (FLB_SYSTEM_WINDOWS)
             if (ins->tls_win_use_enterprise_certstore) {
                 ret = flb_tls_set_use_enterprise_store(ins->tls, ins->tls_win_use_enterprise_certstore);
@@ -1466,6 +1876,11 @@ int flb_output_init_all(struct flb_config *config)
             }
 # endif
         }
+
+        if (flb_output_proxy_tls_ca_check(ins) == -1) {
+            flb_output_instance_destroy(ins);
+            return -1;
+        }
 #endif
         /*
          * Before to call the initialization callback, make sure that the received
@@ -1502,6 +1917,22 @@ int flb_output_init_all(struct flb_config *config)
         if (flb_output_net_property_check(ins, config) == -1) {
             flb_output_instance_destroy(ins);
             return -1;
+        }
+
+        /* Check OAuth2 properties if any */
+        if (mk_list_size(&ins->oauth2_properties) > 0) {
+            if (flb_output_oauth2_property_check(ins, config) == -1) {
+                flb_output_instance_destroy(ins);
+                return -1;
+            }
+        }
+
+        if ((p->flags & FLB_OUTPUT_HTTP_SERVER) != 0 ||
+            mk_list_size(&ins->http_server_properties) > 0) {
+            if (flb_output_http_server_property_check(ins, config) == -1) {
+                flb_output_instance_destroy(ins);
+                return -1;
+            }
         }
 
         /* Initialize plugin through it 'init callback' */
@@ -1663,7 +2094,30 @@ int flb_output_upstream_set(struct flb_upstream *u, struct flb_output_instance *
             flb_free(u->proxy_password);
             u->proxy_password = NULL;
         }
+
+#ifdef FLB_HAVE_TLS
+        if (u->proxy_tls_context) {
+            flb_tls_destroy(u->proxy_tls_context);
+            u->proxy_tls_context = NULL;
+        }
+#endif
     }
+
+#ifdef FLB_HAVE_TLS
+    /*
+     * If flb_upstream_create() built a proxy TLS context (HTTPS proxy in
+     * effect), reconfigure it using this instance's tls.proxy.* settings
+     * instead of the hardcoded defaults. Independent from ins->tls*
+     * (destination TLS settings) by design.
+     */
+    if (u->proxy_tls_context != NULL) {
+        flb_upstream_proxy_tls_setup(u,
+                                     ins->tls_proxy_verify,
+                                     ins->tls_proxy_verify_hostname,
+                                     ins->tls_proxy_ca_path,
+                                     ins->tls_proxy_ca_file);
+    }
+#endif
 
     return 0;
 }

@@ -314,9 +314,12 @@ static int quoted_string_len(const char *str)
  * 'out' is set to the beginning of the token.
  * 'out_len' is set to the length of the token.
  * 'parse_quotes' is set to FLB_TRUE when quotes shall be considered when tokenizing the 'str'.
+ * 'str_len' is the number of bytes available in 'str', so the remaining input
+ * is not measured again for every token.
  * The function returns offset to next token in the string.
  */
-static int next_token(const char *str, int separator, char **out, int *out_len, int parse_quotes) {
+static int next_token(const char *str, int str_len, int separator, char **out, int *out_len,
+                      int parse_quotes) {
     const char *token_in = str;
     char *token_out;
     int next_separator = 0;
@@ -325,13 +328,13 @@ static int next_token(const char *str, int separator, char **out, int *out_len, 
     int i;
 
     /* Skip leading separators. */
-    while (*token_in == separator) {
+    while (token_in - str < str_len && *token_in == separator) {
         token_in++;
     }
 
     /* Should quotes be parsed? Or is token quoted? If not, copy until separator or the end of string. */
     if (parse_quotes == FLB_FALSE || (*token_in != '"' && *token_in != '\'')) {
-        len = (int)strlen(token_in);
+        len = str_len - (int)(token_in - str);
         next_separator = mk_string_char_search(token_in, separator, len);
         if (next_separator > 0) {
             len = next_separator;
@@ -405,7 +408,7 @@ static struct mk_list *split(const char *line, int separator, int max_split, int
 
     len = strlen(line);
     while (i < len) {
-        end = next_token(line + i, separator, &val, &val_len, quoted);
+        end = next_token(line + i, len - i, separator, &val, &val_len, quoted);
         if (end == -1) {
             flb_error("Parsing failed: %s", line);
             flb_utils_split_free(list);
@@ -876,7 +879,7 @@ static int flb_utils_write_str_escaped(char *buf, int *off, size_t size, const c
 {
     int i, b, ret, len, hex_bytes, utf_sequence_length, utf_sequence_number;
     int processed_bytes = 0;
-    int is_valid, copypos = 0, vlen;
+    int is_valid, copypos = 0;
     uint32_t c;
     uint32_t codepoint = 0;
     uint32_t state = 0;
@@ -900,11 +903,9 @@ static int flb_utils_write_str_escaped(char *buf, int *off, size_t size, const c
 
     p = buf + *off;
 
-    /* align length to the nearest multiple of the vector size for safe SIMD processing */
-    vlen = str_len & ~(inst_len - 1);
     for (i = 0;;) {
         /* SIMD optimization: Process chunk of input string */
-        for (; i < vlen; i += inst_len) {
+        for (; i + inst_len <= str_len; i += inst_len) {
             flb_vector8 chunk;
             flb_vector8_load(&chunk, (const uint8_t *)&str[i]);
 
@@ -1245,7 +1246,7 @@ static inline int flb_utf8_validate_char(const unsigned char *str, int max_len)
 static int flb_utils_write_str_raw(char *buf, int *off, size_t size,
                                    const char *str, size_t str_len)
 {
-    int i, b, vlen, len, utf_len, copypos = 0;
+    int i, b, len, utf_len, copypos = 0;
     size_t available;
     char *p;
     off_t offset = 0;
@@ -1256,15 +1257,12 @@ static int flb_utils_write_str_raw(char *buf, int *off, size_t size,
     available = size - *off;
     p = buf + *off;
 
-    /* align length to the nearest multiple of the vector size for safe SIMD processing */
-    vlen = str_len & ~(inst_len - 1);
-
     for (i = 0;;) {
         /*
          * Process chunks of the input string using SIMD instructions.
          * This loop continues as long as it finds "safe" ASCII characters.
          */
-        for (; i < vlen; i += inst_len) {
+        for (; i + inst_len <= str_len; i += inst_len) {
             flb_vector8 chunk;
             flb_vector8_load(&chunk, (const uint8_t *)&str[i]);
 
@@ -1867,9 +1865,17 @@ int flb_utils_proxy_url_split(const char *in_url, char **out_protocol,
             return -1;
         }
 
-        /* Only HTTP proxy is supported for now. */
-        if (strcmp(protocol, "http") != 0) {
+        /* Only HTTP proxy is supported without TLS support. */
+        if (strcmp(protocol, "http") != 0
+#ifdef FLB_HAVE_TLS
+            && strcmp(protocol, "https") != 0
+#endif
+            ) {
+#ifdef FLB_HAVE_TLS
+            flb_error("only HTTP and HTTPS proxies are supported.");
+#else
             flb_error("only HTTP proxy is supported.");
+#endif
             goto error;
         }
 
@@ -1947,7 +1953,11 @@ int flb_utils_proxy_url_split(const char *in_url, char **out_protocol,
             }
         }
         else if (*(end + 1) == '\0') {
+#ifdef FLB_HAVE_TLS
+            port = flb_strdup(strcmp(protocol, "https") == 0 ? "443" : "80");
+#else
             port = flb_strdup("80");
+#endif
             if (!port) {
                 flb_errno();
                 goto error;
@@ -1986,7 +1996,11 @@ int flb_utils_proxy_url_split(const char *in_url, char **out_protocol,
                 goto error;
             }
 
+#ifdef FLB_HAVE_TLS
+            port = flb_strdup(strcmp(protocol, "https") == 0 ? "443" : "80");
+#else
             port = flb_strdup("80");
+#endif
             if (!port) {
                 flb_errno();
                 goto error;
