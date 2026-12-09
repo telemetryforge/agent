@@ -32,6 +32,14 @@
 #define MINIMUM_THRESHOLD_SIZE 0x0400   /* 1024 bytes */
 #define MAXIMUM_THRESHOLD_SIZE (FLB_INPUT_CHUNK_FS_MAX_SIZE - (1024 * 200))
 
+/*
+ * Upper bound for the EventData template cache bucket count: it is used
+ * directly as the bucket count for flb_hash_table_create(), so an
+ * unbounded value could exhaust memory during startup or overflow the
+ * bucket array allocation size on 32-bit builds.
+ */
+#define MAXIMUM_TEMPLATE_CACHE_SIZE 65536
+
 static int in_winevtlog_collect(struct flb_input_instance *ins,
                                 struct flb_config *config, void *in_context);
 
@@ -208,10 +216,13 @@ static int in_winevtlog_init(struct flb_input_instance *in,
         }
     }
 
-    if (ctx->event_data_as_map && ctx->event_template_cache_size < 1) {
+    if (ctx->event_data_as_map &&
+        (ctx->event_template_cache_size < 1 ||
+         ctx->event_template_cache_size > MAXIMUM_TEMPLATE_CACHE_SIZE)) {
         flb_plg_error(in,
-                      "event_template_cache_size must be greater than zero when "
-                      "event_data_as_map is enabled");
+                      "event_template_cache_size must be between 1 and %d "
+                      "when event_data_as_map is enabled",
+                      MAXIMUM_TEMPLATE_CACHE_SIZE);
         flb_log_event_encoder_destroy(ctx->log_encoder);
         flb_free(ctx);
         return -1;
