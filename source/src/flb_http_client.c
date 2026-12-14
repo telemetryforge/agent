@@ -2183,13 +2183,16 @@ int flb_http_do_with_oauth2(struct flb_http_client *c, size_t *bytes,
 
     flb_http_allow_duplicated_headers(c, FLB_FALSE);
 
-    ret = flb_oauth2_get_access_token(oauth2, &token, FLB_FALSE);
+    /* take a private copy: another worker may refresh and free the token */
+    ret = flb_oauth2_get_access_token_copy(oauth2, &token, FLB_FALSE);
     if (ret != 0 || token == NULL) {
         return -1;
     }
 
     flb_http_remove_header(c, FLB_HTTP_HEADER_AUTH, strlen(FLB_HTTP_HEADER_AUTH));
     ret = flb_http_bearer_auth(c, token);
+    flb_sds_destroy(token);
+    token = NULL;
     if (ret != 0) {
         return ret;
     }
@@ -2215,13 +2218,14 @@ int flb_http_do_with_oauth2(struct flb_http_client *c, size_t *bytes,
             }
         }
 
-        ret = flb_oauth2_get_access_token(oauth2, &token, FLB_TRUE);
+        ret = flb_oauth2_get_access_token_copy(oauth2, &token, FLB_TRUE);
         if (ret != 0 || token == NULL) {
             return -1;
         }
 
         flb_http_remove_header(c, FLB_HTTP_HEADER_AUTH, strlen(FLB_HTTP_HEADER_AUTH));
         ret = flb_http_bearer_auth(c, token);
+        flb_sds_destroy(token);
         if (ret != 0) {
             return ret;
         }

@@ -1060,6 +1060,50 @@ void test_parse_rejects_invalid_expires_in(void)
     }
 }
 
+void test_access_token_copy_survives_refresh(void)
+{
+    int ret;
+    flb_sds_t copy = NULL;
+    flb_sds_t token = NULL;
+    struct flb_config *config;
+    struct flb_oauth2 *ctx;
+    struct oauth2_mock_server server;
+
+    config = flb_config_init();
+    TEST_CHECK(config != NULL);
+
+    ret = oauth2_mock_server_start(&server, 3600, 0);
+    TEST_CHECK(ret == 0);
+
+    ctx = create_oauth_ctx(config, &server, 58);
+    TEST_CHECK(ctx != NULL);
+
+#ifdef FLB_SYSTEM_MACOS
+    ret = oauth2_mock_server_wait_ready(&server);
+    TEST_CHECK(ret == 0);
+    flb_time_msleep(50);
+#endif
+
+    ret = flb_oauth2_get_access_token_copy(ctx, &copy, FLB_FALSE);
+    TEST_CHECK(ret == 0);
+    TEST_CHECK(copy != NULL);
+    TEST_CHECK(copy != ctx->access_token);
+
+    /*
+     * A forced refresh (as another worker does after a 401) frees the
+     * context-owned token; the caller's copy must remain valid.
+     */
+    ret = flb_oauth2_get_access_token(ctx, &token, FLB_TRUE);
+    TEST_CHECK(ret == 0);
+    TEST_CHECK(strcmp(token, "mock-token-2") == 0);
+    TEST_CHECK(strcmp(copy, "mock-token-1") == 0);
+
+    flb_sds_destroy(copy);
+    flb_oauth2_destroy(ctx);
+    oauth2_mock_server_stop(&server);
+    flb_config_exit(config);
+}
+
 void test_caching_and_refresh(void)
 {
     int ret;
@@ -1312,6 +1356,7 @@ TEST_LIST = {
      test_parse_rejects_missing_required_fields},
     {"parse_accepts_max_expires_in", test_parse_accepts_max_expires_in},
     {"parse_rejects_invalid_expires_in", test_parse_rejects_invalid_expires_in},
+    {"access_token_copy_survives_refresh", test_access_token_copy_survives_refresh},
     {"caching_and_refresh", test_caching_and_refresh},
     {"user_agent_header_optional", test_user_agent_header_optional},
     {"legacy_create_manual_payload_flow", test_legacy_create_manual_payload_flow},

@@ -117,6 +117,9 @@ char *flb_oauth2_token_get(struct flb_oauth2 *ctx);
 int flb_oauth2_get_access_token(struct flb_oauth2 *ctx,
                                 flb_sds_t *token_out,
                                 int force_refresh);
+int flb_oauth2_get_access_token_copy(struct flb_oauth2 *ctx,
+                                     flb_sds_t *token_out,
+                                     int force_refresh);
 void flb_oauth2_invalidate_token(struct flb_oauth2 *ctx);
 int flb_oauth2_token_expired(struct flb_oauth2 *ctx);
 

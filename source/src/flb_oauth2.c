@@ -1426,6 +1426,49 @@ int flb_oauth2_get_access_token(struct flb_oauth2 *ctx,
     return ret;
 }
 
+/*
+ * Like flb_oauth2_get_access_token(), but returns a caller-owned copy taken
+ * while the context lock is held. The plain accessor returns the context's
+ * own buffer, which a concurrent refresh in another worker may free once the
+ * lock is released; callers that use the token after returning must use
+ * this variant and destroy the copy with flb_sds_destroy().
+ */
+int flb_oauth2_get_access_token_copy(struct flb_oauth2 *ctx,
+                                     flb_sds_t *token_out,
+                                     int force_refresh)
+{
+    int ret;
+    flb_sds_t token = NULL;
+
+    *token_out = NULL;
+
+    if (ctx->cfg.enabled == FLB_FALSE) {
+        return -1;
+    }
+
+    ret = flb_lock_acquire(&ctx->lock,
+                           FLB_LOCK_DEFAULT_RETRY_LIMIT,
+                           FLB_LOCK_DEFAULT_RETRY_DELAY);
+    if (ret != 0) {
+        return -1;
+    }
+
+    ret = oauth2_get_token_locked(ctx, &token, force_refresh);
+    if (ret == 0) {
+        *token_out = flb_sds_create_len(token, flb_sds_len(token));
+        if (*token_out == NULL) {
+            flb_errno();
+            ret = -1;
+        }
+    }
+
+    flb_lock_release(&ctx->lock,
+                     FLB_LOCK_DEFAULT_RETRY_LIMIT,
+                     FLB_LOCK_DEFAULT_RETRY_DELAY);
+
+    return ret;
+}
+
 char *flb_oauth2_token_get(struct flb_oauth2 *ctx)
 {
     flb_sds_t token = NULL;
