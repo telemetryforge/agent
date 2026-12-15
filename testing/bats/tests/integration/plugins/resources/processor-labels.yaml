@@ -1,0 +1,16 @@
+service:
+  flush: 1
+  log_level: info
+pipeline:
+  inputs:
+    - name: fluentbit_metrics
+      tag: metrics
+      scrape_interval: 1
+      scrape_on_start: true
+      processors:
+        metrics:
+          - name: labels
+            insert: smoke_label smoke_value
+  outputs:
+    - name: stdout
+      match: '*'

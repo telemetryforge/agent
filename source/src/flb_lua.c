@@ -24,6 +24,8 @@
 #include <fluent-bit/flb_time.h>
 #include <fluent-bit/flb_lua.h>
 #include <stdint.h>
+#include <limits.h>
+#include <math.h>
 
 int flb_lua_enable_flb_null(lua_State *l)
 {
@@ -85,16 +87,40 @@ static int flb_lua_setmetatable(lua_State *l, struct flb_lua_metadata *meta, int
     return 0;
 }
 
-int flb_lua_pushmpack(lua_State *l, mpack_reader_t *reader)
+/* check that a key can be used as a table index before lua_settable() */
+static int flb_lua_is_valid_key(lua_State *l, int index)
+{
+    int type;
+
+    type = lua_type(l, index);
+    if (type == LUA_TNIL) {
+        return FLB_FALSE;
+    }
+    if (type == LUA_TNUMBER && isnan(lua_tonumber(l, index))) {
+        return FLB_FALSE;
+    }
+
+    return FLB_TRUE;
+}
+
+/* nesting limit for MessagePack values pushed to Lua, as for JSON packing */
+#define FLB_LUA_MPACK_MAX_DEPTH 512
+
+static int lua_pushmpack_value(lua_State *l, mpack_reader_t *reader, int depth)
 {
     int ret = 0;
     mpack_tag_t tag;
     uint32_t length;
     uint32_t i;
     int index;
+    const char *data;
     struct flb_lua_metadata meta;
 
     tag = mpack_read_tag(reader);
+    if (mpack_reader_error(reader) != mpack_ok) {
+        return -1;
+    }
+
     switch (mpack_tag_type(&tag)) {
         case mpack_type_nil:
             lua_getglobal(l, FLB_LUA_VAR_FLB_NULL);
@@ -117,11 +143,19 @@ int flb_lua_pushmpack(lua_State *l, mpack_reader_t *reader)
         case mpack_type_str:
         case mpack_type_bin:
         case mpack_type_ext:
+            /* the reader checks the length against the remaining data */
             length = mpack_tag_bytes(&tag);
-            lua_pushlstring(l, reader->data, length);
-            reader->data += length;
+            data = mpack_read_bytes_inplace(reader, length);
+            if (mpack_reader_error(reader) != mpack_ok) {
+                return -1;
+            }
+            lua_pushlstring(l, data, length);
+            mpack_done_type(reader, mpack_tag_type(&tag));
             break;
         case mpack_type_array:
+            if (depth >= FLB_LUA_MPACK_MAX_DEPTH || !lua_checkstack(l, 3)) {
+                return -1;
+            }
             flb_lua_metadata_init(&meta);
             meta.data_type = FLB_LUA_L2C_TYPE_ARRAY;
 
@@ -129,16 +163,20 @@ int flb_lua_pushmpack(lua_State *l, mpack_reader_t *reader)
             lua_createtable(l, length, 0);
             index = lua_gettop(l); /* save index of created table */
             for (i = 0; i < length; i++) {
-                ret = flb_lua_pushmpack(l, reader);
+                ret = lua_pushmpack_value(l, reader, depth + 1);
                 if (ret) {
                     return ret;
                 }
                 lua_rawseti(l, -2, i+1);
             }
+            mpack_done_array(reader);
             flb_lua_setmetatable(l, &meta, index);
 
             break;
         case mpack_type_map:
+            if (depth >= FLB_LUA_MPACK_MAX_DEPTH || !lua_checkstack(l, 4)) {
+                return -1;
+            }
             flb_lua_metadata_init(&meta);
             meta.data_type = FLB_LUA_L2C_TYPE_MAP;
 
@@ -146,23 +184,52 @@ int flb_lua_pushmpack(lua_State *l, mpack_reader_t *reader)
             lua_createtable(l, length, 0);
             index = lua_gettop(l); /* save index of created table */
             for (i = 0; i < length; i++) {
-                ret = flb_lua_pushmpack(l, reader);
+                ret = lua_pushmpack_value(l, reader, depth + 1);
                 if (ret) {
                     return ret;
                 }
-                ret = flb_lua_pushmpack(l, reader);
+                ret = lua_pushmpack_value(l, reader, depth + 1);
                 if (ret) {
                     return ret;
+                }
+                if (flb_lua_is_valid_key(l, -2) == FLB_FALSE) {
+                    /* drop the entry, the key cannot index a table */
+                    lua_pop(l, 2);
+                    continue;
                 }
                 lua_settable(l, -3);
             }
+            mpack_done_map(reader);
             flb_lua_setmetatable(l, &meta, index);
 
             break;
         default:
             return -1;
     }
+
+    if (mpack_reader_error(reader) != mpack_ok) {
+        return -1;
+    }
+
     return 0;
+}
+
+/*
+ * Push the next MessagePack value of the reader. On failure, such as truncated
+ * or too deeply nested data, nothing is pushed and -1 is returned.
+ */
+int flb_lua_pushmpack(lua_State *l, mpack_reader_t *reader)
+{
+    int ret;
+    int top;
+
+    top = lua_gettop(l);
+    ret = lua_pushmpack_value(l, reader, 0);
+    if (ret != 0) {
+        lua_settop(l, top);
+    }
+
+    return ret;
 }
 
 void flb_lua_pushmsgpack(lua_State *l, msgpack_object *o)
@@ -236,6 +303,11 @@ void flb_lua_pushmsgpack(lua_State *l, msgpack_object *o)
                 msgpack_object_kv *p = o->via.map.ptr;
                 for (i = 0; i < size; i++) {
                     flb_lua_pushmsgpack(l, &(p+i)->key);
+                    if (flb_lua_is_valid_key(l, -1) == FLB_FALSE) {
+                        /* drop the entry, the key cannot index a table */
+                        lua_pop(l, 1);
+                        continue;
+                    }
                     flb_lua_pushmsgpack(l, &(p+i)->val);
                     lua_settable(l, index);
                 }
@@ -290,7 +362,8 @@ static int lua_table_maxn(lua_State *l, int index)
         return -1;
     }
 
-    if (lua_isinteger(l, -1)) {
+    /* keys beyond INT_MAX cannot be an array length */
+    if (lua_isinteger(l, -1) && lua_tonumber(l, -1) <= INT_MAX) {
         ret = lua_tointeger(l, -1);
     }
     lua_pop(l, 1);
@@ -303,7 +376,7 @@ static int lua_table_maxn(lua_State *l, int index)
 
 int flb_lua_arraylength(lua_State *l, int index)
 {
-    lua_Integer n;
+    lua_Number n;
     int count = 0;
     int max = 0;
     int ret = 0;
@@ -312,6 +385,20 @@ int flb_lua_arraylength(lua_State *l, int index)
 
     ret = lua_table_maxn(l, index);
     if (ret > 0) {
+        /*
+         * table.maxn() returns the largest positive numeric key, holes
+         * included. A table holding a single large key (e.g. an integer key
+         * copied from a record) must not be packed as an array of that many
+         * elements, so only accept tables where most slots are used.
+         */
+        lua_pushnil(l);
+        while (lua_next(l, index) != 0) {
+            count++;
+            lua_pop(l, 1);
+        }
+        if (ret - count > count) {
+            return -1;
+        }
         return ret;
     }
 
@@ -319,7 +406,7 @@ int flb_lua_arraylength(lua_State *l, int index)
     while (lua_next(l, index) != 0) {
         if (lua_type(l, -2) == LUA_TNUMBER) {
             n = lua_tonumber(l, -2);
-            if (n > 0) {
+            if (n > 0 && n <= INT_MAX) {
                 max = n > max ? n : max;
                 count++;
                 lua_pop(l, 1);
@@ -342,14 +429,15 @@ static void lua_toarray_msgpack(lua_State *l,
 {
     int len;
     int i;
+    int abs_index;
 
-    lua_pushnumber(l, (lua_Number)lua_objlen(l, -1)); // lua_len
-    len = (int)lua_tointeger(l, -1);
-    lua_pop(l, 1);
+    abs_index = flb_lua_absindex(l, index);
+
+    len = (int) lua_objlen(l, abs_index); /* lua_len */
 
     msgpack_pack_array(pck, len);
     for (i = 1; i <= len; i++) {
-        lua_rawgeti(l, -1, i);
+        lua_rawgeti(l, abs_index, i);
         flb_lua_tomsgpack(l, pck, 0, l2cc);
         lua_pop(l, 1);
     }
@@ -362,14 +450,15 @@ static void lua_toarray_mpack(lua_State *l,
 {
     int len;
     int i;
+    int abs_index;
 
-    lua_pushnumber(l, (lua_Number)lua_objlen(l, -1)); // lua_len
-    len = (int)lua_tointeger(l, -1);
-    lua_pop(l, 1);
+    abs_index = flb_lua_absindex(l, index);
+
+    len = (int) lua_objlen(l, abs_index); /* lua_len */
 
     mpack_write_tag(writer, mpack_tag_array(len));
     for (i = 1; i <= len; i++) {
-        lua_rawgeti(l, -1, i);
+        lua_rawgeti(l, abs_index, i);
         flb_lua_tompack(l, writer, 0, l2cc);
         lua_pop(l, 1);
     }
@@ -408,7 +497,7 @@ static void try_to_convert_data_type(lua_State *l,
             l2c = mk_list_entry(head, struct flb_lua_l2c_type, _head);
             if (!strncmp(l2c->key, tmp, len) && l2c->type == FLB_LUA_L2C_TYPE_ARRAY) {
                 flb_lua_tomsgpack(l, pck, -1, l2cc);
-                lua_toarray_msgpack(l, pck, 0, l2cc);
+                lua_toarray_msgpack(l, pck, -1, l2cc);
                 return;
             }
         }
@@ -452,7 +541,7 @@ static void try_to_convert_data_type_mpack(lua_State *l,
             l2c = mk_list_entry(head, struct flb_lua_l2c_type, _head);
             if (!strncmp(l2c->key, tmp, len) && l2c->type == FLB_LUA_L2C_TYPE_ARRAY) {
                 flb_lua_tompack(l, writer, -1, l2cc);
-                lua_toarray_mpack(l, writer, 0, l2cc);
+                lua_toarray_mpack(l, writer, -1, l2cc);
                 return;
             }
         }
@@ -520,10 +609,13 @@ static void lua_tomap_mpack(lua_State *l,
                             struct flb_lua_l2c_config *l2cc)
 {
     int len;
+    int abs_index;
+
+    abs_index = flb_lua_absindex(l, index);
 
     len = 0;
     lua_pushnil(l);
-    while (lua_next(l, -2) != 0) {
+    while (lua_next(l, abs_index) != 0) {
         lua_pop(l, 1);
         len++;
     }
@@ -533,12 +625,12 @@ static void lua_tomap_mpack(lua_State *l,
 
     if (l2cc->l2c_types_num > 0) {
         /* type conversion */
-        while (lua_next(l, -2) != 0) {
+        while (lua_next(l, abs_index) != 0) {
             try_to_convert_data_type_mpack(l, writer, l2cc);
             lua_pop(l, 1);
         }
     } else {
-        while (lua_next(l, -2) != 0) {
+        while (lua_next(l, abs_index) != 0) {
             flb_lua_tompack(l, writer, -1, l2cc);
             flb_lua_tompack(l, writer, 0, l2cc);
             lua_pop(l, 1);
@@ -553,6 +645,7 @@ void flb_lua_tompack(lua_State *l,
 {
     int len;
     int i;
+    int abs_index;
     int use_metatable = FLB_FALSE;
     struct flb_lua_metadata meta;
 
@@ -594,7 +687,7 @@ void flb_lua_tompack(lua_State *l,
             if (use_metatable) {
                 if (meta.data_type == FLB_LUA_L2C_TYPE_ARRAY) {
                     /* array */
-                    lua_toarray_mpack(l, writer, 0, l2cc);
+                    lua_toarray_mpack(l, writer, -1 + index, l2cc);
                 }
                 else {
                     /* map */
@@ -603,11 +696,12 @@ void flb_lua_tompack(lua_State *l,
                 break;
             }
 
-            len = flb_lua_arraylength(l, -1 + index);
+            abs_index = flb_lua_absindex(l, -1 + index);
+            len = flb_lua_arraylength(l, abs_index);
             if (len > 0) {
                 mpack_write_tag(writer, mpack_tag_array(len));
                 for (i = 1; i <= len; i++) {
-                    lua_rawgeti(l, -1, i);
+                    lua_rawgeti(l, abs_index, i);
                     flb_lua_tompack(l, writer, 0, l2cc);
                     lua_pop(l, 1);
                 }
@@ -675,6 +769,7 @@ void flb_lua_tomsgpack(lua_State *l,
 {
     int len;
     int i;
+    int abs_index;
     int use_metatable = FLB_FALSE;
     struct flb_lua_metadata meta;
 
@@ -717,7 +812,7 @@ void flb_lua_tomsgpack(lua_State *l,
             if (use_metatable) {
                 if (meta.data_type == FLB_LUA_L2C_TYPE_ARRAY) {
                     /* array */
-                    lua_toarray_msgpack(l, pck, 0, l2cc);
+                    lua_toarray_msgpack(l, pck, -1 + index, l2cc);
                 }
                 else {
                     /* map */
@@ -726,11 +821,12 @@ void flb_lua_tomsgpack(lua_State *l,
                 break;
             }
 
-            len = flb_lua_arraylength(l, -1 + index);
+            abs_index = flb_lua_absindex(l, -1 + index);
+            len = flb_lua_arraylength(l, abs_index);
             if (len > 0) {
                 msgpack_pack_array(pck, len);
                 for (i = 1; i <= len; i++) {
-                    lua_rawgeti(l, -1, i);
+                    lua_rawgeti(l, abs_index, i);
                     flb_lua_tomsgpack(l, pck, 0, l2cc);
                     lua_pop(l, 1);
                 }

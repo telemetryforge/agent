@@ -59,6 +59,7 @@
 #include <fluent-bit/flb_kv.h>
 #include <fluent-bit/flb_reload.h>
 #include <fluent-bit/flb_config_format.h>
+#include <fluent-bit/flb_fips.h>
 
 #ifdef FLB_HAVE_MTRACE
 #include <mcheck.h>
@@ -79,6 +80,7 @@ volatile sig_atomic_t dump_requested = 0;
 struct flb_stacktrace flb_st;
 #endif
 
+#define FLB_LONG_ENABLE_FIPS           (1024 + 6)
 
 #define FLB_HELP_TEXT    0
 #define FLB_HELP_JSON    1
@@ -150,6 +152,7 @@ static void flb_help(int rc, struct flb_config *config)
     print_opt("-q, --quiet", "quiet mode");
     print_opt("-S, --sosreport", "support report for Enterprise customers");
     print_opt("-Y, --enable-hot-reload", "enable for hot reloading");
+    print_opt("    --enable-fips", "require OpenSSL FIPS mode at startup");
     print_opt("-W, --disable-thread-safety-on-hot-reloading", "disable thread safety on hot reloading");
     print_opt("-V, --version", "show version number");
     print_opt("-h, --help", "print this help");
@@ -813,7 +816,8 @@ int flb_main(int argc, char **argv)
     struct flb_cf_section *s;
     struct flb_cf_section *section;
     struct flb_cf *cf_opts;
-    struct flb_cf_group *group;
+    struct flb_cf_group *group = NULL;
+
 
     prog_name = argv[0];
 
@@ -874,6 +878,7 @@ int flb_main(int argc, char **argv)
         { "http_port",       required_argument, NULL, 'P' },
 #endif
         { "enable-hot-reload",     no_argument, NULL, 'Y' },
+        { "enable-fips",           no_argument, NULL, FLB_LONG_ENABLE_FIPS },
 #ifdef FLB_SYSTEM_WINDOWS
         { "windows_maxstdio",      required_argument, NULL, 'M' },
 #endif
@@ -1088,6 +1093,10 @@ int flb_main(int argc, char **argv)
         case 'Y':
             flb_cf_section_property_add(cf_opts, service->properties, FLB_CONF_STR_HOT_RELOAD, 0, "on", 0);
             break;
+        case FLB_LONG_ENABLE_FIPS:
+            flb_cf_section_property_add(cf_opts, service->properties,
+                                        FLB_CONF_STR_FIPS_MODE, 0, "on", 0);
+            break;
         case 'W':
             flb_cf_section_property_add(cf_opts, service->properties,
                                         FLB_CONF_STR_HOT_RELOAD_ENSURE_THREAD_SAFETY, 0, "off", 0);
@@ -1123,6 +1132,7 @@ int flb_main(int argc, char **argv)
         if (access(cfg_file, R_OK) != 0) {
             flb_free(cfg_file);
             flb_cf_destroy(cf_opts);
+            flb_destroy(ctx);
             flb_utils_error(FLB_ERR_CFG_FILE);
         }
     }
@@ -1130,6 +1140,7 @@ int flb_main(int argc, char **argv)
     if (flb_reload_reconstruct_cf(cf_opts, cf) != 0) {
         flb_free(cfg_file);
         flb_cf_destroy(cf_opts);
+        flb_destroy(ctx);
         fprintf(stderr, "reconstruct format context is failed\n");
         exit(EXIT_FAILURE);
     }
@@ -1139,12 +1150,14 @@ int flb_main(int argc, char **argv)
     flb_free(cfg_file);
     if (!tmp) {
         flb_cf_destroy(cf_opts);
+        flb_destroy(ctx);
         flb_utils_error(FLB_ERR_CFG_FILE_STOP);
     }
 #else
     tmp = service_configure(cf, config, "fluent-bit.conf");
     if (!tmp) {
         flb_cf_destroy(cf_opts);
+        flb_destroy(ctx);
         flb_utils_error(FLB_ERR_CFG_FILE_STOP);
     }
 
@@ -1164,6 +1177,12 @@ int flb_main(int argc, char **argv)
     if (config->flush <= (double) 0.0) {
         flb_cf_destroy(cf_opts);
         flb_utils_error(FLB_ERR_CFG_FLUSH);
+    }
+
+    if (flb_fips_init(config) != 0) {
+        flb_cf_destroy(cf_opts);
+        flb_destroy(ctx);
+        return -1;
     }
 
     /* debug or trace */
@@ -1195,10 +1214,17 @@ int flb_main(int argc, char **argv)
 #endif
 
     if (config->dry_run == FLB_TRUE) {
-        fprintf(stderr, "configuration test is successful\n");
+        ret = flb_reload_property_check_all(config);
+
+        /* At this point config test is done, so clean up after ourselves */
         flb_init_env();
         flb_cf_destroy(cf_opts);
         flb_destroy(ctx);
+
+        if (ret != 0) {
+            exit(EXIT_FAILURE);
+        }
+        fprintf(stderr, "configuration test is successful\n");
         exit(EXIT_SUCCESS);
     }
 

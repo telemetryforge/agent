@@ -93,6 +93,24 @@ in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 - For workflow edits, update the workflow README, run the repository formatter,
   and lint with `jactionlint`. Do not change unrelated action pins.
 
+### Checking upstream before writing fixes
+
+Before writing any patch — test fixes, source bug fixes, or build changes —
+check whether upstream has already resolved the issue:
+
+1. Fetch the upstream remote: `git fetch upstream master --no-tags -q`
+2. Inspect the commit log for the affected file since the current baseline:
+   `git log upstream/master --oneline -- <path>`
+3. If a relevant commit exists, read its diff and adopt the upstream approach
+   directly (using `git show <sha> -- <path> | patch -p1`). Record the upstream
+   SHA in the commit body with an `Upstream-Ref:` line.
+4. Only write a downstream-only fix if no upstream resolution exists or the
+   upstream approach is incompatible with the downstream tree. Document why.
+
+This avoids reinventing solutions that upstream has already reviewed and
+validated, keeps the diff minimal and easier to review, and reduces divergence
+at the next sync.
+
 ### CI failures, review and handoff
 
 - Inspect checks for the exact PR head SHA and the failed job logs. Distinguish

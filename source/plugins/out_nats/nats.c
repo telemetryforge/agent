@@ -106,7 +106,7 @@ static int msgpack_to_json(struct flb_out_nats_config *ctx,
         return -1;
     }
 
-    array_size = flb_mp_count(data, bytes);
+    array_size = flb_mp_count_log_records(data, bytes);
 
     /* Convert MsgPack to JSON */
     msgpack_sbuffer_init(&mp_sbuf);
@@ -230,6 +230,11 @@ int cb_nats_exit(void *data, struct flb_config *config)
 {
     (void) config;
     struct flb_out_nats_config *ctx = data;
+
+    /* The instance never initialized (e.g. dry run or failed start) */
+    if (ctx == NULL) {
+        return 0;
+    }
 
     flb_upstream_destroy(ctx->u);
     flb_free(ctx);

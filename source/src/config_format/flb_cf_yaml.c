@@ -24,6 +24,8 @@
 #include <fluent-bit/flb_mem.h>
 #include <fluent-bit/flb_kv.h>
 #include <fluent-bit/flb_slist.h>
+#include <fluent-bit/flb_env.h>
+#include <fluent-bit/flb_utils.h>
 
 #include <cfl/cfl.h>
 #include <cfl/cfl_sds.h>
@@ -33,6 +35,7 @@
 #include <yaml.h>
 
 #include <ctype.h>
+#include <errno.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #ifndef _MSC_VER
@@ -63,6 +66,7 @@ enum section {
     SECTION_STREAM_PROCESSOR,
     SECTION_PLUGINS,
     SECTION_UPSTREAM_SERVERS,
+    SECTION_EXTENSIONS,
     SECTION_OTHER,
 };
 
@@ -82,6 +86,7 @@ static char *section_names[] = {
     "stream_processor",
     "plugins",
     "upstream_servers",
+    "extensions",
     "other"
 };
 
@@ -121,6 +126,7 @@ enum state {
 
     STATE_SERVICE,         /* 'service' section */
     STATE_INCLUDE,         /* 'includes' section */
+    STATE_EXTENSIONS,      /* 'extensions' section */
     STATE_OTHER,           /* any other unknown section */
 
     STATE_CUSTOM,          /* custom plugins */
@@ -172,6 +178,9 @@ enum state {
 
     /* environment variables */
     STATE_ENV,
+    STATE_ENV_LIST,
+    STATE_ENV_LIST_KEY,
+    STATE_ENV_LIST_VAL,
 
 
     STATE_STOP            /* end state */
@@ -214,6 +223,8 @@ struct parser_state {
     int allocation_flags;
 
     struct file_state *file;
+
+    struct flb_cf_env_var *env_var;
 
     struct cfl_list _head;
 };
@@ -265,6 +276,8 @@ static char *state_str(enum state val)
         return "service";
     case STATE_INCLUDE:
         return "include";
+    case STATE_EXTENSIONS:
+        return "extensions";
     case STATE_OTHER:
         return "other";
     case STATE_CUSTOM:
@@ -297,6 +310,12 @@ static char *state_str(enum state val)
         return "processor";
     case STATE_ENV:
         return "env";
+    case STATE_ENV_LIST:
+        return "env-list";
+    case STATE_ENV_LIST_KEY:
+        return "env-list-key";
+    case STATE_ENV_LIST_VAL:
+        return "env-list-val";
     case STATE_PARSER:
         return "parser";
     case STATE_MULTILINE_PARSER:
@@ -532,9 +551,13 @@ static int read_glob(struct flb_cf *conf, struct local_ctx *ctx,
 static char *dirname(char *path)
 {
     char *ptr;
-
+    char *slash;
 
     ptr = strrchr(path, '\\');
+    slash = strrchr(path, '/');
+    if (slash != NULL && (ptr == NULL || slash > ptr)) {
+        ptr = slash;
+    }
 
     if (ptr == NULL) {
         /* No directory component */
@@ -690,6 +713,7 @@ static enum status state_move_into_config_group(struct parser_state *state, stru
     struct cfl_list *tmp;
     struct cfl_kvpair *kvp;
     struct cfl_variant *varr;
+    struct cfl_variant *value;
     struct cfl_array *arr;
     struct cfl_kvlist *copy;
 
@@ -723,22 +747,28 @@ static enum status state_move_into_config_group(struct parser_state *state, stru
     copy = cfl_kvlist_create();
 
     if (copy == NULL) {
-        cfl_array_destroy(arr);
         flb_error("unable to allocate kvlist");
         return YAML_FAILURE;
     }
 
     cfl_list_foreach_safe(head, tmp, &state->keyvals->list) {
         kvp = cfl_list_entry(head, struct cfl_kvpair, _head);
+        value = cfl_kvpair_take_value(kvp);
 
-        if (cfl_kvlist_insert(copy, kvp->key, kvp->val) < 0) {
+        if (value == NULL) {
+            flb_error("unable to take kvpair value");
+            cfl_kvlist_destroy(copy);
+            return YAML_FAILURE;
+        }
+
+        if (cfl_kvlist_insert(copy, kvp->key, value) < 0) {
             flb_error("unable to insert to kvlist");
+            cfl_variant_destroy(value);
             cfl_kvlist_destroy(copy);
             return YAML_FAILURE;
         }
 
         /* ownership moved to the config group */
-        kvp->val = NULL;
         cfl_kvpair_destroy(kvp);
     }
 
@@ -916,14 +946,16 @@ static struct cfl_kvlist *kvlist_deep_copy(struct cfl_kvlist *src)
 static enum status state_copy_into_properties(struct parser_state *state, struct flb_cf *conf, struct cfl_kvlist *properties)
 {
     struct cfl_list *head;
+    struct cfl_list *tmp;
     struct cfl_kvpair *kvp;
     struct cfl_variant *var;
+    struct cfl_variant *value;
     struct cfl_array *arr;
     size_t idx;
     size_t entry_count;
     int array_all_strings;
 
-    cfl_list_foreach(head, &state->keyvals->list) {
+    cfl_list_foreach_safe(head, tmp, &state->keyvals->list) {
         kvp = cfl_list_entry(head, struct cfl_kvpair, _head);
         switch (kvp->val->type) {
         case CFL_VARIANT_STRING:
@@ -970,27 +1002,43 @@ static enum status state_copy_into_properties(struct parser_state *state, struct
                 }
             }
             else {
+                value = cfl_kvpair_take_value(kvp);
+
+                if (value == NULL) {
+                    flb_error("unable to take variant property");
+                    return YAML_FAILURE;
+                }
+
                 if (flb_cf_section_property_add_variant(conf,
                                                          properties,
                                                          kvp->key,
                                                          cfl_sds_len(kvp->key),
-                                                         kvp->val) == NULL) {
+                                                         value) == NULL) {
                     flb_error("unable to add variant property");
+                    cfl_variant_destroy(value);
                     return YAML_FAILURE;
                 }
-                kvp->val = NULL;
+                cfl_kvpair_destroy(kvp);
             }
             break;
         case CFL_VARIANT_KVLIST:
+            value = cfl_kvpair_take_value(kvp);
+
+            if (value == NULL) {
+                flb_error("unable to take variant property");
+                return YAML_FAILURE;
+            }
+
             if (flb_cf_section_property_add_variant(conf,
                                                      properties,
                                                      kvp->key,
                                                      cfl_sds_len(kvp->key),
-                                                     kvp->val) == NULL) {
+                                                     value) == NULL) {
                 flb_error("unable to add variant property");
+                cfl_variant_destroy(value);
                 return YAML_FAILURE;
             }
-            kvp->val = NULL;
+            cfl_kvpair_destroy(kvp);
             break;
         default:
             flb_error("unknown value type for properties: %d", kvp->val->type);
@@ -1008,7 +1056,7 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
     enum status status;
     int ret;
     char *value;
-    struct flb_kv *keyval;
+    struct flb_cf_env_var *keyval;
     char *last_included;
 
     last_included = state_get_last(ctx);
@@ -1040,6 +1088,113 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
             state->state = STATE_STOP;
             break;
         default:
+            yaml_error_event(ctx, state, event);
+            return YAML_FAILURE;
+        }
+        break;
+
+    case STATE_ENV_LIST:
+        switch (event->type) {
+        case YAML_MAPPING_START_EVENT:
+            state = state_push(ctx, STATE_ENV_LIST_KEY);
+            if (state == NULL) {
+                flb_error("unable to allocate state");
+                return YAML_FAILURE;
+            }
+            state->env_var = flb_calloc(1, sizeof(struct flb_cf_env_var));
+            if (!state->env_var) {
+                flb_error("unable to allocate env var");
+                return YAML_FAILURE;
+            }
+            state->env_var->refresh_interval = 0;
+            break;
+        case YAML_SEQUENCE_END_EVENT:
+            state = state_pop(ctx);
+            if (state == NULL) {
+                flb_error("no state left");
+                return YAML_FAILURE;
+            }
+            state = state_pop(ctx);
+            if (state == NULL) {
+                flb_error("no state left");
+                return YAML_FAILURE;
+            }
+            break;
+        default:
+            yaml_error_event(ctx, state, event);
+            return YAML_FAILURE;
+        }
+        break;
+
+    case STATE_ENV_LIST_KEY:
+        switch(event->type) {
+        case YAML_SCALAR_EVENT:
+        {
+            char *tmp_value;
+            struct parser_state *parent = state;
+
+            tmp_value = (char *) event->data.scalar.value;
+            state = state_push_key(ctx, STATE_ENV_LIST_VAL, tmp_value);
+            if (state == NULL) {
+                flb_error("unable to allocate state");
+                return YAML_FAILURE;
+            }
+            state->env_var = parent->env_var;
+            break;
+        }
+        case YAML_MAPPING_END_EVENT:
+            if (state->env_var && state->env_var->name) {
+                mk_list_add(&state->env_var->_head, &conf->env);
+            }
+            else if (state->env_var) {
+                if (state->env_var->name) {
+                    flb_sds_destroy(state->env_var->name);
+                }
+                if (state->env_var->value) {
+                    flb_sds_destroy(state->env_var->value);
+                }
+                if (state->env_var->uri) {
+                    flb_sds_destroy(state->env_var->uri);
+                }
+                flb_free(state->env_var);
+            }
+            state = state_pop(ctx);
+            if (state == NULL) {
+                flb_error("no state left");
+                return YAML_FAILURE;
+            }
+            break;
+        default:
+            yaml_error_event(ctx, state, event);
+            return YAML_FAILURE;
+        }
+        break;
+
+    case STATE_ENV_LIST_VAL:
+        if (event->type == YAML_SCALAR_EVENT) {
+            value = (char *) event->data.scalar.value;
+            if (strcasecmp(state->key, "name") == 0) {
+                state->env_var->name = flb_sds_create(value);
+            }
+            else if (strcasecmp(state->key, "value") == 0) {
+                state->env_var->value = flb_sds_create(value);
+            }
+            else if (strcasecmp(state->key, "uri") == 0) {
+                state->env_var->uri = flb_sds_create(value);
+            }
+            else if (strcasecmp(state->key, "refresh_interval") == 0) {
+                state->env_var->refresh_interval = flb_utils_time_to_seconds(value);
+            }
+            else {
+                if (!state->env_var->name) {
+                    state->env_var->name = flb_sds_create(state->key);
+                    state->env_var->value = flb_sds_create(value);
+                }
+            }
+
+            state = state_pop(ctx);
+        }
+        else {
             yaml_error_event(ctx, state, event);
             return YAML_FAILURE;
         }
@@ -1821,9 +1976,22 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
                     return YAML_FAILURE;
                 }
             }
+            else if (strcasecmp(value, "extensions") == 0) {
+                state = state_push_section(ctx, STATE_EXTENSIONS, SECTION_EXTENSIONS);
+
+                if (state == NULL) {
+                    flb_error("unable to allocate state");
+                    return YAML_FAILURE;
+                }
+
+                if (state_create_section(conf, state, value) == -1) {
+                    flb_error("unable to allocate section: %s", value);
+                    return YAML_FAILURE;
+                }
+            }
             else {
                 /* any other main section definition (e.g: similar to STATE_SERVICE) */
-                state = state_push(ctx, STATE_OTHER);
+                state = state_push_section(ctx, STATE_OTHER, SECTION_OTHER);
 
                 if (state == NULL) {
                     flb_error("unable to allocate state");
@@ -1861,11 +2029,25 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
     /* service or others */
     case STATE_ENV:
     case STATE_SERVICE:
+    case STATE_EXTENSIONS:
     case STATE_OTHER:
         switch(event->type) {
         case YAML_MAPPING_START_EVENT:
             state = state_push(ctx, STATE_SECTION_KEY);
 
+            if (state == NULL) {
+                flb_error("unable to allocate state");
+                return YAML_FAILURE;
+            }
+            break;
+        case YAML_SEQUENCE_START_EVENT:
+            if (state->section != SECTION_ENV) {
+                flb_error("env list is only allowed in env section");
+                yaml_error_event(ctx, state, event);
+                return YAML_FAILURE;
+            }
+
+            state = state_push(ctx, STATE_ENV_LIST);
             if (state == NULL) {
                 flb_error("unable to allocate state");
                 return YAML_FAILURE;
@@ -1906,6 +2088,7 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
             switch (state->state) {
             case STATE_SERVICE:
             case STATE_ENV:
+            case STATE_EXTENSIONS:
             case STATE_OTHER:
                 break;
             default:
@@ -1928,17 +2111,69 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
 
     case STATE_SECTION_VAL:
         switch(event->type) {
+        case YAML_MAPPING_START_EVENT:
+            if (state->section == SECTION_ENV) {
+                flb_error("nested maps are not allowed in env section");
+                yaml_error_event(ctx, state, event);
+                return YAML_FAILURE;
+            }
+            if (state->section != SECTION_SERVICE &&
+                state->section != SECTION_EXTENSIONS) {
+                yaml_error_event(ctx, state, event);
+                return YAML_FAILURE;
+            }
+
+            state = state_push_variant(ctx, state, 1);
+            if (state == NULL) {
+                flb_error("unable to allocate state");
+                return YAML_FAILURE;
+            }
+            break;
+        case YAML_SEQUENCE_START_EVENT:
+            if (state->section == SECTION_ENV) {
+                yaml_error_event(ctx, state, event);
+                return YAML_FAILURE;
+            }
+            if (state->section != SECTION_EXTENSIONS) {
+                yaml_error_event(ctx, state, event);
+                return YAML_FAILURE;
+            }
+
+            state = state_push_variant(ctx, state, event->type == YAML_MAPPING_START_EVENT);
+            if (state == NULL) {
+                flb_error("unable to allocate state");
+                return YAML_FAILURE;
+            }
+            break;
         case YAML_SCALAR_EVENT:
             value = (char *) event->data.scalar.value;
 
             /* Check if the incoming k/v pair set a config environment variable */
             if (state->section == SECTION_ENV) {
-                keyval = flb_cf_env_property_add(conf,
-                                                 state->key, flb_sds_len(state->key),
-                                                 value, strlen(value));
+                keyval = flb_cf_env_var_add(conf,
+                                            state->key, flb_sds_len(state->key),
+                                            value, strlen(value),
+                                            NULL, 0, 0);
 
                 if (keyval == NULL) {
                     flb_error("unable to add key value");
+                    return YAML_FAILURE;
+                }
+            }
+            else if (state->section == SECTION_EXTENSIONS) {
+                variant = state_variant_parse_scalar(event);
+                if (variant == NULL) {
+                    flb_error("unable to allocate memory for variant");
+                    return YAML_FAILURE;
+                }
+
+                if (flb_cf_section_property_add_variant(conf,
+                                                        state->cf_section->properties,
+                                                        state->key,
+                                                        flb_sds_len(state->key),
+                                                        variant) == NULL) {
+                    cfl_variant_destroy(variant);
+                    flb_error("unable to insert variant");
                     return YAML_FAILURE;
                 }
             }
@@ -2244,6 +2479,36 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
                 break;
             }
 
+            if (state->section == SECTION_INPUT &&
+                strcmp(state->key, "telemetry") == 0) {
+                /*
+                 * Input telemetry is consumed structurally at load time. Other
+                 * nested input maps keep the legacy group behavior.
+                 */
+                state = state_push_variant(ctx, state, 1);
+
+                if (state == NULL) {
+                    flb_error("unable to allocate state");
+                    return YAML_FAILURE;
+                }
+                break;
+            }
+
+            if (state->section == SECTION_INPUT &&
+                strcmp(state->key, "telemetry") == 0) {
+                /*
+                 * Input telemetry is consumed structurally at load time. Other
+                 * nested input maps keep the legacy group behavior.
+                 */
+                state = state_push_variant(ctx, state, 1);
+
+                if (state == NULL) {
+                    flb_error("unable to allocate state");
+                    return YAML_FAILURE;
+                }
+                break;
+            }
+
             state = state_push(ctx, STATE_GROUP_KEY);
 
             if (state == NULL) {
@@ -2379,6 +2644,7 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
 
             if (state_variant_set_child(ctx, state, variant)) {
                 flb_error("unable to add key to list map");
+                cfl_variant_destroy(variant);
                 return YAML_FAILURE;
             }
 
@@ -2390,25 +2656,67 @@ static int consume_event(struct flb_cf *conf, struct local_ctx *ctx,
 
             state = state_pop(ctx);
 
+            if (state == NULL) {
+                cfl_variant_destroy(variant);
+                flb_error("no state left");
+                return YAML_FAILURE;
+            }
+
             if (state->state == STATE_PLUGIN_VAL) {
                 /* set variant to the parent state keyvals */
                 if (cfl_kvlist_insert(state->keyvals, state->key, variant) < 0) {
+                    flb_error("unable to insert variant");
+                    cfl_variant_destroy(variant);
+                    return YAML_FAILURE;
+                }
+
+                state = state_pop(ctx);
+                if (state == NULL) {
+                    flb_error("no state left");
+                    return YAML_FAILURE;
+                }
+
+                break;
+            }
+            else if (state->state == STATE_SECTION_VAL) {
+                if (state->section == SECTION_ENV) {
+                    flb_error("invalid type for env entry");
+                    return YAML_FAILURE;
+                }
+                if (state->section != SECTION_SERVICE &&
+                    state->section != SECTION_EXTENSIONS) {
+                    flb_error("variant values are only valid in service and extensions sections");
+                    return YAML_FAILURE;
+                }
+
+                if (flb_cf_section_property_add_variant(conf,
+                                                        state->cf_section->properties,
+                                                        state->key,
+                                                        flb_sds_len(state->key),
+                                                        variant) == NULL) {
+                    cfl_variant_destroy(variant);
                     flb_error("unable to insert variant");
                     return YAML_FAILURE;
                 }
 
                 state = state_pop(ctx);
+                if (state == NULL) {
+                    flb_error("no state left");
+                    return YAML_FAILURE;
+                }
 
                 break;
             }
 
             if (state->variant->type == CFL_VARIANT_KVLIST && state->variant_kvlist_key == NULL) {
                 flb_error("invalid state, should have a variant key");
+                cfl_variant_destroy(variant);
                 return YAML_FAILURE;
             }
 
             if (state_variant_set_child(ctx, state, variant)) {
                 flb_error("unable to add key to list map");
+                cfl_variant_destroy(variant);
                 return YAML_FAILURE;
             }
 
@@ -2998,6 +3306,8 @@ static int read_config(struct flb_cf *conf, struct local_ctx *ctx,
     int ret;
     int status;
     int code = 0;
+    int path_is_absolute;
+    struct stat st;
     struct parser_state *state;
     flb_sds_t include_dir = NULL;
     flb_sds_t include_file = NULL;
@@ -3006,7 +3316,14 @@ static int read_config(struct flb_cf *conf, struct local_ctx *ctx,
     FILE *fh;
     struct file_state fstate;
 
-    if (parent && cfg_file[0] != '/') {
+    path_is_absolute = cfg_file[0] == '/';
+#ifdef _WIN32
+    path_is_absolute = path_is_absolute || cfg_file[0] == '\\' ||
+                       (isalpha((unsigned char) cfg_file[0]) && cfg_file[1] == ':' &&
+                        (cfg_file[2] == '/' || cfg_file[2] == '\\'));
+#endif
+
+    if (parent && !path_is_absolute) {
 
         include_dir = flb_sds_create_size(strlen(cfg_file) + strlen(parent->path));
 
@@ -3022,10 +3339,20 @@ static int read_config(struct flb_cf *conf, struct local_ctx *ctx,
 #endif
         if (flb_sds_printf(&include_dir, PATH_CONCAT_TEMPLATE, parent->path, cfg_file) == NULL) {
             flb_error("unable to create full filename");
+            flb_sds_destroy(include_dir);
             return -1;
         }
 #undef PATH_CONCAT_TEMPLATE
 
+        /* Keep parent-relative precedence, then try the working directory. */
+        if (stat(include_dir, &st) == -1 && (errno == ENOENT || errno == ENOTDIR)) {
+            flb_sds_destroy(include_dir);
+            include_dir = flb_sds_create(cfg_file);
+            if (include_dir == NULL) {
+                flb_error("unable to create include filename");
+                return -1;
+            }
+        }
     }
     else {
 
@@ -3184,6 +3511,7 @@ struct flb_cf *flb_cf_yaml_create(struct flb_cf *conf, char *file_path,
                                   char *buf, size_t size)
 {
     int ret;
+    int conf_created = FLB_FALSE;
     struct local_ctx ctx;
 
     if (!conf) {
@@ -3191,6 +3519,7 @@ struct flb_cf *flb_cf_yaml_create(struct flb_cf *conf, char *file_path,
         if (!conf) {
             return NULL;
         }
+        conf_created = FLB_TRUE;
         flb_cf_set_origin_format(conf, FLB_CF_YAML);
     }
     else {
@@ -3201,7 +3530,9 @@ struct flb_cf *flb_cf_yaml_create(struct flb_cf *conf, char *file_path,
     ret = local_init(&ctx);
 
     if (ret == -1) {
-        flb_cf_destroy(conf);
+        if (conf_created == FLB_TRUE) {
+            flb_cf_destroy(conf);
+        }
         return NULL;
     }
 
@@ -3209,7 +3540,9 @@ struct flb_cf *flb_cf_yaml_create(struct flb_cf *conf, char *file_path,
     ret = read_config(conf, &ctx, NULL, file_path);
 
     if (ret == -1) {
-        flb_cf_destroy(conf);
+        if (conf_created == FLB_TRUE) {
+            flb_cf_destroy(conf);
+        }
         local_exit(&ctx);
         return NULL;
     }

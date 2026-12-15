@@ -1,0 +1,15 @@
+service:
+  flush: 1
+  log_level: info
+pipeline:
+  inputs:
+    - name: dummy
+      tag: smoke
+      dummy: '{"proc_key":"proc-smoke"}'
+      processors:
+        logs:
+          - name: sql
+            query: "SELECT proc_key FROM STREAM;"
+  outputs:
+    - name: stdout
+      match: '*'

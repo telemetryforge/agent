@@ -22,11 +22,10 @@
 #include <fluent-bit/flb_error.h>
 #include <fluent-bit/flb_pack.h>
 #include <fluent-bit/flb_time.h>
-#include <fluent-bit/flb_gzip.h>
-#include <fluent-bit/flb_snappy.h>
-#include <fluent-bit/flb_zstd.h>
+#include <fluent-bit/flb_compression.h>
 #include <fluent-bit/flb_mp.h>
 #include <fluent-bit/flb_log_event_encoder.h>
+#include <fluent-bit/flb_opentelemetry.h>
 
 #include <fluent-bit/http_server/flb_http_server.h>
 
@@ -41,217 +40,36 @@
 #include "opentelemetry_utils.h"
 #include "opentelemetry_logs.h"
 #include "opentelemetry_traces.h"
-
-#include "http_conn.h"
+#include "opentelemetry_prot.h"
 
 #define HTTP_CONTENT_JSON  0
 
-static int send_response(struct http_conn *conn, int http_status, char *message)
+flb_sds_t opentelemetry_prot_create_request_tag(struct flb_opentelemetry *context,
+                                                flb_sds_t uri_tag)
 {
-    int len;
-    flb_sds_t out;
-    size_t sent;
-
-    out = flb_sds_create_size(256);
-    if (!out) {
-        return -1;
+    if (context->ins->tag_default == FLB_FALSE) {
+        return flb_sds_create(context->ins->tag);
     }
 
-    if (message) {
-        len = strlen(message);
-    }
-    else {
-        len = 0;
+    if (context->tag_from_uri == FLB_TRUE) {
+        return flb_sds_create(uri_tag);
     }
 
-    if (http_status == 201) {
-        flb_sds_printf(&out,
-                       "HTTP/1.1 201 Created \r\n"
-                       "Server: Fluent Bit v%s\r\n"
-                       "Content-Length: 0\r\n\r\n",
-                       FLB_VERSION_STR);
-    }
-    else if (http_status == 200) {
-        flb_sds_printf(&out,
-                       "HTTP/1.1 200 OK\r\n"
-                       "Server: Fluent Bit v%s\r\n"
-                       "Content-Length: 0\r\n\r\n",
-                       FLB_VERSION_STR);
-    }
-    else if (http_status == 204) {
-        flb_sds_printf(&out,
-                       "HTTP/1.1 204 No Content\r\n"
-                       "Server: Fluent Bit v%s\r\n"
-                       "\r\n",
-                       FLB_VERSION_STR);
-    }
-    else if (http_status == 400) {
-        flb_sds_printf(&out,
-                       "HTTP/1.1 400 Bad Request\r\n"
-                       "Server: Fluent Bit v%s\r\n"
-                       "Content-Length: %i\r\n\r\n%s",
-                       FLB_VERSION_STR,
-                       len, message);
-    }
-
-    /* We should check the outcome of this operation */
-    flb_io_net_write(conn->connection,
-                     (void *) out,
-                     flb_sds_len(out),
-                     &sent);
-
-    flb_sds_destroy(out);
-
-    return 0;
+    return flb_sds_create(context->ins->tag);
 }
 
-static int process_payload_metrics(struct flb_opentelemetry *ctx, struct http_conn *conn,
-                                   flb_sds_t tag,
-                                   size_t tag_len,
-                                   struct mk_http_session *session,
-                                   struct mk_http_request *request)
+static int is_profiles_export_path(const char *path)
 {
-    struct cfl_list  decoded_contexts;
-    struct cfl_list *iterator;
-    struct cmt      *context;
-    size_t           offset;
-    int              result;
-
-    offset = 0;
-
-    result = cmt_decode_opentelemetry_create(&decoded_contexts,
-                                             request->data.data,
-                                             request->data.len,
-                                             &offset);
-    if (result != CMT_DECODE_OPENTELEMETRY_SUCCESS) {
-        flb_plg_error(ctx->ins, "could not decode metrics payload");
-        return -1;
+    if (path == NULL) {
+        return FLB_FALSE;
     }
 
-    if (result == CMT_DECODE_OPENTELEMETRY_SUCCESS) {
-        cfl_list_foreach(iterator, &decoded_contexts) {
-            context = cfl_list_entry(iterator, struct cmt, _head);
-
-            result = flb_input_metrics_append(ctx->ins, tag, tag_len, context);
-
-            if (result != 0) {
-                flb_plg_debug(ctx->ins, "could not ingest metrics context : %d", result);
-            }
-        }
-
-        cmt_decode_opentelemetry_destroy(&decoded_contexts);
+    if (strcmp(path, "/opentelemetry.proto.collector.profiles.v1experimental.ProfilesService/Export") == 0 ||
+        strcmp(path, "/opentelemetry.proto.collector.profiles.v1development.ProfilesService/Export") == 0) {
+        return FLB_TRUE;
     }
 
-    return 0;
-}
-
-
-static inline int mk_http_point_header(mk_ptr_t *h,
-                                       struct mk_http_parser *parser, int key)
-{
-    struct mk_http_header *header;
-
-    header = &parser->headers[key];
-    if (header->type == key) {
-        h->data = header->val.data;
-        h->len  = header->val.len;
-        return 0;
-    }
-    else {
-        h->data = NULL;
-        h->len  = -1;
-    }
-
-    return -1;
-}
-
-static \
-int uncompress_zlib(struct flb_opentelemetry *ctx,
-                    char **output_buffer,
-                    size_t *output_size,
-                    char *input_buffer,
-                    size_t input_size)
-{
-    flb_plg_warn(ctx->ins, "zlib decompression is not supported");
-    return -1;
-}
-
-static \
-int uncompress_zstd(struct flb_opentelemetry *ctx,
-                    char **output_buffer,
-                    size_t *output_size,
-                    char *input_buffer,
-                    size_t input_size)
-{
-    int ret;
-
-    ret = flb_zstd_uncompress(input_buffer,
-                              input_size,
-                              (void *) output_buffer,
-                              output_size);
-
-    if (ret != 0) {
-        flb_plg_error(ctx->ins, "zstd decompression failed");
-        return -1;
-    }
-
-    return 1;
-}
-
-static \
-int uncompress_deflate(struct flb_opentelemetry *ctx,
-                       char **output_buffer,
-                       size_t *output_size,
-                       char *input_buffer,
-                       size_t input_size)
-{
-    flb_plg_warn(ctx->ins, "deflate decompression is not supported");
-    return -1;
-}
-
-static \
-int uncompress_snappy(struct flb_opentelemetry *ctx,
-                      char **output_buffer,
-                      size_t *output_size,
-                      char *input_buffer,
-                      size_t input_size)
-{
-    int ret;
-
-    ret = flb_snappy_uncompress_framed_data(input_buffer,
-                                            input_size,
-                                            output_buffer,
-                                            output_size);
-
-    if (ret != 0) {
-        flb_plg_error(ctx->ins, "snappy decompression failed");
-        return -1;
-    }
-
-    return 1;
-}
-
-static \
-int uncompress_gzip(struct flb_opentelemetry *ctx,
-                    char **output_buffer,
-                    size_t *output_size,
-                    char *input_buffer,
-                    size_t input_size)
-{
-    int ret;
-
-    ret = flb_gzip_uncompress(input_buffer,
-                              input_size,
-                              (void *) output_buffer,
-                              output_size);
-
-    if (ret == -1) {
-        flb_error("[opentelemetry] gzip decompression failed");
-
-        return -1;
-    }
-
-    return 1;
+    return FLB_FALSE;
 }
 
 /*
@@ -324,305 +142,6 @@ static int http_header_lookup(int version, void *ptr, char *key,
     return -1;
 }
 
-/* Used for HTTP/1.1 */
-int opentelemetry_prot_uncompress(struct flb_opentelemetry *ctx,
-                                  struct mk_http_request *request,
-                                  char **output_buffer,
-                                  size_t *output_size)
-{
-    int ret = 0;
-    char *body;
-    size_t body_size;
-    char *encoding;
-    size_t encoding_len;
-
-    *output_buffer = NULL;
-    *output_size = 0;
-
-    /* get the Content-Encoding */
-    ret = http_header_lookup(HTTP_PROTOCOL_VERSION_11,
-                             request,
-                             "Content-Encoding",
-                             &encoding, &encoding_len);
-
-    /* FYI: no encoding was found, assume no payload compression */
-    if (ret < 0) {
-        return 0;
-    }
-
-    /* set the payload pointers */
-    body = request->data.data;
-    body_size = request->data.len;
-
-    if (strncasecmp(encoding, "gzip", 4) == 0 && encoding_len == 4) {
-        return uncompress_gzip(ctx,
-                               output_buffer, output_size,
-                               body, body_size);
-    }
-    else if (strncasecmp(encoding, "zlib", 4) == 0 && encoding_len == 4) {
-        return uncompress_zlib(ctx,
-                               output_buffer, output_size,
-                               body, body_size);
-    }
-    else if (strncasecmp(encoding, "zstd", 4) == 0 && encoding_len == 4) {
-        return uncompress_zstd(ctx,
-                               output_buffer, output_size,
-                               body, body_size);
-    }
-    else if (strncasecmp(encoding, "snappy", 6) == 0 && encoding_len == 6) {
-        return uncompress_snappy(ctx,
-                                 output_buffer, output_size,
-                                 body, body_size);
-    }
-    else if (strncasecmp(encoding, "deflate", 7) == 0 && encoding_len == 7) {
-        return uncompress_deflate(ctx,
-                                  output_buffer, output_size,
-                                  body, body_size);
-    }
-    else {
-        return -2;
-    }
-
-    return 0;
-}
-
-
-/*
- * Handle an incoming request. It performs extra checks over the request, if
- * everything is OK, it enqueue the incoming payload.
- */
-int opentelemetry_prot_handle(struct flb_opentelemetry *ctx, struct http_conn *conn,
-                              struct mk_http_session *session,
-                              struct mk_http_request *request)
-{
-    int i;
-    int ret = -1;
-    int len;
-    char *uri;
-    char *qs;
-    char *out_chunked = NULL;
-    flb_sds_t content_type = NULL;
-    size_t out_chunked_size = 0;
-    off_t diff;
-    size_t tag_len;
-    flb_sds_t tag;
-    char *original_data = NULL;
-    size_t original_data_size;
-    char *uncompressed_data = NULL;
-    size_t uncompressed_data_size;
-    struct mk_http_header *header;
-
-    if (request->uri.data[0] != '/') {
-        send_response(conn, 400, "error: invalid request\n");
-        return -1;
-    }
-
-    /* Decode URI */
-    uri = mk_utils_url_decode(request->uri);
-    if (!uri) {
-        uri = mk_mem_alloc_z(request->uri.len + 1);
-        if (!uri) {
-            return -1;
-        }
-        memcpy(uri, request->uri.data, request->uri.len);
-        uri[request->uri.len] = '\0';
-    }
-
-    if (strcmp(uri, "/v1/metrics") != 0 &&
-        strcmp(uri, "/v1/traces") != 0  &&
-        strcmp(uri, "/v1/logs") != 0) {
-
-        send_response(conn, 400, "error: invalid endpoint\n");
-        mk_mem_free(uri);
-
-        return -1;
-    }
-
-    /* Try to match a query string, so we can remove it */
-    qs = strchr(uri, '?');
-    if (qs) {
-        /* remove the query string part */
-        diff = qs - uri;
-        uri[diff] = '\0';
-    }
-
-    /* Compose the query string using the URI */
-    len = strlen(uri);
-
-    if (ctx->tag_from_uri != FLB_TRUE) {
-        tag = flb_sds_create(ctx->ins->tag);
-    }
-    else {
-        tag = flb_sds_create_size(len);
-        if (!tag) {
-            mk_mem_free(uri);
-            return -1;
-        }
-
-        /* New tag skipping the URI '/' */
-        flb_sds_cat_safe(&tag, uri + 1, len - 1);
-
-        /* Sanitize, only allow alphanum chars */
-        for (i = 0; i < flb_sds_len(tag); i++) {
-            if (!isalnum(tag[i]) && tag[i] != '_' && tag[i] != '.') {
-                tag[i] = '_';
-            }
-        }
-    }
-
-    tag_len = flb_sds_len(tag);
-
-    /* Check if we have a Host header: Hostname ; port */
-    mk_http_point_header(&request->host, &session->parser, MK_HEADER_HOST);
-
-    /* Header: Connection */
-    mk_http_point_header(&request->connection, &session->parser,
-                         MK_HEADER_CONNECTION);
-
-    /* HTTP/1.1 needs Host header */
-    if (!request->host.data && request->protocol == MK_HTTP_PROTOCOL_11) {
-        flb_sds_destroy(tag);
-        mk_mem_free(uri);
-        return -1;
-    }
-
-    /* Should we close the session after this request ? */
-    mk_http_keepalive_check(session, request, ctx->server);
-
-    /* Content Length */
-    header = &session->parser.headers[MK_HEADER_CONTENT_LENGTH];
-    if (header->type == MK_HEADER_CONTENT_LENGTH) {
-        request->_content_length.data = header->val.data;
-        request->_content_length.len  = header->val.len;
-    }
-    else {
-        request->_content_length.data = NULL;
-    }
-
-    mk_http_point_header(&request->content_type, &session->parser, MK_HEADER_CONTENT_TYPE);
-
-    if (request->method != MK_METHOD_POST) {
-        flb_sds_destroy(tag);
-        mk_mem_free(uri);
-        send_response(conn, 400, "error: invalid HTTP method\n");
-        return -1;
-    }
-
-    original_data = request->data.data;
-    original_data_size = request->data.len;
-
-    if (request->data.len <= 0 && !mk_http_parser_is_content_chunked(&session->parser)) {
-        flb_sds_destroy(tag);
-        mk_mem_free(uri);
-        send_response(conn, 400, "error: no payload found\n");
-        return -1;
-    }
-
-    /* check if the request comes with chunked transfer encoding */
-    if (mk_http_parser_is_content_chunked(&session->parser)) {
-        out_chunked = NULL;
-        out_chunked_size = 0;
-
-        /* decode the chunks */
-        ret = mk_http_parser_chunked_decode(&session->parser,
-                                            conn->buf_data,
-                                            conn->buf_len,
-                                            &out_chunked,
-                                            &out_chunked_size);
-        if (ret == -1) {
-            flb_sds_destroy(tag);
-            mk_mem_free(uri);
-            send_response(conn, 400, "error: invalid chunked data\n");
-            return -1;
-        }
-        else {
-            request->data.data = out_chunked;
-            request->data.len = out_chunked_size;
-        }
-    }
-
-    /*
-     * HTTP/1.x can have the payload compressed, we try to detect based on the
-     * Content-Encoding header.
-     *
-     * Note that HTTP/1.x real payload can only be a JSON or a Protobuf message (no gRPC)
-     */
-    ret = opentelemetry_prot_uncompress(ctx,
-                                        request,
-                                        &uncompressed_data,
-                                        &uncompressed_data_size);
-
-    if (ret < 0) {
-        flb_sds_destroy(tag);
-        mk_mem_free(uri);
-        if (out_chunked != NULL) {
-            mk_mem_free(out_chunked);
-        }
-        send_response(conn, 400, "error: decompression error\n");
-        return -1;
-    }
-    else if (ret > 0) {
-        request->data.data = uncompressed_data;
-        request->data.len = uncompressed_data_size;
-    }
-
-    if (request->content_type.data != NULL) {
-        content_type = flb_sds_create_len(request->content_type.data,
-                                          request->content_type.len);
-    }
-
-    if (strcmp(uri, "/v1/metrics") == 0) {
-        ret = process_payload_metrics(ctx, conn, tag, tag_len, session, request);
-    }
-    else if (strcmp(uri, "/v1/traces") == 0) {
-        ret = opentelemetry_process_traces(ctx, content_type, tag, tag_len,
-                                           request->data.data, request->data.len);
-    }
-    else if (strcmp(uri, "/v1/logs") == 0) {
-        ret = opentelemetry_process_logs(ctx, content_type, tag, tag_len,
-                                         request->data.data, request->data.len);
-    }
-
-    request->data.data = original_data;
-    request->data.len = original_data_size;
-
-    if (content_type != NULL) {
-        flb_sds_destroy(content_type);
-    }
-
-    if (uncompressed_data != NULL) {
-        flb_free(uncompressed_data);
-    }
-
-    if (out_chunked != NULL) {
-        mk_mem_free(out_chunked);
-    }
-
-    mk_mem_free(uri);
-    flb_sds_destroy(tag);
-
-    if (ret == -1) {
-        send_response(conn, 400, "error: invalid request\n");
-        return -1;
-    }
-    else {
-        send_response(conn, ctx->successful_response_code, NULL);
-    }
-
-    return ret;
-}
-
-/*
- * Handle an incoming request which has resulted in an http parser error.
- */
-int opentelemetry_prot_handle_error(struct flb_opentelemetry *ctx, struct http_conn *conn,
-                                    struct mk_http_session *session,
-                                    struct mk_http_request *request)
-{
-    send_response(conn, 400, "error: invalid request\n");
-    return -1;
-}
-
 /* New gen HTTP server */
 static int send_response_ng(struct flb_http_response *response,
                             int http_status,
@@ -641,6 +160,9 @@ static int send_response_ng(struct flb_http_response *response,
     }
     else if (http_status == 400) {
         flb_http_response_set_message(response, "Bad Request");
+    }
+    else if (http_status == 404) {
+        flb_http_response_set_message(response, "Not Found");
     }
 
     if (message != NULL) {
@@ -715,6 +237,17 @@ static int send_grpc_response_ng(struct flb_http_response *response,
     cfl_sds_destroy(body_buffer);
 
     return 0;
+}
+
+static int send_grpc_error_response_ng(struct flb_http_response *response,
+                                       int grpc_status,
+                                       const char *grpc_message)
+{
+    const char *message;
+
+    message = grpc_message != NULL ? grpc_message : "";
+
+    return send_grpc_response_ng(response, NULL, 0, grpc_status, (char *) message);
 }
 
 static int send_export_logs_service_response_ng(struct flb_http_response *response,
@@ -838,6 +371,47 @@ static int send_export_traces_service_response_ng(struct flb_http_response *resp
 
     return 0;
 }
+
+static int send_export_profiles_service_response_ng(struct flb_http_response *response,
+                                                    int status)
+{
+    uint8_t                                                                    *message_buffer;
+    size_t                                                                      message_length;
+    const char                                                                 *grpc_message;
+    int                                                                         grpc_status;
+    Opentelemetry__Proto__Collector__Profiles__V1development__ExportProfilesServiceResponse message;
+
+    if (status == 0) {
+        opentelemetry__proto__collector__profiles__v1development__export_profiles_service_response__init(&message);
+
+        message_length = opentelemetry__proto__collector__profiles__v1development__export_profiles_service_response__get_packed_size(&message);
+
+        message_buffer = flb_calloc(message_length, sizeof(uint8_t));
+        if (message_buffer == NULL) {
+            return -1;
+        }
+
+        opentelemetry__proto__collector__profiles__v1development__export_profiles_service_response__pack(&message, message_buffer);
+
+        grpc_status  = 0;
+        grpc_message = "-";
+    }
+    else {
+        grpc_status  = 2; /* gRPC UNKNOWN */
+        grpc_message = "Serialization error.";
+        message_buffer = NULL;
+        message_length = 0;
+    }
+
+    send_grpc_response_ng(response, message_buffer, message_length, grpc_status, (char *) grpc_message);
+
+    if (message_buffer != NULL) {
+        flb_free(message_buffer);
+    }
+
+    return 0;
+}
+
 static int process_payload_metrics_ng(struct flb_opentelemetry *ctx,
                                       flb_sds_t tag,
                                       struct flb_http_request *request,
@@ -846,6 +420,7 @@ static int process_payload_metrics_ng(struct flb_opentelemetry *ctx,
 {
     struct cfl_list  decoded_contexts;
     struct cfl_list *iterator;
+    struct cfl_list *tmp;
     struct cmt      *context;
     size_t           offset;
     int              result = -1;
@@ -853,14 +428,13 @@ static int process_payload_metrics_ng(struct flb_opentelemetry *ctx,
     offset = 0;
 
     /* note: if the content type is gRPC, it was already decoded */
-    if (strcasecmp(request->content_type, "application/json") == 0) {
-        flb_plg_error(ctx->ins, "Unsupported metrics with content type %s",
-                      request->content_type);
+    if (opentelemetry_is_json_content_type(request->content_type) == FLB_TRUE) {
+        result = flb_opentelemetry_metrics_json_to_cmt(&decoded_contexts,
+                                                       payload,
+                                                       payload_size);
     }
-    else if (strcasecmp(request->content_type, "application/grpc") == 0 ||
-        strcasecmp(request->content_type, "application/x-protobuf") == 0 ||
-        strcasecmp(request->content_type, "application/json") == 0) {
-
+    else if (opentelemetry_is_protobuf_content_type(request->content_type) ==
+             FLB_TRUE) {
         result = cmt_decode_opentelemetry_create(&decoded_contexts,
                                                  payload,
                                                  payload_size,
@@ -872,12 +446,38 @@ static int process_payload_metrics_ng(struct flb_opentelemetry *ctx,
     }
 
     if (result == CMT_DECODE_OPENTELEMETRY_SUCCESS) {
-        cfl_list_foreach(iterator, &decoded_contexts) {
+        if (opentelemetry_uses_worker_ingress_queue(ctx)) {
+            result = flb_input_ingress_queue_metrics_list(ctx->ins,
+                                                          tag,
+                                                          cfl_sds_len(tag),
+                                                          &decoded_contexts,
+                                                          payload_size);
+            if (result == FLB_INPUT_INGRESS_BUSY) {
+                return FLB_INPUT_INGRESS_BUSY;
+            }
+            else if (result != 0) {
+                flb_plg_debug(ctx->ins,
+                              "could not queue metrics contexts : %d", result);
+                return -1;
+            }
+
+            return 0;
+        }
+
+        cfl_list_foreach_safe(iterator, tmp, &decoded_contexts) {
             context = cfl_list_entry(iterator, struct cmt, _head);
 
-            result = flb_input_metrics_append(ctx->ins, tag, cfl_sds_len(tag), context);
+            result = opentelemetry_ingest_metrics(ctx,
+                                                  tag,
+                                                  cfl_sds_len(tag),
+                                                  context,
+                                                  payload_size);
 
-            if (result != 0) {
+            if (result == FLB_INPUT_INGRESS_BUSY) {
+                cmt_decode_opentelemetry_destroy(&decoded_contexts);
+                return FLB_INPUT_INGRESS_BUSY;
+            }
+            else if (result != 0) {
                 flb_plg_debug(ctx->ins, "could not ingest metrics context : %d", result);
             }
         }
@@ -906,7 +506,9 @@ static int ingest_profiles_context_as_log_entry(struct flb_opentelemetry *ctx,
         return -1;
     }
 
-    ret = cprof_encode_text_create(&text_encoded_profiles_context, profiles_context);
+    ret = cprof_encode_text_create(&text_encoded_profiles_context,
+                                   profiles_context,
+                                   CPROF_ENCODE_TEXT_RENDER_DICTIONARIES_AND_INDEXES);
 
     if (ret != CPROF_ENCODE_TEXT_SUCCESS) {
         flb_log_event_encoder_destroy(encoder);
@@ -940,13 +542,45 @@ static int ingest_profiles_context_as_log_entry(struct flb_opentelemetry *ctx,
         return -4;
     }
 
-    ret = flb_input_log_append(ctx->ins,
-                               tag,
-                               flb_sds_len(tag),
-                               encoder->output_buffer,
-                               encoder->output_length);
+    if (opentelemetry_uses_worker_ingress_queue(ctx)) {
+        size_t allocation_size;
+        void *resized_buffer;
+
+        allocation_size = encoder->buffer.alloc;
+
+        if (allocation_size > encoder->output_length) {
+            resized_buffer = flb_realloc(encoder->output_buffer,
+                                         encoder->output_length);
+            if (resized_buffer != NULL) {
+                encoder->buffer.data = resized_buffer;
+                encoder->output_buffer = resized_buffer;
+                encoder->buffer.alloc = encoder->output_length;
+                allocation_size = encoder->output_length;
+            }
+        }
+
+        ret = opentelemetry_ingest_logs_take(ctx,
+                                             0,
+                                             tag,
+                                             flb_sds_len(tag),
+                                             encoder->output_buffer,
+                                             encoder->output_length,
+                                             allocation_size);
+        flb_log_event_encoder_claim_internal_buffer_ownership(encoder);
+    }
+    else {
+        ret = opentelemetry_ingest_logs(ctx,
+                                        tag,
+                                        flb_sds_len(tag),
+                                        encoder->output_buffer,
+                                        encoder->output_length);
+    }
 
     flb_log_event_encoder_destroy(encoder);
+
+    if (ret == FLB_INPUT_INGRESS_BUSY) {
+        return FLB_INPUT_INGRESS_BUSY;
+    }
 
     if (ret != FLB_EVENT_ENCODER_SUCCESS) {
         return -5;
@@ -958,7 +592,8 @@ static int ingest_profiles_context_as_log_entry(struct flb_opentelemetry *ctx,
 static int process_payload_profiles_ng(struct flb_opentelemetry *ctx,
                                        flb_sds_t tag,
                                        struct flb_http_request *request,
-                                       struct flb_http_response *response)
+                                       char *payload,
+                                       size_t payload_size)
 {
     struct cprof *profiles_context;
     size_t        offset;
@@ -968,32 +603,20 @@ static int process_payload_profiles_ng(struct flb_opentelemetry *ctx,
         flb_error("[otel] content type missing");
         return -1;
     }
-    else if (strcasecmp(request->content_type, "application/json") == 0) {
+    else if (opentelemetry_is_json_content_type(request->content_type) == FLB_TRUE) {
         flb_error("[otel] unsuported profiles encoding type : %s",
                   request->content_type);
 
         return -1;
     }
-    else if (strcasecmp(request->content_type, "application/x-protobuf") == 0) {
-        flb_error("[otel] unsuported profiles encoding type : %s",
-                  request->content_type);
-
-        return -1;
-    }
-    else if (strcasecmp(request->content_type, "application/grpc") == 0) {
-        if (cfl_sds_len(request->body) < 5) {
-            flb_error("[otel] malformed grpc packet of size %zu",
-                      cfl_sds_len(request->body));
-
-            return -1;
-        }
-
+    else if (opentelemetry_is_protobuf_content_type(request->content_type) ==
+             FLB_TRUE) {
         profiles_context = NULL;
         offset = 0;
 
         ret = cprof_decode_opentelemetry_create(&profiles_context,
-                                                &((uint8_t *) request->body)[5],
-                                                (cfl_sds_len(request->body)) - 5,
+                                                (uint8_t *) payload,
+                                                payload_size,
                                                 &offset);
 
         if (ret != CPROF_DECODE_OPENTELEMETRY_SUCCESS) {
@@ -1007,15 +630,24 @@ static int process_payload_profiles_ng(struct flb_opentelemetry *ctx,
             ret = ingest_profiles_context_as_log_entry(ctx,
                                                        tag,
                                                        profiles_context);
+
+            cprof_decode_opentelemetry_destroy(profiles_context);
         }
         else {
-            ret = flb_input_profiles_append(ctx->ins,
-                                            tag,
-                                            flb_sds_len(tag),
-                                            profiles_context);
+            ret = opentelemetry_ingest_profiles(ctx,
+                                                tag,
+                                                flb_sds_len(tag),
+                                                profiles_context,
+                                                payload_size);
+
+            if (!opentelemetry_uses_worker_ingress_queue(ctx)) {
+                cprof_decode_opentelemetry_destroy(profiles_context);
+            }
         }
 
-        cprof_decode_opentelemetry_destroy(profiles_context);
+        if (ret == FLB_INPUT_INGRESS_BUSY) {
+            return ret;
+        }
 
         if (ret != 0) {
             flb_error("[otel] profile ingestion error : %d",
@@ -1046,9 +678,145 @@ static int send_export_service_response_ng(struct flb_http_response *response,
         return send_export_traces_service_response_ng(response, result);
     case 'L':
         return  send_export_logs_service_response_ng(response, result);
+    case 'P':
+        return send_export_profiles_service_response_ng(response, result);
     default:
         return -1;
     }
+}
+
+static int send_ingress_busy_response_ng(struct flb_http_response *response,
+                                         int grpc_request)
+{
+    if (grpc_request == FLB_TRUE) {
+        return send_grpc_error_response_ng(response, 14, "server overloaded");
+    }
+
+    return send_response_ng(response,
+                            503,
+                            "server overloaded: deferred ingress queue is full\n");
+}
+
+struct otlp_grpc_frame {
+    char *payload;
+    size_t size;
+    int allocated;
+    struct cfl_list _head;
+};
+
+static void destroy_grpc_frames(struct cfl_list *frames)
+{
+    struct cfl_list *head;
+    struct cfl_list *tmp;
+    struct otlp_grpc_frame *frame;
+
+    cfl_list_foreach_safe(head, tmp, frames) {
+        frame = cfl_list_entry(head, struct otlp_grpc_frame, _head);
+        if (frame->allocated) {
+            flb_free(frame->payload);
+        }
+        cfl_list_del(head);
+        flb_free(frame);
+    }
+}
+
+static int prepare_grpc_frames(struct flb_opentelemetry *context,
+                               struct flb_http_request *request,
+                               struct flb_http_response *response,
+                               struct cfl_list *frames)
+{
+    size_t offset = 0;
+    size_t body_size = cfl_sds_len(request->body);
+    size_t remaining = flb_http_server_get_buffer_max_size(&context->http_server);
+    size_t message_limit = 16 * 1024 * 1024;
+    size_t limit;
+    size_t size;
+    size_t encoding_size;
+    char *encoding;
+    unsigned char *header;
+    struct otlp_grpc_frame *frame;
+    int ret;
+    int algorithm;
+    int status = 3;
+    const char *message = "invalid gRPC packet";
+
+    if (body_size == 0) {
+        goto error;
+    }
+
+    while (offset < body_size) {
+        if (body_size - offset < 5) {
+            goto error;
+        }
+        header = (unsigned char *) request->body + offset;
+        size = ((uint32_t) header[1] << 24) | ((uint32_t) header[2] << 16) |
+               ((uint32_t) header[3] << 8) | ((uint32_t) header[4]);
+        if (header[0] > 1 || size == 0 || size > body_size - offset - 5) {
+            goto error;
+        }
+        if (size > message_limit) {
+            status = 8;
+            message = "gRPC message size exceeds limit";
+            goto error;
+        }
+
+        frame = flb_calloc(1, sizeof(*frame));
+        if (frame == NULL) {
+            status = 13;
+            message = "cannot allocate gRPC frame";
+            goto error;
+        }
+        cfl_list_add(&frame->_head, frames);
+        limit = remaining < message_limit ? remaining : message_limit;
+        if (header[0] == 1) {
+            frame->allocated = FLB_TRUE;
+            ret = http_header_lookup(HTTP_PROTOCOL_VERSION_20, request,
+                                     "grpc-encoding", &encoding, &encoding_size);
+            if (ret == -1) {
+                message = "missing gRPC encoding";
+                goto error;
+            }
+            if (encoding_size == 4 && strncasecmp(encoding, "gzip", 4) == 0) {
+                algorithm = FLB_COMPRESSION_ALGORITHM_GZIP;
+            }
+            else if (encoding_size == 4 && strncasecmp(encoding, "zstd", 4) == 0) {
+                algorithm = FLB_COMPRESSION_ALGORITHM_ZSTD;
+            }
+            else if (encoding_size == 6 && strncasecmp(encoding, "snappy", 6) == 0) {
+                algorithm = FLB_COMPRESSION_ALGORITHM_SNAPPY;
+            }
+            else {
+                status = 12;
+                message = "unsupported gRPC encoding";
+                goto error;
+            }
+            ret = flb_decompress_buffer(algorithm, header + 5, size, limit,
+                                         (void **) &frame->payload, &frame->size);
+            if (ret != FLB_DECOMPRESSOR_SUCCESS) {
+                status = ret == FLB_DECOMPRESSOR_LIMIT_EXCEEDED ? 8 : 13;
+                message = ret == FLB_DECOMPRESSOR_LIMIT_EXCEEDED ?
+                          "expanded gRPC payload size exceeds limit" : "decompression error";
+                goto error;
+            }
+        }
+        else {
+            frame->payload = (char *) header + 5;
+            frame->size = size;
+        }
+        if (frame->size > limit) {
+            status = 8;
+            message = "expanded gRPC payload size exceeds limit";
+            goto error;
+        }
+        remaining -= frame->size;
+        offset += 5 + size;
+    }
+    return 0;
+
+error:
+    destroy_grpc_frames(frames);
+    send_grpc_error_response_ng(response, status, message);
+    return -1;
 }
 
 /*
@@ -1063,23 +831,23 @@ int opentelemetry_prot_handle_ng(struct flb_http_request *request,
                                  struct flb_http_response *response)
 {
     int ret = -1;
+    size_t auth_len = 0;
     int grpc_request = FLB_FALSE;
-    int grpc_uncompressed = FLB_FALSE;
-    size_t grpc_offset = 0;
-    uint64_t  grpc_size = 0;
     flb_sds_t tag = NULL;
+    char *auth_header = NULL;
     char payload_type;
-    char *encoding = NULL;
-    size_t encoding_size = 0;
-    char *buf = (char *) request->body;
     char *payload = NULL;
     size_t payload_size = 0;
-    size_t max_grpc_size = 16 * 1024 * 1024; /* 16M limit per message */
+    size_t logs_remaining;
     struct flb_opentelemetry *context;
+    struct cfl_list frames;
+    struct otlp_grpc_frame *frame;
 
+    cfl_list_init(&frames);
     context = (struct flb_opentelemetry *) response->stream->user_data;
+    logs_remaining = context->logs_max_size;
 
-    if (request->path[0] != '/') {
+    if (request->path == NULL || request->path[0] != '/') {
         send_response_ng(response, 400, "error: invalid request\n");
         return -1;
     }
@@ -1098,11 +866,11 @@ int opentelemetry_prot_handle_ng(struct flb_http_request *request,
         grpc_request = FLB_TRUE;
     }
     else if (context->profile_support_enabled &&
-             strcmp(request->path, "/opentelemetry.proto.collector.profiles.v1experimental.ProfilesService/Export") == 0) {
+             is_profiles_export_path(request->path) == FLB_TRUE) {
         grpc_request = FLB_TRUE;
     }
     else {
-        send_response_ng(response, 400, "error: invalid endpoint\n");
+        send_response_ng(response, 404, "error: invalid endpoint\n");
         return -1;
     }
 
@@ -1110,118 +878,86 @@ int opentelemetry_prot_handle_ng(struct flb_http_request *request,
     /* HTTP/1.1 needs Host header */
     if (request->protocol_version == HTTP_PROTOCOL_VERSION_11 &&
         request->host == NULL) {
+        if (grpc_request) {
+            send_grpc_error_response_ng(response, 3, "missing host header");
+            return -1;
+        }
         return -1;
     }
 
+    if (context->oauth2_ctx) {
+        auth_header = flb_http_request_get_header(request, "authorization");
+        if (auth_header != NULL) {
+            auth_len = strlen(auth_header);
+        }
+
+        ret = flb_oauth2_jwt_validate(context->oauth2_ctx, auth_header, auth_len);
+        if (ret != FLB_OAUTH2_JWT_OK) {
+            flb_plg_error(context->ins,
+                          "OAuth2 validation failed: %s (rejecting request with 401)",
+                          flb_oauth2_jwt_status_message(ret));
+
+            if (grpc_request) {
+                send_grpc_error_response_ng(response, 16, "unauthorized");
+            }
+            else {
+                send_response_ng(response, 401, NULL);
+            }
+
+            return -1;
+        }
+    }
+
     if (request->method != HTTP_METHOD_POST) {
-        send_response_ng(response, 400, "error: invalid HTTP method\n");
+        if (grpc_request) {
+            send_grpc_error_response_ng(response, 3, "invalid HTTP method");
+        }
+        else {
+            send_response_ng(response, 400, "error: invalid HTTP method\n");
+        }
         return -1;
     }
 
     /* check content-length */
     if (request->content_length <= 0) {
-        send_response_ng(response, 400, "error: invalid content-length\n");
+        if (grpc_request) {
+            send_grpc_error_response_ng(response, 3, "invalid content-length");
+        }
+        else {
+            send_response_ng(response, 400, "error: invalid content-length\n");
+        }
         return -1;
     }
 
     if (request->body == NULL) {
-        send_response_ng(response, 400, "error: invalid payload\n");
+        if (grpc_request) {
+            send_grpc_error_response_ng(response, 3, "invalid payload");
+        }
+        else {
+            send_response_ng(response, 400, "error: invalid payload\n");
+        }
         return -1;
     }
 
     /* If this is a gRPC request validate the content-type */
     if (grpc_request && request->content_type == NULL) {
-        send_response_ng(response, 400, "error: missing content type for expected gRPC request\n");
+        send_grpc_error_response_ng(response, 3, "missing content-type");
         return -1;
     }
 
     /* Check if the payload is gRPC compressed */
-    if (grpc_request && strcasecmp(request->content_type, "application/grpc") == 0) {
+    if (grpc_request &&
+        opentelemetry_is_grpc_content_type(request->content_type) == FLB_TRUE) {
+
+        /* No signal is ingested until all frames pass bounded decompression. */
+        if (prepare_grpc_frames(context, request, response, &frames) != 0) {
+            return -1;
+        }
 
 next_grpc_message:
-
-        if (grpc_offset + 5 > cfl_sds_len(request->body)) {
-            send_response_ng(response, 400, "error: invalid gRPC packet\n");
-            return -1;
-        }
-
-        /* gRPC message size */
-        grpc_size = ((uint64_t) (uint8_t) buf[1] << 24) |
-                    ((uint64_t) (uint8_t) buf[2] << 16) |
-                    ((uint64_t) (uint8_t) buf[3] << 8)  |
-                    ((uint64_t) (uint8_t) buf[4]);
-
-        if (grpc_size == 0 || grpc_size > max_grpc_size) {
-            send_response_ng(response, 400, "error: gRPC message size out of valid range\n");
-            return -1;
-        }
-
-        if (cfl_sds_len(request->body) < grpc_size + 5) {
-            send_response_ng(response, 400, "error: invalid gRPC packet\n");
-            return -1;
-        }
-
-        /* check if the message is compressed */
-        if (buf[0] == 0x1) {
-            /* get compression type */
-            ret = http_header_lookup(HTTP_PROTOCOL_VERSION_20, request,
-                                     "grpc-encoding", &encoding, &encoding_size);
-
-            /* malformed gRPC message */
-            if (ret == -1) {
-                send_response_ng(response, 400, "error: missing gRPC encoding\n");
-                return -1;
-            }
-
-            /* buf: skip header */
-            buf += 5;
-
-            if (strncasecmp(encoding, "gzip", 4) == 0 && encoding_size == 4) {
-                ret = uncompress_gzip(context,
-                                      &payload, &payload_size,
-                                      buf, grpc_size);
-            }
-            else if (strncasecmp(encoding, "zlib", 4) == 0 && encoding_size == 4) {
-                ret = uncompress_zlib(context,
-                                      &payload, &payload_size,
-                                      buf, grpc_size);
-            }
-            else if (strncasecmp(encoding, "zstd", 4) == 0 && encoding_size == 4) {
-                ret = uncompress_zstd(context,
-                                      &payload, &payload_size,
-                                      buf, grpc_size);
-            }
-            else if (strncasecmp(encoding, "snappy", 6) == 0 && encoding_size == 6) {
-                ret = uncompress_snappy(context,
-                                        &payload, &payload_size,
-                                        buf, grpc_size);
-            }
-            else if (strncasecmp(encoding, "deflate", 7) == 0 && encoding_size == 7) {
-                ret = uncompress_deflate(context,
-                                        &payload, &payload_size,
-                                        buf, grpc_size);
-            }
-            else {
-                send_response_ng(response, 400, "error: unsupported gRPC encoding\n");
-                return -1;
-            }
-
-            if (ret <= 0) {
-                send_response_ng(response, 400, "error: decompression error\n");
-                return -1;
-            }
-
-            grpc_uncompressed = FLB_TRUE;
-        }
-        else {
-            /* uncompressed payload */
-            payload = buf + grpc_offset + 5;
-            payload_size = grpc_size;
-            grpc_uncompressed = FLB_FALSE;
-        }
-
-        /* mark the end of this gRPC message */
-        grpc_offset += grpc_size + 5;
+        frame = cfl_list_entry_first(&frames, struct otlp_grpc_frame, _head);
+        payload = frame->payload;
+        payload_size = frame->size;
     }
     else {
         grpc_request = FLB_FALSE;
@@ -1233,11 +969,16 @@ next_grpc_message:
         strcmp(request->path, "/opentelemetry.proto.collector.metric.v1.MetricService/Export") == 0 ||
         strcmp(request->path, "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export") == 0) {
         payload_type = 'M';
-        if (context->tag_from_uri == FLB_TRUE) {
-            tag = flb_sds_create("v1_metrics");
-        }
-        else {
-            tag = flb_sds_create(context->ins->tag);
+        tag = opentelemetry_prot_create_request_tag(context, "v1_metrics");
+        if (tag == NULL) {
+            ret = -1;
+            if (grpc_request == FLB_TRUE) {
+                send_grpc_error_response_ng(response, 13, "internal error");
+            }
+            else {
+                send_response_ng(response, 500, "internal error: cannot allocate request tag\n");
+            }
+            goto cleanup;
         }
 
         ret = process_payload_metrics_ng(context, tag, request,
@@ -1247,11 +988,16 @@ next_grpc_message:
              strcmp(request->path, "/opentelemetry.proto.collector.trace.v1.TraceService/Export") == 0 ||
              strcmp(request->path, "/opentelemetry.proto.collector.traces.v1.TracesService/Export") == 0) {
         payload_type = 'T';
-        if (context->tag_from_uri == FLB_TRUE) {
-            tag = flb_sds_create("v1_traces");
-        }
-        else {
-            tag = flb_sds_create(context->ins->tag);
+        tag = opentelemetry_prot_create_request_tag(context, "v1_traces");
+        if (tag == NULL) {
+            ret = -1;
+            if (grpc_request == FLB_TRUE) {
+                send_grpc_error_response_ng(response, 13, "internal error");
+            }
+            else {
+                send_response_ng(response, 500, "internal error: cannot allocate request tag\n");
+            }
+            goto cleanup;
         }
 
         ret = opentelemetry_process_traces(context, request->content_type,
@@ -1262,46 +1008,68 @@ next_grpc_message:
              strcmp(request->path, "/opentelemetry.proto.collector.log.v1.LogService/Export") == 0 ||
              strcmp(request->path, "/opentelemetry.proto.collector.logs.v1.LogsService/Export") == 0) {
         payload_type = 'L';
-        if (context->tag_from_uri == FLB_TRUE) {
-            tag = flb_sds_create("v1_logs");
-        }
-        else {
-            tag = flb_sds_create(context->ins->tag);
+        tag = opentelemetry_prot_create_request_tag(context, "v1_logs");
+        if (tag == NULL) {
+            ret = -1;
+            if (grpc_request == FLB_TRUE) {
+                send_grpc_error_response_ng(response, 13, "internal error");
+            }
+            else {
+                send_response_ng(response, 500, "internal error: cannot allocate request tag\n");
+            }
+            goto cleanup;
         }
 
-        ret = opentelemetry_process_logs(context, request->content_type, tag, flb_sds_len(tag),
-                                         payload, payload_size);
+        ret = opentelemetry_process_logs_with_budget(context, request->content_type,
+                                                      tag, flb_sds_len(tag),
+                                                      payload, payload_size, &logs_remaining);
     }
     else if (context->profile_support_enabled &&
-             strcmp(request->path, "/opentelemetry.proto.collector.profiles.v1experimental.ProfilesService/Export") == 0) {
+             is_profiles_export_path(request->path) == FLB_TRUE) {
         payload_type = 'P';
-        if (context->tag_from_uri == FLB_TRUE) {
-            tag = flb_sds_create("v1development_profiles");
+        tag = opentelemetry_prot_create_request_tag(context, "v1development_profiles");
+        if (tag == NULL) {
+            ret = -1;
+            if (grpc_request == FLB_TRUE) {
+                send_grpc_error_response_ng(response, 13, "internal error");
+            }
+            else {
+                send_response_ng(response, 500, "internal error: cannot allocate request tag\n");
+            }
+            goto cleanup;
         }
-        else {
-            tag = flb_sds_create(context->ins->tag);
-        }
-        ret = process_payload_profiles_ng(context, tag, request, response);
+        ret = process_payload_profiles_ng(context, tag, request, payload, payload_size);
     }
 
+cleanup:
     if (grpc_request) {
-        /* check if we have uncompressed a gRPC message, if so, release it */
-        if (grpc_uncompressed == FLB_TRUE) {
-            flb_free(payload);
-            grpc_uncompressed = FLB_FALSE;
+        frame = cfl_list_entry_first(&frames, struct otlp_grpc_frame, _head);
+        if (frame->allocated) {
+            flb_free(frame->payload);
         }
+        cfl_list_del(&frame->_head);
+        flb_free(frame);
 
-        /* check if we have more gRPC messages to process */
-        if (grpc_offset < cfl_sds_len(request->body)) {
-            buf = (char *) request->body + grpc_offset;
+        if (ret == 0 && !cfl_list_is_empty(&frames)) {
+            flb_sds_destroy(tag);
+            tag = NULL;
             goto next_grpc_message;
         }
+        destroy_grpc_frames(&frames);
 
-        send_export_service_response_ng(response, ret, payload_type);
+        if (ret == FLB_INPUT_INGRESS_BUSY) {
+            send_ingress_busy_response_ng(response, grpc_request);
+        }
+        else {
+            send_export_service_response_ng(response, ret, payload_type);
+        }
     }
     else {
         if (ret == 0) {
             send_response_ng(response, context->successful_response_code, NULL);
+        }
+        else if (ret == FLB_INPUT_INGRESS_BUSY) {
+            send_ingress_busy_response_ng(response, grpc_request);
         }
         else {
             send_response_ng(response, 400, "invalid request: deserialisation error\n");

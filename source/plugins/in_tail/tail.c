@@ -340,14 +340,7 @@ static int in_tail_watcher_callback(struct flb_input_instance *ins,
 int in_tail_collect_event(void *file, struct flb_config *config)
 {
     int ret;
-    struct stat st;
     struct flb_tail_file *f = file;
-
-    ret = fstat(f->fd, &st);
-    if (ret == -1) {
-        flb_tail_file_remove(f);
-        return 0;
-    }
 
     ret = flb_tail_file_chunk(f);
     switch (ret) {
@@ -610,14 +603,18 @@ static struct flb_config_map config_map[] = {
     {
      FLB_CONFIG_MAP_TIME, "watcher_interval", "2s",
      0, FLB_TRUE, offsetof(struct flb_tail_config, watcher_interval),
+     "interval to check if monitored symbolic link files have been rotated."
     },
     {
      FLB_CONFIG_MAP_TIME, "progress_check_interval", "2s",
      0, FLB_TRUE, offsetof(struct flb_tail_config, progress_check_interval),
+     "interval to check for pending data in monitored files. This is used with "
+     "inotify to detect file changes that may have been missed."
     },
     {
      FLB_CONFIG_MAP_INT, "progress_check_interval_nsec", "0",
      0, FLB_TRUE, offsetof(struct flb_tail_config, progress_check_interval_nsec),
+     "nanosecond component of the progress check interval."
     },
     {
      FLB_CONFIG_MAP_TIME, "rotate_wait", FLB_TAIL_ROTATE_WAIT,
@@ -739,6 +736,15 @@ static struct flb_config_map config_map[] = {
      "set to false to use file stat watcher instead of inotify."
     },
 #endif
+#ifdef FLB_SYSTEM_WINDOWS
+    {
+     FLB_CONFIG_MAP_STR, "windows.path_encoding", "ansi",
+     0, FLB_FALSE, 0,
+     "Windows-only path encoding mode. Use 'utf-8' to treat paths as UTF-8 "
+     "and call Windows wide-character file APIs. The default 'ansi' mode "
+     "keeps the legacy active ANSI code page behavior."
+    },
+#endif
 #ifdef FLB_HAVE_REGEX
     {
      FLB_CONFIG_MAP_STR, "parser", NULL,
@@ -820,7 +826,7 @@ static struct flb_config_map config_map[] = {
     {
      FLB_CONFIG_MAP_CLIST, "multiline.parser", NULL,
      FLB_CONFIG_MAP_MULT, FLB_TRUE, offsetof(struct flb_tail_config, multiline_parsers),
-     "specify one or multiple multiline parsers: docker, cri, go, java, etc."
+     "specify one or multiple multiline parsers: docker, cri, go, java, json, etc."
     },
 #endif
 

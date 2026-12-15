@@ -76,6 +76,48 @@ static int cb_http_init(struct flb_output_instance *ins,
     return 0;
 }
 
+static const char *http_method_name(int method)
+{
+    switch (method) {
+    case FLB_HTTP_POST:
+        return "POST";
+    case FLB_HTTP_PUT:
+        return "PUT";
+    case FLB_HTTP_PATCH:
+        return "PATCH";
+    }
+
+    return "UNKNOWN";
+}
+
+/* header names and values must not contain line breaks */
+static int header_is_valid(const char *str, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < len; i++) {
+        if (str[i] == '\r' || str[i] == '\n' || str[i] == '\0') {
+            return FLB_FALSE;
+        }
+    }
+
+    return FLB_TRUE;
+}
+
+static void free_headers(char **headers)
+{
+    size_t i;
+
+    if (!headers) {
+        return;
+    }
+
+    for (i = 0; headers[i] != NULL; i++) {
+        flb_free(headers[i]);
+    }
+    flb_free(headers);
+}
+
 static void append_headers(struct flb_http_client *c,
                            char **headers)
 {
@@ -99,8 +141,6 @@ static void append_headers(struct flb_http_client *c,
                                 strlen(header_key),
                                 header_value,
                                 strlen(header_value));
-            flb_free(header_key);
-            flb_free(header_value);
             header_key = NULL;
             header_value = NULL;
         }
@@ -243,10 +283,16 @@ static int http_request(struct flb_out_http *ctx,
     }
 
     if (ctx->header_tag) {
-        flb_http_add_header(c,
-                            ctx->header_tag,
-                            flb_sds_len(ctx->header_tag),
-                            tag, tag_len);
+        if (header_is_valid(tag, tag_len) == FLB_TRUE) {
+            flb_http_add_header(c,
+                                ctx->header_tag,
+                                flb_sds_len(ctx->header_tag),
+                                tag, tag_len);
+        }
+        else {
+            flb_plg_warn(ctx->ins, "tag contains invalid characters, "
+                         "skipping header '%s'", ctx->header_tag);
+        }
     }
 
     /* Content Encoding: gzip */
@@ -302,7 +348,7 @@ static int http_request(struct flb_out_http *ctx,
 #endif
 #endif
 
-    ret = flb_http_do(c, &b_sent);
+    ret = flb_http_do_with_oauth2(c, &b_sent, ctx->oauth2_ctx);
     if (ret == 0) {
         /*
          * Only allow the following HTTP status:
@@ -485,8 +531,10 @@ static int compose_payload(struct flb_out_http *ctx,
     return FLB_OK;
 }
 
-static char **extract_headers(msgpack_object *obj) {
+static char **extract_headers(struct flb_out_http *ctx, msgpack_object *obj)
+{
     size_t i;
+    size_t n = 0;
     char **headers = NULL;
     size_t str_count;
     msgpack_object_map map;
@@ -514,30 +562,31 @@ static char **extract_headers(msgpack_object *obj) {
         k = map.ptr[i].key.via.str;
         v = map.ptr[i].val.via.str;
 
-        headers[i * 2] = strndup(k.ptr, k.size);
-
-        if (!headers[i]) {
-            goto err;
+        if (header_is_valid(k.ptr, k.size) == FLB_FALSE ||
+            header_is_valid(v.ptr, v.size) == FLB_FALSE) {
+            flb_plg_warn(ctx->ins, "header in record contains invalid "
+                         "characters, skipping it");
+            continue;
         }
 
-        headers[i * 2 + 1] = strndup(v.ptr, v.size);
-
-        if (!headers[i]) {
+        /* pack pairs densely: a NULL entry terminates the list */
+        headers[n] = flb_strndup(k.ptr, k.size);
+        if (!headers[n]) {
             goto err;
         }
+        n++;
+
+        headers[n] = flb_strndup(v.ptr, v.size);
+        if (!headers[n]) {
+            goto err;
+        }
+        n++;
     }
 
     return headers;
 
 err:
-    if (headers) {
-        for (i = 0; i < str_count; i++) {
-            if (headers[i]) {
-                flb_free(headers[i]);
-            }
-        }
-        flb_free(headers);
-    }
+    free_headers(headers);
     return NULL;
 }
 
@@ -598,7 +647,7 @@ static int send_all_requests(struct flb_out_http *ctx,
         }
 
         if (!flb_ra_get_kv_pair(ctx->headers_ra, map, &start_key, &k, &v)) {
-            headers = extract_headers(v);
+            headers = extract_headers(ctx, v);
             if (headers) {
                 headers_found = true;
             }
@@ -612,7 +661,7 @@ static int send_all_requests(struct flb_out_http *ctx,
         if (body_found && headers_found) {
             flb_plg_trace(ctx->ins, "sending record %zu via %s",
                           record_count++,
-                          ctx->http_method == FLB_HTTP_POST ? "POST" : "PUT");
+                          http_method_name(ctx->http_method));
             ret = http_request(ctx, body, body_size, event_chunk->tag,
                     flb_sds_len(event_chunk->tag), headers);
         }
@@ -620,11 +669,12 @@ static int send_all_requests(struct flb_out_http *ctx,
             flb_plg_warn(ctx->ins,
                          "failed to extract body/headers using patterns "
                          "\"%s\" and \"%s\"", ctx->body_key, ctx->headers_key);
+            free_headers(headers);
             ret = -1;
             continue;
         }
 
-        flb_free(headers);
+        free_headers(headers);
     }
 
     flb_log_event_decoder_destroy(&log_decoder);
@@ -723,6 +773,96 @@ static struct flb_config_map config_map[] = {
      0, FLB_TRUE, offsetof(struct flb_out_http, http_passwd),
      "Set HTTP auth password"
     },
+    {
+     FLB_CONFIG_MAP_BOOL, "oauth2.enable", "false",
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.enabled),
+     "Enable OAuth2 client credentials for outgoing requests"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.token_url", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.token_url),
+     "OAuth2 token endpoint URL"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.client_id", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.client_id),
+     "OAuth2 client_id"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.client_secret", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.client_secret),
+     "OAuth2 client_secret"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.user_agent", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.user_agent),
+     "Optional User-Agent header for OAuth2 token requests"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.scope", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.scope),
+     "Optional OAuth2 scope"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.audience", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.audience),
+     "Optional OAuth2 audience parameter"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.resource", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.resource),
+     "Optional OAuth2 resource parameter"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.auth_method", "basic",
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_auth_method),
+     "OAuth2 client authentication method: basic, post or private_key_jwt"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.jwt_key_file", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http,
+                           oauth2_config.jwt_key_file),
+     "Path to PEM private key used by private_key_jwt"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.jwt_cert_file", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http,
+                           oauth2_config.jwt_cert_file),
+     "Path to certificate file used by private_key_jwt"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.jwt_aud", NULL,
+     0, FLB_TRUE, offsetof(struct flb_out_http,
+                           oauth2_config.jwt_aud),
+     "Audience for private_key_jwt assertion (defaults to oauth2.token_url)"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "oauth2.jwt_header", "kid",
+     0, FLB_TRUE, offsetof(struct flb_out_http,
+                           oauth2_config.jwt_header),
+     "JWT header claim name for private_key_jwt thumbprint (kid or x5t)"
+    },
+    {
+     FLB_CONFIG_MAP_INT, "oauth2.jwt_ttl_seconds", "300",
+     0, FLB_TRUE, offsetof(struct flb_out_http,
+                           oauth2_config.jwt_ttl),
+     "Lifetime in seconds for private_key_jwt client assertions"
+    },
+    {
+     FLB_CONFIG_MAP_INT, "oauth2.refresh_skew_seconds", "60",
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.refresh_skew),
+     "Seconds before expiry to refresh the access token"
+    },
+    {
+     FLB_CONFIG_MAP_TIME, "oauth2.timeout", "0s",
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.timeout),
+     "Timeout for OAuth2 token requests (defaults to response_timeout when unset)"
+    },
+    {
+     FLB_CONFIG_MAP_TIME, "oauth2.connect_timeout", "0s",
+     0, FLB_TRUE, offsetof(struct flb_out_http, oauth2_config.connect_timeout),
+     "Connect timeout for OAuth2 token requests"
+    },
 #ifdef FLB_HAVE_SIGNV4
 #ifdef FLB_HAVE_AWS
     {
@@ -776,7 +916,7 @@ static struct flb_config_map config_map[] = {
     {
      FLB_CONFIG_MAP_STR, "http_method", "POST",
      0, FLB_FALSE, 0,
-     "Specify the HTTP method to use. Supported methods are POST and PUT"
+     "Specify the HTTP method to use. Supported methods are POST, PUT and PATCH"
     },
 
     /* Gelf Properties */

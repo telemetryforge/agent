@@ -23,6 +23,7 @@
 #include <fluent-bit/flb_compat.h>
 #include <fluent-bit/flb_pipe.h>
 #include <fluent-bit/flb_engine.h>
+#include <fluent-bit/flb_fips.h>
 #include <fluent-bit/flb_input.h>
 #include <fluent-bit/flb_output.h>
 #include <fluent-bit/flb_filter.h>
@@ -30,6 +31,7 @@
 #include <fluent-bit/flb_time.h>
 #include <fluent-bit/flb_coro.h>
 #include <fluent-bit/flb_callback.h>
+#include <fluent-bit/flb_plugin.h>
 #include <fluent-bit/flb_kv.h>
 #include <fluent-bit/flb_metrics.h>
 #include <fluent-bit/flb_upstream.h>
@@ -339,7 +341,7 @@ int flb_input_set_processor(flb_ctx_t *ctx, int ffd, struct flb_processor *proc)
     struct flb_input_instance *i_ins;
 
     i_ins = in_instance_get(ctx, ffd);
-    if (!i_ins) {
+    if (!i_ins || proc == NULL) {
         return -1;
     }
 
@@ -347,6 +349,8 @@ int flb_input_set_processor(flb_ctx_t *ctx, int ffd, struct flb_processor *proc)
         flb_processor_destroy(i_ins->processor);
     }
 
+    proc->data = i_ins;
+    proc->source_plugin_type = FLB_PLUGIN_INPUT;
     i_ins->processor = proc;
 
     return 0;
@@ -555,7 +559,7 @@ int flb_output_set_processor(flb_ctx_t *ctx, int ffd, struct flb_processor *proc
     struct flb_output_instance *o_ins;
 
     o_ins = out_instance_get(ctx, ffd);
-    if (!o_ins) {
+    if (!o_ins || proc == NULL) {
         return -1;
     }
 
@@ -563,6 +567,8 @@ int flb_output_set_processor(flb_ctx_t *ctx, int ffd, struct flb_processor *proc
         flb_processor_destroy(o_ins->processor);
     }
 
+    proc->data = o_ins;
+    proc->source_plugin_type = FLB_PLUGIN_OUTPUT;
     o_ins->processor = proc;
 
     return 0;
@@ -586,6 +592,21 @@ int flb_output_set_test(flb_ctx_t *ctx, int ffd, char *test_name,
                         void *out_callback_data,
                         void *test_ctx)
 {
+    return flb_output_set_test_with_ctx_callback(ctx, ffd, test_name,
+                                                 out_callback,
+                                                 out_callback_data,
+                                                 test_ctx, NULL);
+}
+
+int flb_output_set_test_with_ctx_callback(flb_ctx_t *ctx, int ffd,
+                                          char *test_name,
+                                          void (*out_callback) (void *, int, int, void *, size_t, void *),
+                                          void *out_callback_data,
+                                          void *test_ctx,
+                                          void *(*test_ctx_callback) (struct flb_config *,
+                                                                      struct flb_input_instance *,
+                                                                      void *, void *))
+{
     struct flb_output_instance *o_ins;
 
     o_ins = out_instance_get(ctx, ffd);
@@ -606,6 +627,7 @@ int flb_output_set_test(flb_ctx_t *ctx, int ffd, char *test_name,
         o_ins->test_formatter.rt_out_callback = out_callback;
         o_ins->test_formatter.rt_data = out_callback_data;
         o_ins->test_formatter.flush_ctx = test_ctx;
+        o_ins->test_formatter.flush_ctx_callback = test_ctx_callback;
     }
     else {
         return -1;
@@ -935,13 +957,21 @@ int static do_start(flb_ctx_t *ctx)
 
     /* set context as the last active one */
 
-    /* spawn worker thread */
     config = ctx->config;
+
+    /* OpenSSL default properties must be configured before worker threads start. */
+    ret = flb_fips_init(config);
+    if (ret != 0) {
+        return -1;
+    }
+
+    /* spawn worker thread */
     ret = mk_utils_worker_spawn(flb_lib_worker, ctx, &tid);
     if (ret == -1) {
         return -1;
     }
     config->worker = tid;
+    config->worker_active = FLB_TRUE;
 
     /* Wait for the started signal so we can return to the caller */
     mk_event_wait(config->ch_evl);
@@ -953,6 +983,7 @@ int static do_start(flb_ctx_t *ctx)
             pthread_cancel(tid);
 #endif
             pthread_join(tid, NULL);
+            config->worker_active = FLB_FALSE;
             ctx->status = FLB_LIB_ERROR;
             return -1;
         }
@@ -968,6 +999,7 @@ int static do_start(flb_ctx_t *ctx)
             pthread_cancel(tid);
 #endif
             pthread_join(tid, NULL);
+            config->worker_active = FLB_FALSE;
             ctx->status = FLB_LIB_ERROR;
             return -1;
         }
@@ -1021,12 +1053,17 @@ int flb_stop(flb_ctx_t *ctx)
         /*
          * There is a chance the worker thread is still active while
          * the service exited for some reason (plugin action). Always
-         * wait and double check that the child thread is not running.
+         * wait and double check that the child thread is not running,
+         * but never join a worker that was not spawned or that a failed
+         * do_start() already joined.
          */
+        if (ctx->config->worker_active == FLB_TRUE) {
 #if defined(FLB_SYSTEM_MACOS)
-        pthread_cancel(tid);
+            pthread_cancel(tid);
 #endif
-        pthread_join(tid, NULL);
+            pthread_join(tid, NULL);
+            ctx->config->worker_active = FLB_FALSE;
+        }
         return 0;
     }
 
@@ -1049,6 +1086,7 @@ int flb_stop(flb_ctx_t *ctx)
     if (ret != 0) {
         flb_errno();
     }
+    ctx->config->worker_active = FLB_FALSE;
     flb_debug("[lib] Fluent Bit engine stopped");
 
     return ret;

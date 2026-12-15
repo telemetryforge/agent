@@ -1,0 +1,16 @@
+service:
+  flush: 1
+  log_level: info
+pipeline:
+  inputs:
+    - name: dummy
+      tag: smoke
+      dummy: '{"proc_key":"proc-smoke"}'
+      processors:
+        logs:
+          - name: log_sampling
+            max_logs_per_window: 1000
+            window_size: 1
+  outputs:
+    - name: stdout
+      match: '*'

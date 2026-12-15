@@ -420,7 +420,12 @@ Cherry-picked from Fluent Bit $TO_VERSION"
             if git diff --cached --quiet; then
                 log_warning "  No changes to commit (patch may already be applied)"
             else
-                git commit -m "$commit_msg"
+                if ! git commit -m "$commit_msg"; then
+                    log_error "Commit failed for $commit_hash (commit hook or signing failure?)"
+                    log_error "Aborting: continuing would fold these staged changes into the next patch's commit"
+                    echo "$commit_hash|$description|commit failed" >> "$PATCH_DIR/failed.log"
+                    exit 1
+                fi
                 log_info "  Committed as individual patch"
             fi
         fi
@@ -612,13 +617,16 @@ main() {
             # Commits were already made per patch
             # Commit the version update
             git add "$CURRENT_VERSION_FILE"
-            git commit -m "chore: update upstream version to $TO_VERSION
+            if ! git commit -m "chore: update upstream version to $TO_VERSION
 
-Synced patches from Fluent Bit $FROM_VERSION to $TO_VERSION"
+Synced patches from Fluent Bit $FROM_VERSION to $TO_VERSION"; then
+                log_error "Version update commit failed (commit hook or signing failure?)"
+                exit 1
+            fi
 
             local commit_count
             commit_count=$(wc -l < "$PATCH_DIR/applied.log")
-            log_success "Created $((commit_count + 1)) commits (including version update)"
+            log_success "Applied $commit_count patches (not every patch produces a commit; verify with git log)"
 
             echo
             log_info "Ready to create PR with all commits"
@@ -633,7 +641,10 @@ Synced patches from Fluent Bit $FROM_VERSION to $TO_VERSION"
             # Auto-commit if requested
             if [[ "$AUTO_COMMIT" == true ]]; then
                 git add "$SOURCE_DIR"
-                git commit -F "$PATCH_DIR/commit_message.txt"
+                if ! git commit -F "$PATCH_DIR/commit_message.txt"; then
+                    log_error "Commit failed (commit hook or signing failure?)"
+                    exit 1
+                fi
                 log_success "Changes committed as single commit"
             else
                 echo

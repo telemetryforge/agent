@@ -116,8 +116,11 @@ struct flb_http_client_response {
     int content_length;        /* Content length set by headers */
     int chunked_encoding;      /* Chunked transfer encoding ?   */
     int connection_close;      /* connection: close ?           */
+    int chunked_trailer_pending; /* terminal chunk parsed        */
     char *chunk_processed_end; /* Position to mark last chunk   */
     char *headers_end;         /* Headers end (\r\n\r\n)        */
+    char *trailer_buf;         /* Raw trailer header block      */
+    size_t trailer_size;       /* Trailer block length          */
 
     /* Payload: body response: reference to 'data' */
     char *payload;
@@ -217,15 +220,19 @@ struct flb_test_http_response {
 struct flb_http_client {
     /* Upstream connection */
     struct flb_connection *u_conn;
+    struct flb_net_setup request_net_setup;
+    struct flb_net_setup *original_net_setup;
 
     /* Request data */
     int method;
     int flags;
     int header_len;
+    int base_header_len;
     int header_size;
     char *header_buf;
 
     /* Config */
+    int invalid_header;            /* reject requests with invalid headers */
     int allow_dup_headers;          /* allow duplicated headers      */
 
     /* incoming parameters */
@@ -260,6 +267,8 @@ struct flb_http_client {
     /* Reference to Callback context */
     void *cb_ctx;
 };
+
+struct flb_oauth2;
 
 struct flb_http_client_ng {
     struct cfl_list         sessions;
@@ -371,12 +380,19 @@ int flb_http_add_header(struct flb_http_client *c,
                         const char *val, size_t val_len);
 flb_sds_t flb_http_get_header(struct flb_http_client *c,
                               const char *key, size_t key_len);
+
+flb_sds_t flb_http_get_response_header(struct flb_http_client *c,
+                                       const char *key, size_t key_len);
+
+int flb_http_client_process_response_buffer(struct flb_http_client *c);
 int flb_http_basic_auth(struct flb_http_client *c,
                         const char *user, const char *passwd);
 int flb_http_proxy_auth(struct flb_http_client *c,
                         const char *user, const char *passwd);
 int flb_http_bearer_auth(struct flb_http_client *c,
                         const char *token);
+int flb_http_remove_header(struct flb_http_client *c,
+                          const char *key, size_t key_len);
 int flb_http_set_keepalive(struct flb_http_client *c);
 int flb_http_set_content_encoding_gzip(struct flb_http_client *c);
 int flb_http_set_content_encoding_zstd(struct flb_http_client *c);
@@ -397,7 +413,10 @@ int flb_http_get_response_data(struct flb_http_client *c, size_t bytes_consumed)
 int flb_http_do_request(struct flb_http_client *c, size_t *bytes);
 
 int flb_http_do(struct flb_http_client *c, size_t *bytes);
+int flb_http_do_with_oauth2(struct flb_http_client *c, size_t *bytes,
+                            struct flb_oauth2 *oauth2);
 int flb_http_client_proxy_connect(struct flb_connection *u_conn);
+void flb_http_client_detach_connection(struct flb_http_client *c);
 void flb_http_client_destroy(struct flb_http_client *c);
 int flb_http_buffer_size(struct flb_http_client *c, size_t size);
 size_t flb_http_buffer_available(struct flb_http_client *c);

@@ -48,6 +48,7 @@
 #define FLB_KUBE_META_INIT_CONTAINER_STATUSES_KEY_LEN \
     (sizeof(FLB_KUBE_META_INIT_CONTAINER_STATUSES_KEY) - 1)
 #define FLB_KUBE_TOKEN_BUF_SIZE 8192       /* 8KB */
+#define FLB_KUBE_TOKEN_MAX_SIZE (1024 * 1024) /* 1MB */
 
 static int file_to_buffer(const char *path,
                           char **out_buf, size_t *out_size)
@@ -57,8 +58,13 @@ static int file_to_buffer(const char *path,
     ssize_t bytes;
     FILE *fp;
     struct stat st;
+    const char *file_mode = "r";
 
-    if (!(fp = fopen(path, "r"))) {
+#ifdef FLB_SYSTEM_WINDOWS
+    file_mode = "rb";
+#endif
+
+    if (!(fp = fopen(path, file_mode))) {
         return -1;
     }
 
@@ -100,6 +106,9 @@ static int get_token_with_command(const char *command,
     char buf[FLB_KUBE_TOKEN_BUF_SIZE];
     char *temp;
     char *res;
+    size_t capacity = FLB_KUBE_TOKEN_BUF_SIZE;
+    size_t required_size;
+    size_t new_capacity;
     size_t size = 0;
     size_t len = 0;
 
@@ -108,7 +117,7 @@ static int get_token_with_command(const char *command,
         return -1;
     }
 
-    res = flb_calloc(1, FLB_KUBE_TOKEN_BUF_SIZE);
+    res = flb_calloc(1, capacity);
     if (!res) {
         flb_errno();
         pclose(fp);
@@ -117,21 +126,39 @@ static int get_token_with_command(const char *command,
 
     while (fgets(buf, sizeof(buf), fp) != NULL) {
         len = strlen(buf);
-        if (len >= FLB_KUBE_TOKEN_BUF_SIZE - 1) {
-            temp = flb_realloc(res, (FLB_KUBE_TOKEN_BUF_SIZE + size) * 2);
+
+        if (len > FLB_KUBE_TOKEN_MAX_SIZE - size - 1) {
+            flb_free(res);
+            pclose(fp);
+            return -1;
+        }
+        required_size = size + len + 1;
+
+        if (required_size > capacity) {
+            new_capacity = capacity;
+
+            while (new_capacity < required_size) {
+                new_capacity *= 2;
+            }
+
+            temp = flb_realloc(res, new_capacity);
             if (temp == NULL) {
                 flb_errno();
                 flb_free(res);
                 pclose(fp);
                 return -1;
             }
+
             res = temp;
+            capacity = new_capacity;
         }
-        strcpy(res + size, buf);
+
+        memcpy(res + size, buf, len);
         size += len;
+        res[size] = '\0';
     }
 
-    if (strlen(res) < 1) {
+    if (size < 1) {
         flb_free(res);
         pclose(fp);
         return -1;
@@ -140,7 +167,7 @@ static int get_token_with_command(const char *command,
     pclose(fp);
 
     *out_buf = res;
-    *out_size = strlen(res);
+    *out_size = size;
 
     return 0;
 }
@@ -169,8 +196,13 @@ static int get_http_auth_header(struct flb_kube *ctx)
         if (ret == -1) {
             flb_plg_warn(ctx->ins, "cannot open %s", FLB_KUBE_TOKEN);
         }
-        flb_plg_info(ctx->ins, " token updated");
     }
+
+    if (ret == -1 || tk == NULL) {
+        return -1;
+    }
+
+    flb_plg_info(ctx->ins, " token updated");
     ctx->kube_token_create = time(NULL);
 
     /* Token */
@@ -253,17 +285,20 @@ static int get_local_pod_info(struct flb_kube *ctx)
     char *hostname;
 
     /* Get the namespace name */
-    ret = file_to_buffer(FLB_KUBE_NAMESPACE, &ns, &ns_size);
+    ret = file_to_buffer(ctx->namespace_file, &ns, &ns_size);
     if (ret == -1) {
         /*
          * If it fails, it's just informational, as likely the caller
          * wanted to connect using the Proxy instead from inside a POD.
          */
-        flb_plg_warn(ctx->ins, "cannot open %s", FLB_KUBE_NAMESPACE);
+        flb_plg_warn(ctx->ins, "cannot open %s", ctx->namespace_file);
         return FLB_FALSE;
     }
 
     /* Namespace */
+    while (ns_size > 0 && (ns[ns_size - 1] == '\n' || ns[ns_size - 1] == '\r')) {
+        ns[--ns_size] = '\0';
+    }
     ctx->namespace = ns;
     ctx->namespace_len = ns_size;
 
@@ -307,7 +342,12 @@ static int get_meta_file_info(struct flb_kube *ctx, const char *namespace,
     struct stat sb;
     int packed = -1;
     int ret;
+    int open_flags = O_RDONLY;
     char uri[1024];
+
+#ifdef FLB_SYSTEM_WINDOWS
+    open_flags |= O_BINARY;
+#endif
 
     if (ctx->meta_preload_cache_dir && namespace) {
 
@@ -320,7 +360,7 @@ static int get_meta_file_info(struct flb_kube *ctx, const char *namespace,
                     ctx->meta_preload_cache_dir, namespace);
         }
         if (ret > 0) {
-            fd = open(uri, O_RDONLY, 0);
+            fd = open(uri, open_flags, 0);
             if (fd != -1) {
                 if (fstat(fd, &sb) == 0) {
                     payload = flb_malloc(sb.st_size);
@@ -720,6 +760,11 @@ static void extract_container_hash(struct flb_kube_meta *meta,
     const char *tmp;
     int tmp_len = 0;
     int name_found = FLB_FALSE;
+
+    if (status.type != MSGPACK_OBJECT_MAP) {
+        return;
+    }
+
     /* Process status/containerStatus map for docker_id, container_hash, container_image */
     for (i = 0;
          (meta->docker_id_len == 0 || meta->container_hash_len == 0 ||
@@ -736,6 +781,11 @@ static void extract_container_hash(struct flb_kube_meta *meta,
                      FLB_KUBE_META_INIT_CONTAINER_STATUSES_KEY_LEN) == 0)) {
             int j;
             v = status.via.map.ptr[i].val;
+
+            if (v.type != MSGPACK_OBJECT_ARRAY) {
+                continue;
+            }
+
             for (j = 0;
                  (meta->docker_id_len == 0 ||
                   meta->container_hash_len == 0 ||
@@ -745,12 +795,22 @@ static void extract_container_hash(struct flb_kube_meta *meta,
                 msgpack_object k1, k2;
                 msgpack_object_str v2;
                 k1 = v.via.array.ptr[j];
+
+                if (k1.type != MSGPACK_OBJECT_MAP) {
+                    continue;
+                }
+
                 for (l = 0;
                      (meta->docker_id_len == 0 ||
                       meta->container_hash_len == 0 ||
                       meta->container_image_len == 0) &&
                      l < k1.via.map.size; l++) {
                     k2 = k1.via.map.ptr[l].key;
+
+                    if (k1.via.map.ptr[l].val.type != MSGPACK_OBJECT_STR) {
+                        continue;
+                    }
+
                     v2 = k1.via.map.ptr[l].val.via.str;
                     if (k2.via.str.size == sizeof("name") - 1 &&
                         !strncmp(k2.via.str.ptr, "name", k2.via.str.size)) {
@@ -975,15 +1035,24 @@ static int search_podname_and_namespace(struct flb_kube_meta *meta,
     msgpack_object k;
     msgpack_object v;
 
+    if (map.type != MSGPACK_OBJECT_MAP) {
+        return -1;
+    }
+
     for (i = 0; (!podname_found || !namespace_found) &&
                  i < map.via.map.size; i++) {
 
         k = map.via.map.ptr[i].key;
         v = map.via.map.ptr[i].val;
+        if (k.type != MSGPACK_OBJECT_STR) {
+            continue;
+        }
         if (k.via.str.size == 4 && !strncmp(k.via.str.ptr, "name", 4)) {
 
             podname_found = FLB_TRUE;
-            if (!strncmp(v.via.str.ptr, meta->podname, meta->podname_len)) {
+            if (v.type == MSGPACK_OBJECT_STR &&
+                v.via.str.size == meta->podname_len &&
+                !strncmp(v.via.str.ptr, meta->podname, meta->podname_len)) {
                 target_podname_found = FLB_TRUE;
             }
 
@@ -992,7 +1061,9 @@ static int search_podname_and_namespace(struct flb_kube_meta *meta,
                                                  "namespace", 9)) {
 
             namespace_found = FLB_TRUE;
-            if (!strncmp((char *)v.via.str.ptr,
+            if (v.type == MSGPACK_OBJECT_STR &&
+                v.via.str.size == meta->namespace_len &&
+                !strncmp((char *)v.via.str.ptr,
                           meta->namespace,
                           meta->namespace_len)) {
                 target_namespace_found = FLB_TRUE;
@@ -1029,6 +1100,9 @@ static int search_metadata_in_items(struct flb_kube_meta *meta,
         for (j = 0; j < item_info_map.via.map.size; j++) {
 
             k = item_info_map.via.map.ptr[j].key;
+            if (k.type != MSGPACK_OBJECT_STR) {
+                continue;
+            }
             if (k.via.str.size == 8 &&
                 !strncmp(k.via.str.ptr, "metadata", 8)) {
 
@@ -1084,9 +1158,16 @@ static int search_item_in_items(struct flb_kube_meta *meta,
     msgpack_object v;
     msgpack_object items_array;
 
+    if (api_map.type != MSGPACK_OBJECT_MAP) {
+        return -1;
+    }
+
     for (i = 0; !items_array_found && i < api_map.via.map.size; i++) {
 
         k = api_map.via.map.ptr[i].key;
+        if (k.type != MSGPACK_OBJECT_STR) {
+            continue;
+        }
         if (k.via.str.size == 5 && !strncmp(k.via.str.ptr, "items", 5)) {
 
             v = api_map.via.map.ptr[i].val;
@@ -1097,10 +1178,11 @@ static int search_item_in_items(struct flb_kube_meta *meta,
         }
     }
 
-    int ret = search_metadata_in_items(meta, ctx, items_array,
-                                       target_item_map);
+    if (!items_array_found) {
+        return -1;
+    }
 
-    return ret;
+    return search_metadata_in_items(meta, ctx, items_array, target_item_map);
 }
 
 
@@ -1170,6 +1252,8 @@ static int merge_namespace_meta(struct flb_kube_meta *meta, struct flb_kube *ctx
     int have_labels = -1;
     int have_annotations = -1;
     size_t off = 0;
+    size_t prop_size;
+    void *prop_buf;
     msgpack_sbuffer mp_sbuf;
     msgpack_packer mp_pck;
 
@@ -1179,6 +1263,8 @@ static int merge_namespace_meta(struct flb_kube_meta *meta, struct flb_kube *ctx
     msgpack_object v;
     msgpack_object meta_val;
     msgpack_object api_map;
+    msgpack_object ann_map;
+    struct flb_kube_props props = {0};
 
     /*
      *
@@ -1198,7 +1284,8 @@ static int merge_namespace_meta(struct flb_kube_meta *meta, struct flb_kube *ctx
     if (api_buf != NULL) {
         msgpack_unpacked_init(&api_result);
         ret = msgpack_unpack_next(&api_result, api_buf, api_size, &off);
-        if (ret == MSGPACK_UNPACK_SUCCESS) {
+        if (ret == MSGPACK_UNPACK_SUCCESS &&
+            api_result.data.type == MSGPACK_OBJECT_MAP) {
             api_map = api_result.data;
 
             /* At this point map points to the ROOT map, eg:
@@ -1284,6 +1371,36 @@ static int merge_namespace_meta(struct flb_kube_meta *meta, struct flb_kube *ctx
         msgpack_pack_object(&mp_pck, v);
     }
 
+    /* Process namespace configuration suggested through annotations */
+    if (have_annotations >= 0 && ctx->namespace_exclude == FLB_TRUE) {
+        ann_map = meta_val.via.map.ptr[have_annotations].val;
+
+        if (ann_map.type == MSGPACK_OBJECT_MAP) {
+            for (i = 0; i < ann_map.via.map.size; i++) {
+                k = ann_map.via.map.ptr[i].key;
+                v = ann_map.via.map.ptr[i].val;
+
+                if (k.type == MSGPACK_OBJECT_STR &&
+                    v.type == MSGPACK_OBJECT_STR &&
+                    k.via.str.size == sizeof("fluentbit.io/exclude") - 1 &&
+                    strncmp(k.via.str.ptr, "fluentbit.io/exclude",
+                            sizeof("fluentbit.io/exclude") - 1) == 0) {
+                    flb_kube_namespace_prop_set(ctx, meta,
+                                                k.via.str.ptr + 13,
+                                                k.via.str.size - 13,
+                                                v.via.str.ptr,
+                                                v.via.str.size,
+                                                &props);
+                }
+            }
+        }
+
+        flb_kube_prop_pack(&props, &prop_buf, &prop_size);
+        msgpack_sbuffer_write(&mp_sbuf, prop_buf, prop_size);
+        flb_kube_prop_destroy(&props);
+        flb_free(prop_buf);
+    }
+
     if (api_buf != NULL) {
         msgpack_unpacked_destroy(&api_result);
         if (meta_found == FLB_TRUE) {
@@ -1356,7 +1473,8 @@ static int merge_pod_meta(struct flb_kube_meta *meta, struct flb_kube *ctx,
     if (api_buf != NULL) {
         msgpack_unpacked_init(&api_result);
         ret = msgpack_unpack_next(&api_result, api_buf, api_size, &off);
-        if (ret == MSGPACK_UNPACK_SUCCESS) {
+        if (ret == MSGPACK_UNPACK_SUCCESS &&
+            api_result.data.type == MSGPACK_OBJECT_MAP) {
 
             if (ctx->use_kubelet) {
                 ret = search_item_in_items(meta, ctx, api_result.data, &item_result);
@@ -1399,11 +1517,15 @@ static int merge_pod_meta(struct flb_kube_meta *meta, struct flb_kube *ctx,
                 }
                 else if (k.via.str.size == 4 && !strncmp(k.via.str.ptr, "spec", 4)) {
                    spec_val = api_map.via.map.ptr[i].val;
-                   spec_found = FLB_TRUE;
+                   if (spec_val.type == MSGPACK_OBJECT_MAP) {
+                       spec_found = FLB_TRUE;
+                   }
                 }
                 else if (k.via.str.size == 6 && !strncmp(k.via.str.ptr, "status", 6)) {
                    status_val = api_map.via.map.ptr[i].val;
-                   status_found = FLB_TRUE;
+                   if (status_val.type == MSGPACK_OBJECT_MAP) {
+                       status_found = FLB_TRUE;
+                   }
                 }
             }
 
@@ -1680,6 +1802,41 @@ static int merge_pod_meta(struct flb_kube_meta *meta, struct flb_kube *ctx,
     return 0;
 }
 
+/*
+ * Kubernetes namespaces are DNS labels (63 bytes); pod names are DNS
+ * subdomains (253 bytes). Validate the captured lengths, including embedded
+ * NULs, before using names in cache filenames or authenticated API paths.
+ * Every accepted byte is an unreserved URI character.
+ */
+static int kube_name_valid(const char *name, int len, int subdomain)
+{
+    int i;
+    int label_start = FLB_TRUE;
+    unsigned char ch;
+
+    if (name == NULL || len <= 0 || len > (subdomain ? 253 : 63)) {
+        return FLB_FALSE;
+    }
+
+    for (i = 0; i < len; i++) {
+        ch = name[i];
+        if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+            label_start = FLB_FALSE;
+        }
+        else if (ch == '-' && !label_start && i + 1 < len) {
+            continue;
+        }
+        else if (ch == '.' && subdomain && !label_start && name[i - 1] != '-') {
+            label_start = FLB_TRUE;
+        }
+        else {
+            return FLB_FALSE;
+        }
+    }
+
+    return !label_start;
+}
+
 static inline int parse_regex_tag_data(struct flb_kube *ctx,
                                 const char *tag, int tag_len,
                                 const char *data, size_t data_size,
@@ -1692,7 +1849,7 @@ static inline int parse_regex_tag_data(struct flb_kube *ctx,
     const char *kube_tag_str;
     const char *container = NULL;
     int container_found = FLB_FALSE;
-    int container_length = 0;
+    size_t container_length = 0;
     struct flb_regex_search result;
     msgpack_unpacked mp_result;
     msgpack_object root;
@@ -1710,16 +1867,25 @@ static inline int parse_regex_tag_data(struct flb_kube *ctx,
                 continue;
             }
 
+            if (root.via.array.size < 2 ||
+                root.via.array.ptr[1].type != MSGPACK_OBJECT_MAP) {
+                continue;
+            }
+
             /* Lookup the CONTAINER_NAME key/value */
             map = root.via.array.ptr[1];
             for (i = 0; i < map.via.map.size; i++) {
                 key = map.via.map.ptr[i].key;
-                if (key.via.str.size != 14) {
+                if (key.type != MSGPACK_OBJECT_STR || key.via.str.size != 14) {
                     continue;
                 }
 
                 if (strncmp(key.via.str.ptr, "CONTAINER_NAME", 14) == 0) {
                     val = map.via.map.ptr[i].val;
+                    if (val.type != MSGPACK_OBJECT_STR) {
+                        /* CONTAINER_NAME must be a string, skip the record */
+                        break;
+                    }
                     container = val.via.str.ptr;
                     container_length = val.via.str.size;
                     container_found = FLB_TRUE;
@@ -1767,6 +1933,14 @@ static inline int parse_regex_tag_data(struct flb_kube *ctx,
 
     /* Parse the regex results */
     flb_regex_parse(ctx->regex, &result, cb_results, meta);
+
+    if ((meta->namespace && !kube_name_valid(meta->namespace, meta->namespace_len, FLB_FALSE)) ||
+        (meta->podname && !kube_name_valid(meta->podname, meta->podname_len, FLB_TRUE))) {
+        flb_plg_warn(ctx->ins, "invalid Kubernetes namespace or pod name");
+        flb_kube_meta_release(meta);
+        memset(meta, 0, sizeof(*meta));
+        return -1;
+    }
 
     return 0;
 }
@@ -1920,6 +2094,85 @@ static inline int extract_pod_meta(struct flb_kube *ctx,
         meta->cache_key = NULL;
         meta->cache_key_len = 0;
     }
+
+    return 0;
+}
+
+static int set_local_namespace_meta(struct flb_kube *ctx,
+                                    struct flb_kube_meta *meta)
+{
+    int n;
+
+    memset(meta, '\0', sizeof(struct flb_kube_meta));
+
+    if (ctx->namespace == NULL) {
+        return -1;
+    }
+
+    meta->namespace = flb_strndup(ctx->namespace, ctx->namespace_len);
+    if (meta->namespace == NULL) {
+        flb_errno();
+        return -1;
+    }
+    meta->namespace_len = ctx->namespace_len;
+
+    n = meta->namespace_len + 1;
+    meta->cache_key = flb_malloc(n);
+    if (meta->cache_key == NULL) {
+        flb_errno();
+        return -1;
+    }
+
+    memcpy(meta->cache_key, meta->namespace, meta->namespace_len);
+    meta->cache_key[meta->namespace_len] = '\0';
+    meta->cache_key_len = meta->namespace_len;
+
+    return 0;
+}
+
+static int set_local_pod_meta(struct flb_kube *ctx, struct flb_kube_meta *meta)
+{
+    int n;
+    size_t off = 0;
+
+    memset(meta, '\0', sizeof(struct flb_kube_meta));
+
+    if (ctx->namespace == NULL || ctx->podname == NULL) {
+        return -1;
+    }
+
+    meta->namespace = flb_strndup(ctx->namespace, ctx->namespace_len);
+    if (meta->namespace == NULL) {
+        flb_errno();
+        return -1;
+    }
+    meta->namespace_len = ctx->namespace_len;
+    meta->fields++;
+
+    meta->podname = flb_strndup(ctx->podname, ctx->podname_len);
+    if (meta->podname == NULL) {
+        flb_errno();
+        return -1;
+    }
+    meta->podname_len = ctx->podname_len;
+    meta->fields++;
+
+    n = meta->namespace_len + 1 + meta->podname_len + 1;
+    meta->cache_key = flb_malloc(n);
+    if (meta->cache_key == NULL) {
+        flb_errno();
+        return -1;
+    }
+
+    memcpy(meta->cache_key, meta->namespace, meta->namespace_len);
+    off = meta->namespace_len;
+
+    meta->cache_key[off++] = ':';
+    memcpy(meta->cache_key + off, meta->podname, meta->podname_len);
+    off += meta->podname_len;
+
+    meta->cache_key[off] = '\0';
+    meta->cache_key_len = off;
 
     return 0;
 }
@@ -2287,12 +2540,10 @@ int flb_kube_dummy_meta_get(char **out_buf, size_t *out_size)
     return 0;
 }
 
-static inline int flb_kube_pod_meta_get(struct flb_kube *ctx,
-                      const char *tag, int tag_len,
-                      const char *data, size_t data_size,
-                      const char **out_buf, size_t *out_size,
-                      struct flb_kube_meta *meta,
-                      struct flb_kube_props *props)
+static inline int lookup_pod_meta(struct flb_kube *ctx,
+                                  const char **out_buf, size_t *out_size,
+                                  struct flb_kube_meta *meta,
+                                  struct flb_kube_props *props)
 {
     int id;
     int ret;
@@ -2301,12 +2552,6 @@ static inline int flb_kube_pod_meta_get(struct flb_kube *ctx,
     size_t off = 0;
     size_t hash_meta_size;
     msgpack_unpacked result;
-
-    /* Get metadata from tag or record (cache key is the important one) */
-    ret = extract_pod_meta(ctx, tag, tag_len, data, data_size, meta);
-    if (ret != 0) {
-        return -1;
-    }
 
     /* Check if we have some data associated to the cache key */
     ret = flb_hash_table_get(ctx->hash_table,
@@ -2332,8 +2577,20 @@ static inline int flb_kube_pod_meta_get(struct flb_kube *ctx,
              * the outgoing buffer and size.
              */
             flb_free(tmp_hash_meta_buf);
-            flb_hash_table_get_by_id(ctx->hash_table, id, meta->cache_key,
-                                     &hash_meta_buf, &hash_meta_size);
+            ret = flb_hash_table_get_by_id(ctx->hash_table, id,
+                                           meta->cache_key,
+                                           &hash_meta_buf, &hash_meta_size);
+            if (ret == -1) {
+                *out_buf = NULL;
+                *out_size = 0;
+                return 0;
+            }
+        }
+        else {
+            flb_free(tmp_hash_meta_buf);
+            *out_buf = NULL;
+            *out_size = 0;
+            return 0;
         }
     }
 
@@ -2348,7 +2605,13 @@ static inline int flb_kube_pod_meta_get(struct flb_kube *ctx,
     msgpack_unpacked_init(&result);
 
     /* Unpack to get the offset/bytes of the first item */
-    msgpack_unpack_next(&result, hash_meta_buf, hash_meta_size, &off);
+    ret = msgpack_unpack_next(&result, hash_meta_buf, hash_meta_size, &off);
+    if (ret != MSGPACK_UNPACK_SUCCESS) {
+        msgpack_unpacked_destroy(&result);
+        *out_buf = NULL;
+        *out_size = 0;
+        return 0;
+    }
 
     /* Set the pointer and proper size for the caller */
     *out_buf = hash_meta_buf;
@@ -2367,11 +2630,43 @@ static inline int flb_kube_pod_meta_get(struct flb_kube *ctx,
     return 0;
 }
 
-static inline int flb_kube_namespace_meta_get(struct flb_kube *ctx,
+static inline int flb_kube_pod_meta_get(struct flb_kube *ctx,
                       const char *tag, int tag_len,
                       const char *data, size_t data_size,
                       const char **out_buf, size_t *out_size,
-                      struct flb_kube_meta *meta)
+                      struct flb_kube_meta *meta,
+                      struct flb_kube_props *props)
+{
+    int ret;
+
+    /* Get metadata from tag or record (cache key is the important one) */
+    ret = extract_pod_meta(ctx, tag, tag_len, data, data_size, meta);
+    if (ret != 0) {
+        return -1;
+    }
+
+    return lookup_pod_meta(ctx, out_buf, out_size, meta, props);
+}
+
+static inline int flb_kube_local_pod_meta_get(struct flb_kube *ctx,
+                      const char **out_buf, size_t *out_size,
+                      struct flb_kube_meta *meta,
+                      struct flb_kube_props *props)
+{
+    int ret;
+
+    ret = set_local_pod_meta(ctx, meta);
+    if (ret != 0) {
+        return -1;
+    }
+
+    return lookup_pod_meta(ctx, out_buf, out_size, meta, props);
+}
+
+static inline int lookup_namespace_meta(struct flb_kube *ctx,
+                      const char **out_buf, size_t *out_size,
+                      struct flb_kube_meta *meta,
+                      struct flb_kube_props *props)
 {
     int id;
     int ret;
@@ -2379,13 +2674,8 @@ static inline int flb_kube_namespace_meta_get(struct flb_kube *ctx,
     char *tmp_hash_meta_buf;
     size_t off = 0;
     size_t hash_meta_size;
+    size_t namespace_meta_size;
     msgpack_unpacked result;
-
-    /* Get metadata from tag or record (cache key is the important one) */
-    ret = extract_namespace_meta(ctx, tag, tag_len, data, data_size, meta);
-    if (ret != 0) {
-        return -1;
-    }
 
     /* Check if we have some data associated to the cache key */
     ret = flb_hash_table_get(ctx->namespace_hash_table,
@@ -2411,8 +2701,20 @@ static inline int flb_kube_namespace_meta_get(struct flb_kube *ctx,
              * the outgoing buffer and size.
              */
             flb_free(tmp_hash_meta_buf);
-            flb_hash_table_get_by_id(ctx->namespace_hash_table, id, meta->cache_key,
-                                     &hash_meta_buf, &hash_meta_size);
+            ret = flb_hash_table_get_by_id(ctx->namespace_hash_table, id,
+                                           meta->cache_key,
+                                           &hash_meta_buf, &hash_meta_size);
+            if (ret == -1) {
+                *out_buf = NULL;
+                *out_size = 0;
+                return 0;
+            }
+        }
+        else {
+            flb_free(tmp_hash_meta_buf);
+            *out_buf = NULL;
+            *out_size = 0;
+            return 0;
         }
     }
 
@@ -2420,20 +2722,75 @@ static inline int flb_kube_namespace_meta_get(struct flb_kube *ctx,
      * The retrieved buffer may have serialized items:
      *
      * [0] = kubernetes metadata (annotations, labels)
+     * [1] = namespace annotation properties
      *
      */
     msgpack_unpacked_init(&result);
 
     /* Unpack to get the offset/bytes of the first item */
-    msgpack_unpack_next(&result, hash_meta_buf, hash_meta_size, &off);
+    ret = msgpack_unpack_next(&result, hash_meta_buf, hash_meta_size, &off);
+    if (ret != MSGPACK_UNPACK_SUCCESS) {
+        msgpack_unpacked_destroy(&result);
+        *out_buf = NULL;
+        *out_size = 0;
+        return 0;
+    }
 
-    /* Set the pointer and proper size for the caller */
+    namespace_meta_size = off;
+
+    /* Expose namespace metadata only when record injection is enabled */
     *out_buf = hash_meta_buf;
-    *out_size = off;
+    if (ctx->namespace_labels == FLB_TRUE ||
+        ctx->namespace_annotations == FLB_TRUE) {
+        *out_size = namespace_meta_size;
+    }
+    else {
+        *out_size = 0;
+    }
+
+    ret = msgpack_unpack_next(&result, hash_meta_buf, hash_meta_size, &off);
+    if (ret == MSGPACK_UNPACK_SUCCESS) {
+        flb_kube_prop_unpack(props,
+                             hash_meta_buf + namespace_meta_size,
+                             hash_meta_size - namespace_meta_size);
+    }
 
     msgpack_unpacked_destroy(&result);
 
     return 0;
+}
+
+static inline int flb_kube_namespace_meta_get(struct flb_kube *ctx,
+                      const char *tag, int tag_len,
+                      const char *data, size_t data_size,
+                      const char **out_buf, size_t *out_size,
+                      struct flb_kube_meta *meta,
+                      struct flb_kube_props *props)
+{
+    int ret;
+
+    /* Get metadata from tag or record (cache key is the important one) */
+    ret = extract_namespace_meta(ctx, tag, tag_len, data, data_size, meta);
+    if (ret != 0) {
+        return -1;
+    }
+
+    return lookup_namespace_meta(ctx, out_buf, out_size, meta, props);
+}
+
+static inline int flb_kube_local_namespace_meta_get(struct flb_kube *ctx,
+                      const char **out_buf, size_t *out_size,
+                      struct flb_kube_meta *meta,
+                      struct flb_kube_props *props)
+{
+    int ret;
+
+    ret = set_local_namespace_meta(ctx, meta);
+    if (ret != 0) {
+        return -1;
+    }
+
+    return lookup_namespace_meta(ctx, out_buf, out_size, meta, props);
 }
 
 int flb_kube_meta_get(struct flb_kube *ctx,
@@ -2444,15 +2801,19 @@ int flb_kube_meta_get(struct flb_kube *ctx,
                       size_t *namespace_out_size,
                       struct flb_kube_meta *meta,
                       struct flb_kube_props *props,
-                      struct flb_kube_meta *namespace_meta
+                      struct flb_kube_meta *namespace_meta,
+                      struct flb_kube_props *namespace_props
                       )
 {
     int ret_namespace_meta = -1;
     int ret_pod_meta = -1;
 
-    if(ctx->namespace_labels == FLB_TRUE || ctx->namespace_annotations == FLB_TRUE) {
+    if (ctx->namespace_labels == FLB_TRUE ||
+        ctx->namespace_annotations == FLB_TRUE ||
+        ctx->namespace_exclude == FLB_TRUE) {
         ret_namespace_meta = flb_kube_namespace_meta_get(ctx, tag, tag_len, data,
-                        data_size, namespace_out_buf, namespace_out_size, namespace_meta);
+                        data_size, namespace_out_buf, namespace_out_size,
+                        namespace_meta, namespace_props);
     }
 
     if(ctx->namespace_metadata_only == FLB_FALSE) {
@@ -2462,6 +2823,39 @@ int flb_kube_meta_get(struct flb_kube *ctx,
 
     // If we get metadata from either namespace or pod info, return success
     if( ret_pod_meta == 0 || ret_namespace_meta == 0) {
+        return 0;
+    }
+
+    return -1;
+}
+
+int flb_kube_meta_get_local(struct flb_kube *ctx,
+                            const char **out_buf, size_t *out_size,
+                            const char **namespace_out_buf,
+                            size_t *namespace_out_size,
+                            struct flb_kube_meta *meta,
+                            struct flb_kube_props *props,
+                            struct flb_kube_meta *namespace_meta,
+                            struct flb_kube_props *namespace_props)
+{
+    int ret_namespace_meta = -1;
+    int ret_pod_meta = -1;
+
+    if (ctx->namespace_labels == FLB_TRUE ||
+        ctx->namespace_annotations == FLB_TRUE ||
+        ctx->namespace_exclude == FLB_TRUE) {
+        ret_namespace_meta = flb_kube_local_namespace_meta_get(ctx, namespace_out_buf,
+                                                               namespace_out_size,
+                                                               namespace_meta,
+                                                               namespace_props);
+    }
+
+    if (ctx->namespace_metadata_only == FLB_FALSE) {
+        ret_pod_meta = flb_kube_local_pod_meta_get(ctx, out_buf, out_size,
+                                                   meta, props);
+    }
+
+    if (ret_pod_meta == 0 || ret_namespace_meta == 0) {
         return 0;
     }
 

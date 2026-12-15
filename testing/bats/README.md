@@ -67,6 +67,30 @@ Notes:
 - Any CLI arguments passed to `run-bats.sh` are forwarded directly to `bats`.
 - If no arguments are provided, it runs recursively under `./tests`.
 
+### Per-plugin regression tests (`tests/integration/plugins`)
+
+Smoke tests that verify every plugin enabled by default fundamentally works
+with the binary under test (`FLUENT_BIT_BINARY`):
+
+- `registration.bats`: every expected plugin is registered in the binary.
+- `inputs.bats`, `outputs.bats`, `filters.bats`, `processors.bats`: one test
+  per plugin. Records/metrics flow end to end where a plugin can run locally
+  (including single-instance loopback pipelines for network plugins);
+  plugins needing external services validate configuration via `--dry-run`.
+- `upgrade-5.1.5.bats`: targeted regressions for functionality touched by
+  the upstream v4.2.8 to v5.1.5 sync, tagged `upgrade` in addition to
+  `plugins`.
+
+Run them against a locally built binary:
+
+```bash
+FLUENT_BIT_BINARY=../../source/build/bin/fluent-bit \
+./run-bats.sh --filter-tags plugins --recursive ./tests
+```
+
+These tests only need the binary and `curl`; they bind ports in the
+42000-62000 range on localhost.
+
 ### Container integration tests (`run-container-integration-tests.sh`)
 
 This script runs integration tests tagged for container scenarios.
@@ -217,6 +241,8 @@ The currently supported tags are:
 - `windows`
 - `functional`
 - `integration`
+- `plugins` (per-plugin regression tests; see the plugins section above)
+- `upgrade` (targeted upstream-upgrade regression tests)
 - `vagrant` (opt-in VM-based end-to-end tests; see the Windows Vagrant section above)
 
 Please ensure to correctly tag either the whole file or specific tests as required, e.g.
