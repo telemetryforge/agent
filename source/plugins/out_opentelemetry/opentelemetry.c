@@ -554,9 +554,10 @@ int opentelemetry_post(struct opentelemetry_context *ctx,
     }
 
     if (ctx->oauth2_ctx != NULL && ctx->oauth2_config.enabled == FLB_TRUE) {
-        result = flb_oauth2_get_access_token(ctx->oauth2_ctx,
-                                             &oauth2_token,
-                                             FLB_FALSE);
+        /* use a private copy: another worker may refresh and free the token */
+        result = flb_oauth2_get_access_token_copy(ctx->oauth2_ctx,
+                                                  &oauth2_token,
+                                                  FLB_FALSE);
         if (result != 0 || oauth2_token == NULL) {
             flb_plg_error(ctx->ins, "failed to obtain oauth2 access token");
             flb_http_client_request_destroy(request, FLB_TRUE);
@@ -566,6 +567,9 @@ int opentelemetry_post(struct opentelemetry_context *ctx,
 
         result = flb_http_request_set_parameters(request,
                     FLB_HTTP_CLIENT_ARGUMENT_BEARER_TOKEN(oauth2_token));
+
+        flb_sds_destroy(oauth2_token);
+        oauth2_token = NULL;
 
         if (result != 0) {
             flb_plg_error(ctx->ins, "error setting oauth2 authorization data");
