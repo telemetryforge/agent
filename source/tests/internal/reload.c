@@ -412,7 +412,11 @@ void test_reload_watchdog_timeout()
     }
     else if (pid > 0) {
         /* Parent process - wait for child and check it was aborted */
-        alarm(10);  /* Set a 10 second timeout for the test itself */
+        /*
+         * Timeout for the test itself. The child takes about 4 seconds, but can
+         * take much longer to start and abort on a busy machine.
+         */
+        alarm(60);
         
         if (waitpid(pid, &wstatus, 0) == -1) {
             TEST_CHECK(0);
