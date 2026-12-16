@@ -587,17 +587,32 @@ int flb_config_map_properties_check(char *context_name,
     return 0;
 }
 
+/* An empty YAML list is the same as not setting an option that takes strings */
+static int is_empty_list(struct flb_kv *kv, struct flb_config_map *m)
+{
+    struct cfl_variant *variant;
+
+    if (!kv->val_is_variant || !kv->val || m->type == FLB_CONFIG_MAP_VARIANT) {
+        return FLB_FALSE;
+    }
+
+    variant = (struct cfl_variant *) kv->val;
+    return variant->type == CFL_VARIANT_ARRAY &&
+           variant->data.as_array->entry_count == 0;
+}
+
 /*
  * Returns FLB_TRUE or FLB_FALSE if a property aims to override the default value
- * assigned to the map key valled 'name'.
+ * of the map key 'm'.
  */
-static int properties_override_default(struct mk_list *properties, char *name)
+static int properties_override_default(struct mk_list *properties,
+                                       struct flb_config_map *m)
 {
     int len;
     struct mk_list *head;
     struct flb_kv *kv;
 
-    len = strlen(name);
+    len = strlen(m->name);
 
     mk_list_foreach(head, properties) {
         kv = mk_list_entry(head, struct flb_kv, _head);
@@ -605,7 +620,7 @@ static int properties_override_default(struct mk_list *properties, char *name)
             continue;
         }
 
-        if (strcasecmp(kv->key, name) == 0) {
+        if (strcasecmp(kv->key, m->name) == 0 && !is_empty_list(kv, m)) {
             return FLB_TRUE;
         }
     }
@@ -644,7 +659,6 @@ int flb_config_map_set(struct flb_config *config, struct mk_list *properties, st
     size_t *m_s_num;
     flb_sds_t *m_str;
     struct cfl_variant **m_variant;
-    struct cfl_variant *variant;
     struct flb_kv *kv;
     struct mk_list *head;
     struct mk_list *m_head;
@@ -684,7 +698,7 @@ int flb_config_map_set(struct flb_config *config, struct mk_list *properties, st
          * do not put the default value into the context since it will be replaced
          * later.
          */
-        ret = properties_override_default(properties, m->name);
+        ret = properties_override_default(properties, m);
         if (ret == FLB_TRUE) {
             continue;
         }
@@ -759,10 +773,7 @@ int flb_config_map_set(struct flb_config *config, struct mk_list *properties, st
 
         /* The value is either a string or a reference to a variant */
         if (kv->val_is_variant && m->type != FLB_CONFIG_MAP_VARIANT) {
-            variant = (struct cfl_variant *) kv->val;
-            if (variant->type == CFL_VARIANT_ARRAY &&
-                variant->data.as_array->entry_count == 0) {
-                /* An empty list is the same as not setting the option */
+            if (is_empty_list(kv, m)) {
                 continue;
             }
             flb_error("[config map] '%s' does not accept a list or a map", m->name);
