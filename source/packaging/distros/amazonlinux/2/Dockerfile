@@ -77,6 +77,10 @@ ENV TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=$TELEMETRY_FORGE_AGENT_PACKAGE_TYPE
 ARG FLB_NIGHTLY_BUILD
 ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
+# The commit being built, the Git history is not available here
+ARG FLB_GIT_HASH
+ENV FLB_GIT_HASH=$FLB_GIT_HASH
+
 # We need a more recent OpenSSL as well so build from source
 ADD https://github.com/openssl/openssl/releases/download/openssl-3.5.2/openssl-3.5.2.tar.gz /openssl/
 RUN tar -xzvf /openssl/openssl-3.5.2.tar.gz -C /openssl
@@ -130,6 +134,7 @@ RUN PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$PKG_CO
         -DCMAKE_RULE_MESSAGES:BOOL=OFF -DCMAKE_VERBOSE_MAKEFILE:BOOL=ON \
         -DCMAKE_INSTALL_SYSCONFDIR="$CMAKE_INSTALL_SYSCONFDIR" \
         -DFLB_NIGHTLY_BUILD="$FLB_NIGHTLY_BUILD" \
+        -DFLB_GIT_HASH="$FLB_GIT_HASH" \
         -DFLB_JEMALLOC_OPTIONS="$FLB_JEMALLOC_OPTIONS" \
         -DTELEMETRY_FORGE_AGENT_DISTRO="${TELEMETRY_FORGE_AGENT_DISTRO}" \
         -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE="${TELEMETRY_FORGE_AGENT_PACKAGE_TYPE}" \
