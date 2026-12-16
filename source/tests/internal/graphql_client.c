@@ -92,7 +92,8 @@ static void *capture_server_run(void *data)
     }
 
     if (server->reply != NULL && server->first_len > 0) {
-        send(fd, server->reply, strlen(server->reply), MSG_NOSIGNAL);
+        /* flb_config_init() ignores SIGPIPE; macOS may lack MSG_NOSIGNAL */
+        send(fd, server->reply, strlen(server->reply), 0);
 
         bytes = recv(fd, server->rest, CAPTURE_SIZE - 1, 0);
         if (bytes > 0) {
