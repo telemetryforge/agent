@@ -1067,8 +1067,12 @@ int flb_upstream_conn_abort_busy(struct mk_list *list)
             /* Same steps as for a timeout, see flb_upstream_conn_timeouts() */
             u_conn->net_error = ETIMEDOUT;
             shutdown_connection(u_conn);
-            mk_event_inject(u_conn->evl, &u_conn->event,
-                            u_conn->event.mask, FLB_TRUE);
+            if (mk_event_inject(u_conn->evl, &u_conn->event,
+                                u_conn->event.mask, FLB_TRUE) == -1) {
+                /* The event loop is full: the caller has to try again */
+                u_conn->net_error = -1;
+                continue;
+            }
             count++;
         }
     }

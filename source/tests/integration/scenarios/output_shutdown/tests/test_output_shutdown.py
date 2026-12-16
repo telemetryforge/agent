@@ -16,6 +16,13 @@ from utils.test_service import FluentBitTestService
 RECORD = {"log": "in flight"}
 
 
+def connecting(port):
+    """Count the connections to the port that the server did not answer yet."""
+    syn_sent, remote = "02", f"0100007F:{port:04X}"
+    with open("/proc/net/tcp", encoding="ascii") as sockets:
+        return sum(line.split()[2:4] == [remote, syn_sent] for line in sockets)
+
+
 @contextmanager
 def stalled_server(mode):
     """Yield the port and an event that is set once the agent is waiting."""
@@ -30,7 +37,10 @@ def stalled_server(mode):
                 client.setblocking(False)
                 client.connect_ex(("127.0.0.1", port))
                 connections.append(client)
-            waiting.set()
+            time.sleep(0.5)
+            stalled = connecting(port)
+            assert stalled > 0, "the queue of the server is not full"
+            waiting.is_set = lambda: connecting(port) > stalled
         else:
             def accept():
                 try:
