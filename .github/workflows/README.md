@@ -218,7 +218,7 @@ The main CI/CD pipeline is split across three workflow files based on trigger co
 5. **build-macos** - Builds macOS packages
 6. **copy-common-images** - Promotes release images to standard locations
 7. **release** - Creates GitHub release with signed artefacts, SBOMs, and uploads to GCS
-   - Stops before publishing if a package was built as a nightly or does not report the release commit, see `scripts/check-release-packages.sh`
+   - Stops before publishing if a package was built as a nightly or does not report the release commit (only a warning for LTS branches that cannot report it), see `scripts/check-release-packages.sh`
 8. **update-docs** - Updates documentation with new version mappings and security scans. Runs after `copy-common-images` and `release`, as it scans the promoted image and the latest GitHub release. A failed Red Hat catalog submission does not block it, but a failed release skips it and a failed image promotion makes it fail
 
 **Outputs:**

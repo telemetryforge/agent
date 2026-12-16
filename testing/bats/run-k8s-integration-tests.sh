@@ -77,7 +77,7 @@ if [[ "$CONTAINER_RUNTIME" == "docker" ]]; then
 	# its full index but only the layers for this platform. `kind load docker-image` exports that index and the import
 	# then fails with "content digest ... not found", so export only the platform of the Docker server.
 	IMAGE_PLATFORM=$("$CONTAINER_RUNTIME" version --format '{{.Server.Os}}/{{.Server.Arch}}')
-	IMAGE_ARCHIVE=$(mktemp --suffix=.tar)
+	IMAGE_ARCHIVE=$(mktemp "${TMPDIR:-/tmp}/agent-image.XXXXXX")
 	trap 'rm -f "$IMAGE_ARCHIVE"' EXIT
 	"$CONTAINER_RUNTIME" save --platform "$IMAGE_PLATFORM" --output "$IMAGE_ARCHIVE" "$CONTAINER_IMAGE"
 	kind load image-archive "$IMAGE_ARCHIVE" --name "$KIND_CLUSTER_NAME"
