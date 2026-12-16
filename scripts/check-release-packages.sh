@@ -2,6 +2,8 @@
 # Fail if any package was built as a nightly, which makes the agent report
 # "NIGHTLY_BUILD=... DO NOT USE IN PRODUCTION!" as its version.
 #
+# Also fail if a package does not contain the commit in GIT_COMMIT, when that is set.
+#
 # The binaries are searched rather than run so packages for any platform can be checked.
 # Requires bsdtar (libarchive-tools on Debian and Ubuntu).
 #
@@ -11,6 +13,8 @@ set -euo pipefail
 PACKAGE_DIR=${1:-${PACKAGE_DIR:-output}}
 # Only compiled into the agent when FLB_NIGHTLY_BUILD is set
 MARKER=${MARKER:-NIGHTLY_BUILD=}
+# The full hash of the commit the packages must report
+GIT_COMMIT=${GIT_COMMIT:-}
 
 if ! command -v bsdtar >/dev/null 2>&1; then
 	echo "ERROR: bsdtar is required, install libarchive-tools" >&2
@@ -39,10 +43,14 @@ while IFS= read -r -d '' package; do
 
 	binaries=0
 	nightly=0
+	wrong_commit=0
 	while IFS= read -r -d '' binary; do
 		binaries=$((binaries + 1))
 		if grep -qaF "$MARKER" "$binary"; then
 			nightly=1
+		fi
+		if [[ -n "$GIT_COMMIT" ]] && ! grep -qaF "$GIT_COMMIT" "$binary"; then
+			wrong_commit=1
 		fi
 	done < <(find "$contents" -type f \( -name fluent-bit -o -name fluent-bit.exe \) -path '*bin/*' -print0)
 
@@ -51,6 +59,9 @@ while IFS= read -r -d '' package; do
 		FAILED=$((FAILED + 1))
 	elif [[ $nightly -ne 0 ]]; then
 		echo "ERROR: nightly build found in $package" >&2
+		FAILED=$((FAILED + 1))
+	elif [[ $wrong_commit -ne 0 ]]; then
+		echo "ERROR: commit $GIT_COMMIT not found in $package" >&2
 		FAILED=$((FAILED + 1))
 	else
 		echo "INFO: OK $package"

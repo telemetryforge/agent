@@ -168,6 +168,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libarchive-tools
           ./scripts/check-release-packages.sh output
+        env:
+          GIT_COMMIT: ${{ github.sha }}
         shell: bash
 
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
