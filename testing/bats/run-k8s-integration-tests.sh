@@ -59,7 +59,18 @@ kind delete cluster --name "$KIND_CLUSTER_NAME" 2>/dev/null || true
 kind create cluster --name "$KIND_CLUSTER_NAME" --image "$KIND_NODE_IMAGE" --wait 120s
 
 echo "INFO: Loading image into KIND"
-kind load docker-image "$CONTAINER_IMAGE" --name "$KIND_CLUSTER_NAME"
+if [[ "$CONTAINER_RUNTIME" == "docker" ]]; then
+	# With the containerd image store (the default for new Docker 29 installs), a pulled multi-arch image keeps
+	# its full index but only the layers for this platform. `kind load docker-image` exports that index and the import
+	# then fails with "content digest ... not found", so export only the platform of the Docker server.
+	IMAGE_PLATFORM=$("$CONTAINER_RUNTIME" version --format '{{.Server.Os}}/{{.Server.Arch}}')
+	IMAGE_ARCHIVE=$(mktemp --suffix=.tar)
+	trap 'rm -f "$IMAGE_ARCHIVE"' EXIT
+	"$CONTAINER_RUNTIME" save --platform "$IMAGE_PLATFORM" --output "$IMAGE_ARCHIVE" "$CONTAINER_IMAGE"
+	kind load image-archive "$IMAGE_ARCHIVE" --name "$KIND_CLUSTER_NAME"
+else
+	kind load docker-image "$CONTAINER_IMAGE" --name "$KIND_CLUSTER_NAME"
+fi
 
 # Allow us to specify a specific test if we want
 if [ "$#" -gt 0 ]; then
