@@ -104,14 +104,29 @@ static int should_sample_fixed_window(struct log_sampling_ctx *ctx, struct flb_t
     return result;
 }
 
+static int count_in_window(struct sampling_bucket *buckets, int bucket_count,
+                           time_t current_time, int window_size)
+{
+    int i;
+    int total = 0;
+
+    for (i = 0; i < bucket_count; i++) {
+        if (buckets[i].timestamp > current_time - window_size &&
+            buckets[i].timestamp < current_time + window_size) {
+            total += buckets[i].count;
+        }
+    }
+
+    return total;
+}
+
 FLB_EXPORT int flb_sampling_sliding_window(struct sampling_state *state,
                                            time_t current_time,
                                            int window_size,
                                            int max_logs_per_window)
 {
     int bucket_index = current_time % state->bucket_count;
-    int total_in_window = 0;
-    int i;
+    int total_in_window;
     struct sampling_bucket *buckets = state->buckets;
 
     /*
@@ -129,11 +144,11 @@ FLB_EXPORT int flb_sampling_sliding_window(struct sampling_state *state,
      * Count the logs less than a window away from this one. Newer logs count as
      * well, so logs that are slightly out of order share one limit.
      */
-    for (i = 0; i < state->bucket_count; i++) {
-        if (buckets[i].timestamp > current_time - window_size &&
-            buckets[i].timestamp < current_time + window_size) {
-            total_in_window += buckets[i].count;
-        }
+    total_in_window = count_in_window(state->buckets, state->bucket_count,
+                                      current_time, window_size);
+    if (state->past_buckets) {
+        total_in_window += count_in_window(state->past_buckets, state->bucket_count,
+                                           current_time, window_size);
     }
 
     /* Sample if under limit */

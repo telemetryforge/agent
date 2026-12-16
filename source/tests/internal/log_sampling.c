@@ -268,6 +268,16 @@ static void test_sliding_window_old_records()
         TEST_CHECK(flb_sampling_sliding_window(&state, 60000 + i, 10, 5) == FLB_FALSE);
     }
 
+    /* Logs on both sides of the limit between the two share one limit */
+    for (i = 0; i < 3; i++) {
+        TEST_CHECK(flb_sampling_sliding_window(&state, 70000, 10, 5) == FLB_TRUE);
+        TEST_CHECK(flb_sampling_sliding_window(&state, 69991, 10, 5) == (i < 2));
+    }
+    for (i = 0; i < 10; i++) {
+        /* Two of the logs above are less than a window away */
+        TEST_CHECK(flb_sampling_sliding_window(&state, 69990, 10, 5) == (i < 3));
+    }
+
     flb_free(state.buckets);
     flb_free(state.past_buckets);
 }

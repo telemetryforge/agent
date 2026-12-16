@@ -43,7 +43,10 @@ def test_limit_and_window_size_are_applied(tmp_path, window_type, order):
     service.start()
     try:
         send_batch(service.flb_listener_port, "logs", [{"n": n} for n in range(10)])
-        service.wait_for_condition(output.exists, interval=0.1, description="records")
+        # The batch is one chunk, so the third record shows that all were sampled.
+        service.wait_for_condition(
+            lambda: output.exists() and output.read_text().count("\n") >= 3,
+            interval=0.1, description="records")
         log = Path(service.flb.log_file).read_text()
     finally:
         service.stop()
