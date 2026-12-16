@@ -274,12 +274,13 @@ reduce runner disk usage while retaining debugging information.
 **Jobs:**
 
 1. **hadolint-pr** - Lints Dockerfiles using Hadolint
-2. **shellcheck-pr** - Lints shell scripts using Shellcheck
-3. **actionlint-pr** - Lints GitHub Actions workflows using Actionlint
-4. **workflow-file-format-pr** - Verifies workflow files are formatted
-5. **prchecker-lint** - Validates PR title format (conventional commits)
-6. **actions-pin-sha** - Checks workflow action pinning to SHAs
-7. **zizmor-lint** - Runs zizmor security linting for workflows
+2. **release-scripts-pr** - Tests the release scripts with BATS (`scripts/tests`)
+3. **shellcheck-pr** - Lints shell scripts using Shellcheck
+4. **actionlint-pr** - Lints GitHub Actions workflows using Actionlint
+5. **workflow-file-format-pr** - Verifies workflow files are formatted
+6. **prchecker-lint** - Validates PR title format (conventional commits)
+7. **actions-pin-sha** - Checks workflow action pinning to SHAs
+8. **zizmor-lint** - Runs zizmor security linting for workflows
 
 **Key Features:**
 
@@ -449,7 +450,7 @@ reduce runner disk usage while retaining debugging information.
 **Key Features:**
 
 - Targets all active LTS branches (e.g. `release/25.10-lts`)
-- Copies `scripts/` as well, except `setup-code.sh`
+- Copies `scripts/` as well, except `setup-code.sh`, using `scripts/update-lts-from-main.sh`
 - Removes workflows and scripts that `main` has removed or renamed
 - Dry-run support for testing
 - Scheduled updates reduce churn from frequent dependency and workflow-action updates

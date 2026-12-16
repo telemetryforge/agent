@@ -1,0 +1,140 @@
+#!/usr/bin/env bats
+# Tests for the scripts that the release workflows run. They need GNU date, git and bsdtar.
+
+setup() {
+	SCRIPTS=$(cd "$BATS_TEST_DIRNAME/.." && pwd)
+	REPO=$BATS_TEST_TMPDIR/repo
+	git init -q "$REPO"
+	cd "$REPO"
+	git config user.name Test
+	git config user.email test@example.com
+	git config commit.gpgsign false
+	git config tag.gpgsign false
+	git config core.hooksPath /dev/null
+	git commit -q --allow-empty -m first
+	unset GITHUB_OUTPUT ALLOW_REPEAT TAG_PREFIX GIT_COMMIT MARKER PACKAGE_DIR
+	export BRANCH=main RELEASE_DATE=2026-12-21
+}
+
+next_tag() {
+	SHA=$(git rev-parse HEAD) run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+}
+
+@test "main is released as the week of the month" {
+	next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.12.3" ]]
+}
+
+@test "a release that starts a day late keeps the number of its week" {
+	RELEASE_DATE=2026-12-22 next_tag
+	[[ "$output" == *" is v26.12.3" ]]
+	# The Monday of this week is in the previous month
+	RELEASE_DATE=2026-12-01 next_tag
+	[[ "$output" == *" is v26.11.5" ]]
+}
+
+@test "a number that is in use is skipped" {
+	git tag v26.12.3
+	git commit -q --allow-empty -m second
+	next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.12.4" ]]
+}
+
+@test "the same commit of main is not released twice" {
+	git tag v26.12.2
+	next_tag
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"already released as: v26.12.2"* ]]
+	ALLOW_REPEAT=true next_tag
+	[ "$status" -eq 0 ]
+}
+
+@test "an LTS commit can be released again" {
+	git tag v26.4.9
+	git tag v26.4.10
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"* ]]
+	[[ "$output" == *" is v26.4.11" ]]
+}
+
+# Create a package whose agent contains the given text
+package() {
+	mkdir -p root/opt/agent/bin packages packaging
+	echo "$1" >root/opt/agent/bin/fluent-bit
+	bsdtar -a -cf packages/agent.zip -C root opt
+	echo 'ARG FLB_GIT_HASH' >packaging/Dockerfile
+}
+
+check_packages() {
+	PACKAGING_DIR=packaging run "$SCRIPTS/check-release-packages.sh" packages
+	echo "$output"
+}
+
+@test "a release package is accepted" {
+	package "commit abc123"
+	GIT_COMMIT=abc123 check_packages
+	[ "$status" -eq 0 ]
+}
+
+@test "a nightly package is refused" {
+	package "NIGHTLY_BUILD=2026-12-15 - DO NOT USE IN PRODUCTION!"
+	check_packages
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"nightly build found"* ]]
+}
+
+@test "a package without the released commit is refused" {
+	package "commit unknown"
+	GIT_COMMIT=abc123 check_packages
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"commit abc123 not found"* ]]
+}
+
+@test "the commit is not checked on branches that do not report it" {
+	package "commit unknown"
+	echo 'ARG OTHER' >packaging/Dockerfile
+	GIT_COMMIT=abc123 check_packages
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"WARNING"* ]]
+}
+
+@test "a release without packages is refused" {
+	mkdir -p packages packaging
+	check_packages
+	[ "$status" -ne 0 ]
+}
+
+@test "an LTS branch gets the workflows and scripts of main" {
+	mkdir -p .github/workflows scripts source
+	for file in .github/workflows/old.yaml .github/workflows/build.yaml scripts/setup-code.sh scripts/other.sh source/code.c; do
+		echo lts >"$file"
+	done
+	git add .
+	git commit -q -m lts
+	git branch lts
+	git mv .github/workflows/old.yaml .github/workflows/new.yaml
+	for file in .github/workflows/new.yaml .github/workflows/build.yaml scripts/setup-code.sh scripts/other.sh source/code.c; do
+		echo main >"$file"
+	done
+	git commit -q -a -m main
+	git branch -f new-main
+	git checkout -q lts
+
+	SOURCE=new-main run "$SCRIPTS/update-lts-from-main.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[ "$(cat .github/workflows/new.yaml .github/workflows/build.yaml scripts/other.sh | sort -u)" = main ]
+	[ ! -e .github/workflows/old.yaml ]
+	[ "$(cat scripts/setup-code.sh source/code.c | sort -u)" = lts ]
+}
+
+@test "workflows do not negate inputs as text" {
+	# github.event.inputs holds text, so !'false' is false and the option cannot be turned off
+	run grep -rnE '![[:space:]]*github\.event\.inputs\.' "$SCRIPTS/../.github/workflows" --include='*.y*ml'
+	echo "$output"
+	[ "$status" -eq 1 ]
+}
