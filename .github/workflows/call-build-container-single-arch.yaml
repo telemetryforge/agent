@@ -1,0 +1,204 @@
+---
+name: Build container for single architecture
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version we are building for (as a numeric value 1.2.3).
+        required: true
+        type: string
+      ref:
+        description: The commit, SHA or branch to use in this repository.
+        required: false
+        type: string
+        default: main
+      image-base:
+        description: The base name to use for images.
+        required: false
+        type: string
+        default: "ghcr.io/telemetryforge/agent"
+      definition:
+        description: The Dockerfile definition to use.
+        required: false
+        type: string
+        default: "Dockerfile.ubi"
+      dockerhub-username:
+        description: The Dockerhub username to use for authenticated pulls.
+        required: false
+        type: string
+        default: "telemetryforge"
+      platform:
+        description: The platform to build for (e.g. amd64, arm64, s390x).
+        required: true
+        type: string
+      nightly-build-info:
+        description: Any special information to add to the nightly build information string.
+        required: false
+        type: string
+        default: ""
+    secrets:
+      dockerhub-token:
+        description: The Dockerhub token to use for authenticated pulls (not pushes).
+        required: true
+    outputs:
+      digest:
+        description: The digest of the production image.
+        value: ${{ jobs.build-single-arch.outputs.digest }}
+
+env:
+  STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
+permissions:
+  contents: read
+
+jobs:
+  build-single-arch:
+    permissions:
+      contents: read
+      packages: write
+    name: ${{ inputs.platform }}/production container image build
+    # Pick runner based on platform - override via repo variables to switch runner pools without workflow changes, otherwise defaults are used
+    runs-on: ${{ (contains(inputs.platform, 'arm') && (vars.LINUX_ARM_RUNNER || 'ubuntu-24.04-arm')) || (contains(inputs.platform, 's390x') && (vars.LINUX_S390X_RUNNER || 'ubuntu-24.04-s390x')) || (vars.LINUX_AMD_RUNNER || 'ubuntu-24.04') }}
+    outputs:
+      digest: ${{ steps.production.outputs.digest }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: telemetryforge/agent
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Ensure we apply specific version from tag
+        run: ./scripts/setup-code.sh
+        shell: bash
+        env:
+          TELEMETRY_FORGE_AGENT_VERSION: ${{ inputs.version }}
+
+      - name: Deltas
+        run: git diff
+        shell: bash
+
+      # The ref input can be different to the commit that triggered the workflow
+      - name: Get the commit being built
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      # Must be removed on Namespace runners
+      - name: Set up QEMU
+        if: ${{ !(contains( runner.name, 'nsc-' ) || contains( inputs.platform, 's390x' )) }}
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        if: ${{ !contains( runner.name, 'nsc-' ) }}
+        uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+
+      - name: Log in to docker.io for authorised pulls
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ inputs.dockerhub-username }}
+          password: ${{ secrets.dockerhub-token }}
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Used to set default labels and the like to overwrite base image ones
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          labels: |
+            build-date={{date 'YYYYMMDD-HHmmss'}}
+            version=${{ inputs.version }}
+            io.k8s.description=Telemetry Forge Agent is a stable, secure by default, OSS (Apache-licensed) downstream distribution of Fluent Bit with predictable releases and long-term supported versions for 24 months.
+            io.k8s.display-name=Telemetry Forge Agent
+            io.openshift.tags=observability,logging,log-aggregation,telemetryforge,fluent-bit
+            url=https://telemetryforge.io
+            vendor=Telemetry Forge at https://telemetryforge.io
+            maintainer=Telemetry Forge via info@telemetryforge.io
+            name=Telemetry Forge Agent
+            description=Telemetry Forge Agent is a stable, secure by default, OSS (Apache-licensed) downstream distribution of Fluent Bit with predictable releases and long-term supported versions for 24 months.
+            summary=Telemetry Forge Agent is an Enterprise hardened version of Fluent Bit
+
+      - name: Build and push by digest the production image
+        id: production
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ inputs.definition }}
+          outputs: type=image,name=${{ inputs.image-base }},push-by-digest=true,name-canonical=true,push=true
+          platforms: linux/${{ inputs.platform }}
+          target: production
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            TELEMETRY_FORGE_AGENT_VERSION=${{ inputs.version }}
+            FLUENTDO_AGENT_VERSION=${{ inputs.version }}
+            FLB_NIGHTLY_BUILD=${{ inputs.nightly-build-info }}
+            FLB_GIT_HASH=${{ steps.commit.outputs.sha }}
+          provenance: false
+
+      - name: Export production digest
+        run: |
+          mkdir -p digests
+          digest="${{ steps.production.outputs.digest }}"
+          touch "digests/${digest#sha256:}"
+        shell: bash
+
+      - name: Create sanitised name for artefact
+        run: |
+          sanitised_image_base=$(echo "${{ inputs.image-base }}" | tr '/:' '__')
+          echo "sanitised_image_base=${sanitised_image_base}"
+          echo "sanitised_image_base=${sanitised_image_base}" >> $GITHUB_OUTPUT
+        id: output-name
+        shell: bash
+
+      - name: Upload production digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-digests-${{ steps.output-name.outputs.sanitised_image_base }}-${{ inputs.platform }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Extract metadata from Github for test image
+        if: inputs.platform == 'amd64'
+        id: meta-test
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ inputs.image-base }}/test
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},event=tag
+            type=schedule
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha
+
+      - name: Build and push the test image
+        if: inputs.platform == 'amd64'
+        id: test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ inputs.definition }}
+          platforms: linux/amd64
+          target: test
+          build-args: |
+            TELEMETRY_FORGE_AGENT_VERSION=${{ inputs.version }}
+            FLUENTDO_AGENT_VERSION=${{ inputs.version }}
+            FLB_NIGHTLY_BUILD=${{ inputs.nightly-build-info }}
+            FLB_GIT_HASH=${{ steps.commit.outputs.sha }}
+          provenance: false
+          push: true
+          tags: ${{ steps.meta-test.outputs.tags }}
+          labels: ${{ steps.meta-test.outputs.labels }}

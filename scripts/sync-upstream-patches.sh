@@ -2,17 +2,28 @@
 set -euo pipefail
 
 # =============================================================================
-# FluentDo Agent - Upstream Patch Sync Tool
+# Telemetry Forge Agent - Upstream Patch Sync Tool
 # =============================================================================
 # This script helps sync specific commits from upstream Fluent Bit releases
-# to your FluentDo Agent source tree using git patches.
+# to your Telemetry Forge Agent source tree using git patches.
 #
-# Since FluentDo source tree has no git relationship with upstream,
+# Since Telemetry Forge source tree has no git relationship with upstream,
 # we use patch files to apply changes selectively.
 # =============================================================================
 
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-REPO_ROOT="${SCRIPT_DIR}/.."
+# This does not work with a symlink to this script
+# SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
+# See https://stackoverflow.com/a/246128/24637657
+SOURCE=${BASH_SOURCE[0]}
+while [ -L "$SOURCE" ]; do # resolve $SOURCE until the file is no longer a symlink
+  SCRIPT_DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
+  SOURCE=$(readlink "$SOURCE")
+  # if $SOURCE was a relative symlink, we need to resolve it relative to the path where the symlink file was located
+  [[ $SOURCE != /* ]] && SOURCE=$SCRIPT_DIR/$SOURCE
+done
+SCRIPT_DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
+
+REPO_ROOT=${REPO_ROOT:-${SCRIPT_DIR}/..}
 cd "$REPO_ROOT" || exit 1
 
 # Configuration
@@ -37,10 +48,11 @@ DRY_RUN=false
 INTERACTIVE=true
 AUTO_COMMIT=false
 PER_PATCH_COMMIT=true  # Default to individual commits
+SKIP_CATEGORIES=""  # Comma-separated list of categories to skip
 
 usage() {
     cat << EOF
-${CYAN}FluentDo Upstream Patch Sync Tool${NC}
+${CYAN}Telemetry Forge Upstream Patch Sync Tool${NC}
 
 ${GREEN}Usage:${NC}
     $0 --from VERSION --to VERSION [options]
@@ -55,6 +67,9 @@ ${GREEN}Options:${NC}
     --auto-commit             Automatically commit after applying (with --single-commit)
     --per-patch               Commit each patch individually (default)
     --single-commit           Apply all patches then create one commit
+    --skip CATEGORIES         Skip specific patch categories (comma-separated)
+                              Valid categories: PACKAGING, VERSION, TESTS, WORKFLOWS, TECHNICAL
+                              Example: --skip PACKAGING,VERSION
     -h, --help                Show this help message
     --no-colours, --no-colors Disable control characters in output
 
@@ -70,6 +85,12 @@ ${GREEN}Examples:${NC}
 
     # Auto-apply and create single commit
     $0 --from v4.0.10 --to v4.0.11 --no-interactive --single-commit
+
+    # Skip packaging and version bump patches
+    $0 --from v4.0.10 --to v4.0.11 --skip PACKAGING,VERSION
+
+    # Non-interactive, skip workflows and packaging
+    $0 --from v4.0.10 --to v4.0.11 --no-interactive --skip WORKFLOWS,PACKAGING
 
 ${GREEN}Patch Categories:${NC}
 The script categorizes patches as:
@@ -116,6 +137,10 @@ while [[ $# -gt 0 ]]; do
             PER_PATCH_COMMIT=false
             shift
             ;;
+        --skip)
+            SKIP_CATEGORIES="$2"
+            shift 2
+            ;;
         -h|--help)
             usage
             ;;
@@ -148,6 +173,25 @@ log_success() { log "${GREEN}✓${NC} $1"; }
 log_warning() { log "${YELLOW}⚠${NC} $1"; }
 log_error() { log "${RED}✗${NC} $1"; }
 log_step() { echo; log "${CYAN}═══ $1 ═══${NC}"; }
+
+# Check if a category should be skipped
+should_skip_category() {
+    local category="$1"
+    if [[ -z "$SKIP_CATEGORIES" ]]; then
+        return 1  # Don't skip if no categories specified
+    fi
+
+    # Convert to uppercase for comparison (compatible with bash 3.x)
+    local skip_list
+    skip_list=$(echo "$SKIP_CATEGORIES" | tr '[:lower:]' '[:upper:]')
+
+    # Check if category is in the skip list
+    if [[ ",$skip_list," == *",$category,"* ]]; then
+        return 0  # Skip this category
+    fi
+
+    return 1  # Don't skip
+}
 
 # Categorize patch by analyzing its filename and content
 categorize_patch() {
@@ -289,9 +333,22 @@ apply_patch() {
     local method=""
 
     # Use patch command as primary method (more reliable than git apply)
-    if patch -p1 --dry-run < "$patch_file" >/dev/null 2>&1; then
+    # Use --batch and --forward: --batch prevents prompts, --forward skips already-applied hunks
+    if patch -p1 --batch --forward --dry-run < "$patch_file" >/dev/null 2>&1; then
         if [[ "$DRY_RUN" == false ]]; then
-            patch -p1 < "$patch_file" >/dev/null 2>&1 && applied=true && method="patch -p1"
+            # Get git status before applying
+            local files_before
+            files_before=$(git status --porcelain 2>/dev/null)
+
+            if patch -p1 --batch --forward < "$patch_file" >/dev/null 2>&1; then
+                # Verify files actually changed
+                local files_after
+                files_after=$(git status --porcelain 2>/dev/null)
+
+                if [[ "$files_before" != "$files_after" ]]; then
+                    applied=true && method="patch -p1"
+                fi
+            fi
         else
             applied=true && method="patch -p1 (dry-run)"
         fi
@@ -299,9 +356,21 @@ apply_patch() {
 
     # If patch fails, try with fuzz
     if [[ "$applied" == false ]]; then
-        if patch -p1 --fuzz=2 --dry-run < "$patch_file" >/dev/null 2>&1; then
+        if patch -p1 --fuzz=2 --batch --forward --dry-run < "$patch_file" >/dev/null 2>&1; then
             if [[ "$DRY_RUN" == false ]]; then
-                patch -p1 --fuzz=2 < "$patch_file" >/dev/null 2>&1 && applied=true && method="patch -p1 --fuzz=2"
+                # Get git status before applying
+                local files_before
+                files_before=$(git status --porcelain 2>/dev/null)
+
+                if patch -p1 --fuzz=2 --batch --forward < "$patch_file" >/dev/null 2>&1; then
+                    # Verify files actually changed
+                    local files_after
+                    files_after=$(git status --porcelain 2>/dev/null)
+
+                    if [[ "$files_before" != "$files_after" ]]; then
+                        applied=true && method="patch -p1 --fuzz=2"
+                    fi
+                fi
             else
                 applied=true && method="patch -p1 --fuzz=2 (dry-run)"
             fi
@@ -310,19 +379,21 @@ apply_patch() {
 
     # Last resort: try git apply (sometimes works when patch doesn't)
     if [[ "$applied" == false ]]; then
-        # Try with git apply but verify it actually changes files
-        if [[ "$DRY_RUN" == false ]]; then
-            local files_before files_after
-            files_before=$(find . -type f \( -name "*.c" -o -name "*.h" \) -print0 | xargs -0 ls -l | md5sum)
-            git apply "$patch_file" 2>/dev/null
-            files_after=$(find . -type f \( -name "*.c" -o -name "*.h" \) -print0 | xargs -0 ls -l | md5sum)
-            if [[ "$files_before" != "$files_after" ]]; then
-                applied=true && method="git apply"
+        # Try with git apply - use --check first to avoid hanging
+        if git apply --check "$patch_file" >/dev/null 2>&1; then
+            if [[ "$DRY_RUN" == false ]]; then
+                if git apply "$patch_file" 2>/dev/null; then
+                    applied=true && method="git apply"
+                fi
+            else
+                applied=true && method="git apply (dry-run)"
             fi
-        else
-            git apply --check "$patch_file" 2>/dev/null && applied=true && method="git apply (dry-run)"
         fi
     fi
+
+    # Clean up any reject/backup files from failed patch attempts
+    find . -name "*.rej" -delete 2>/dev/null || true
+    find . -name "*.orig" -delete 2>/dev/null || true
 
     # Go back to repo root
     cd "$original_dir" || exit 1
@@ -349,7 +420,12 @@ Cherry-picked from Fluent Bit $TO_VERSION"
             if git diff --cached --quiet; then
                 log_warning "  No changes to commit (patch may already be applied)"
             else
-                git commit -m "$commit_msg"
+                if ! git commit -m "$commit_msg"; then
+                    log_error "Commit failed for $commit_hash (commit hook or signing failure?)"
+                    log_error "Aborting: continuing would fold these staged changes into the next patch's commit"
+                    echo "$commit_hash|$description|commit failed" >> "$PATCH_DIR/failed.log"
+                    exit 1
+                fi
                 log_info "  Committed as individual patch"
             fi
         fi
@@ -358,6 +434,14 @@ Cherry-picked from Fluent Bit $TO_VERSION"
     else
         log_error "Failed: $commit_hash - $description"
         echo "$commit_hash|$description" >> "$PATCH_DIR/failed.log"
+
+        # Ensure we clean up the source directory if patch failed
+        cd "$SOURCE_DIR" || exit 1
+        # Discard any partial changes
+        git checkout -- . 2>/dev/null || true
+        git clean -fd 2>/dev/null || true
+        cd "$original_dir" || exit 1
+
         return 1
     fi
 }
@@ -388,6 +472,13 @@ apply_patches() {
         echo "Commit: $commit_hash"
 
         local should_apply=false
+
+        # Check if this category should be skipped
+        if should_skip_category "$category"; then
+            log_warning "Skipped: $commit_hash (category $category is in skip list)"
+            echo "$commit_hash|$description" >> "$PATCH_DIR/skipped.log"
+            continue
+        fi
 
         if [[ "$INTERACTIVE" == true ]]; then
             # Skip version and packaging by default in interactive mode
@@ -479,7 +570,7 @@ show_summary() {
 # Main execution
 main() {
     log "${CYAN}╔══════════════════════════════════════════════════════╗${NC}"
-    log "${CYAN}║        FluentDo Upstream Patch Sync Tool             ║${NC}"
+    log "${CYAN}║        Telemetry Forge Upstream Patch Sync Tool      ║${NC}"
     log "${CYAN}╚══════════════════════════════════════════════════════╝${NC}"
     echo
 
@@ -496,12 +587,16 @@ main() {
 
     log_info "Syncing from $FROM_VERSION to $TO_VERSION"
 
+    if [[ -n "$SKIP_CATEGORIES" ]]; then
+        log_warning "Skipping categories: $SKIP_CATEGORIES"
+    fi
+
     # Execute sync steps
     setup_upstream
     generate_patches
     analyze_patches
 
-    if [[ "$DRY_RUN" == false ]]; then
+    if [[ "$DRY_RUN" == false ]] && [[ "$INTERACTIVE" == true ]]; then
         read -p "Continue with applying patches? (y/n): " -n 1 -r
         echo
         if [[ ! $REPLY =~ ^[Yy]$ ]]; then
@@ -522,13 +617,16 @@ main() {
             # Commits were already made per patch
             # Commit the version update
             git add "$CURRENT_VERSION_FILE"
-            git commit -m "chore: update upstream version to $TO_VERSION
+            if ! git commit -m "chore: update upstream version to $TO_VERSION
 
-Synced patches from Fluent Bit $FROM_VERSION to $TO_VERSION"
+Synced patches from Fluent Bit $FROM_VERSION to $TO_VERSION"; then
+                log_error "Version update commit failed (commit hook or signing failure?)"
+                exit 1
+            fi
 
             local commit_count
             commit_count=$(wc -l < "$PATCH_DIR/applied.log")
-            log_success "Created $((commit_count + 1)) commits (including version update)"
+            log_success "Applied $commit_count patches (not every patch produces a commit; verify with git log)"
 
             echo
             log_info "Ready to create PR with all commits"
@@ -543,7 +641,10 @@ Synced patches from Fluent Bit $FROM_VERSION to $TO_VERSION"
             # Auto-commit if requested
             if [[ "$AUTO_COMMIT" == true ]]; then
                 git add "$SOURCE_DIR"
-                git commit -F "$PATCH_DIR/commit_message.txt"
+                if ! git commit -F "$PATCH_DIR/commit_message.txt"; then
+                    log_error "Commit failed (commit hook or signing failure?)"
+                    exit 1
+                fi
                 log_success "Changes committed as single commit"
             else
                 echo

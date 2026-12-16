@@ -1,18 +1,10 @@
-name: Build and test
+name: Branch Build and Test
 on:
   workflow_dispatch:
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - labeled
   push:
     branches:
       - main
       - release/**
-    tags:
-      - v*
 env:
   # Set once from repo variable or override here for testing
   STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
@@ -22,197 +14,77 @@ env:
 # about permissions for each job since they are not implicit from the workflow
 permissions: read-all
 
-# Cancel any running jobs for PRs on a new commit
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 jobs:
   get-meta:
     name: Get meta information required for the build
-    runs-on: ubuntu-latest
+    uses: ./.github/workflows/call-get-metadata.yaml
     permissions:
       contents: read
-      id-token: write
-    outputs:
-      build-type: ${{ steps.set-build-type.outputs.build-type }}
-      date: ${{ steps.set-meta.outputs.date }}
-      # For PRs we can build for all possible targets but we use a reduced set for main/releases to keep costs/time down
-      linux-targets: ${{ github.event_name == 'pull_request' && steps.set-meta.outputs.pr-linux-targets || steps.set-meta.outputs.main-linux-targets }}
-      version: ${{ steps.set-version.outputs.version }}
-      oss-version: ${{ steps.set-oss-version.outputs.oss-version }}
-    steps:
-      - name: Harden the runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
-        with:
-          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
-
-      - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Debug
-        uses: raven-actions/debug@9dbdeb7eea607a7d73411895c65987e71d59a466 # v1.2.0
-
-      - name: Simple variable for type of build, i.e. release or staging
-        id: set-build-type
-        run: |
-          echo "Running build of type: $BUILD_TYPE"
-          echo "build-type=$BUILD_TYPE" >> $GITHUB_OUTPUT
-        shell: bash
-        env:
-          BUILD_TYPE: ${{ github.event_name == 'push' && startsWith(github.event.ref, 'refs/tags/') && 'release' || 'staging' }}
-
-      - name: Get current date for nightly build info
-        id: set-date
-        run: |
-          if [[ '${{ steps.set-build-type.outputs.build-type }}' == 'release' ]]; then
-              echo "date=" >> $GITHUB_OUTPUT
-          else
-              echo "date=$(date '+%Y-%m-%d-%H_%M_%S')" >> $GITHUB_OUTPUT
-          fi
-        shell: bash
-
-      - name: Get the versions to use
-        # Look for the default line in the Dockerfile
-        id: set-version
-        run: |
-          # Support LTS version for backwards compatibility, but default to the new version variable
-          if grep -q "ARG TELEMETRY_FORGE_AGENT_VERSION=" Dockerfile.ubi; then
-              echo "Found TELEMETRY_FORGE_AGENT_VERSION in Dockerfile.ubi"
-              VERSION=$(grep "ARG TELEMETRY_FORGE_AGENT_VERSION=" Dockerfile.ubi | cut -d '=' -s -f 2 -)
-          else
-              echo "Could not find TELEMETRY_FORGE_AGENT_VERSION in Dockerfile.ubi, attempting legacy version check for backwards compatibility"
-              VERSION=$(grep "ARG FLUENTDO_AGENT_VERSION=" Dockerfile.ubi | cut -d '=' -s -f 2 -)
-          fi
-
-          # For releases we use the tag
-          if [[ '${{ steps.set-build-type.outputs.build-type }}' == 'release' ]]; then
-              TAG_NAME=${GITHUB_REF#refs/tags/}
-              echo "Found tag: $TAG_NAME"
-              # Strip first character
-              VERSION=${TAG_NAME:1}
-          fi
-          echo "Using version: $VERSION"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-        shell: bash
-
-      - name: Extract the configuration from the JSON file
-        # Read from the file and remove newline characters: https://stackoverflow.com/a/64627966
-        id: set-meta
-        run: |
-          PR_LINUX_TARGETS=$(cat "$JSON_FILE_NAME"|jq -c .linux_targets )
-          echo "pr-linux-targets=$PR_LINUX_TARGETS"
-          echo "pr-linux-targets=$PR_LINUX_TARGETS" >> $GITHUB_OUTPUT
-
-          MAIN_LINUX_TARGETS=$(cat "$JSON_FILE_NAME"|jq -c .release.linux_targets )
-          echo "main-linux-targets=$MAIN_LINUX_TARGETS"
-          echo "main-linux-targets=$MAIN_LINUX_TARGETS" >> $GITHUB_OUTPUT
-        shell: bash
-        env:
-          JSON_FILE_NAME: build-config.json
-
-      - name: Get the OSS version
-        # Read from the file and remove newline characters: https://stackoverflow.com/a/64627966
-        id: set-oss-version
-        run: |
-          OSS_VERSION=$(cat source/oss_version.txt)
-          echo "oss-version=$OSS_VERSION"
-          echo "oss-version=$OSS_VERSION" >> $GITHUB_OUTPUT
-        shell: bash
-
+    with:
+      get-version-from-tag: false
+      use-full-linux-targets: false
+      ref: ${{ github.sha }}
   build-image:
     uses: ./.github/workflows/call-build-containers.yaml
     needs:
       - get-meta
-    strategy:
-      fail-fast: false
-      matrix:
-        image-base:
-          - "ghcr.io/telemetryforge/agent/ubi"
-          - "ghcr.io/telemetryforge/agent/debian"
     permissions:
       contents: read
       packages: write
-      # This is used to complete the identity challenge
-      # with sigstore/fulcio when running outside of PRs.
       id-token: write
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
-      image-base: ${{ matrix.image-base }}
-      # Pick the Dockerfile to use for each image
-      definition: ${{ (contains(matrix.image-base, 'debian') && 'Dockerfile.debian') || 'Dockerfile.ubi' }}
+      ref: ${{ github.sha }}
+      nightly-build-info: ${{ needs.get-meta.outputs.date }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
-      # Request to build on self-hosted runners if this is a PR and we have the label set, otherwise use the standard runners
-      amd-runner-label: ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-self-hosted') && 'self-ubuntu-latest') || 'namespace-profile-ubuntu-latest' }}
-      # No self-hosted ARM runners yet so always use the standard ones
-      # arm-runner-label: "namespace-profile-ubuntu-latest-arm"
     secrets:
       dockerhub-token: ${{ secrets.DOCKERHUB_PUBLIC_READ_TOKEN }}
       cosign_private_key: ${{ secrets.COSIGN_PRIVATE_KEY }}
       cosign_private_key_password: ${{ secrets.COSIGN_PASSWORD }}
 
   build-linux:
-    # Only build Linux packages if we are not a pull request or have a label set
-    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-packages') || contains(github.event.pull_request.labels.*.name, 'build-linux') }}
     uses: ./.github/workflows/call-build-linux-packages.yaml
     needs:
       - get-meta
+    permissions:
+      contents: read
+      packages: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       target-matrix: ${{ needs.get-meta.outputs.linux-targets }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      run-tests: ${{ github.ref_type != 'tag' }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
-      # Request to build on self-hosted runners if this is a PR and we have the label set, otherwise use the standard runners
-      amd-runner-label: ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-self-hosted') && 'self-ubuntu-latest') || 'namespace-profile-ubuntu-latest' }}
-      large-amd-runner-label: ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-self-hosted') && 'self-ubuntu-latest') || 'namespace-profile-ubuntu-latest-4cpu-16gb' }}
-      # No self-hosted ARM runners yet so always use the standard ones
-      # arm-runner-label: "namespace-profile-ubuntu-latest-arm"
     secrets:
       dockerhub-token: ${{ secrets.DOCKERHUB_PUBLIC_READ_TOKEN }}
 
   build-windows:
-    # Only build Windows packages if we are not a pull request or have a label set
-    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-packages') || contains(github.event.pull_request.labels.*.name, 'build-windows') }}
     uses: ./.github/workflows/call-build-windows-packages.yaml
     needs:
       - get-meta
+    permissions:
+      contents: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      run-tests: ${{ github.ref_type != 'tag' }}
 
   build-macos:
-    # Only build macOS packages if we are not a pull request or have a label set
-    # if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-packages') || contains(github.event.pull_request.labels.*.name, 'build-macos') }}
-    # For now we only build for PRs with the label to reduce unnecessary costs with macOS runners
-    if: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'build-packages') || contains(github.event.pull_request.labels.*.name, 'build-macos')) }}
     uses: ./.github/workflows/call-build-macos-packages.yaml
     needs:
       - get-meta
-    with:
-      version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
-      nightly-build-info: ${{ needs.get-meta.outputs.date }}
-
-  # We want to copy the UBI image to ghcr.io/telemetryforge/agent:version and
-  # the distroless image to ghcr.io/telemetryforge/agent:version-slim
-  copy-common-images:
-    # Only run for releases to reduce unnecessary load on the registry
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-    name: Promote release images
-    needs:
-      - get-meta
-      - build-image
     permissions:
       contents: read
-      packages: write
-      id-token: write
-    uses: ./.github/workflows/call-publish-release-images.yaml
     with:
-      version: ${{ needs.build-image.outputs.version }}
-    secrets:
-      github-token: ${{ secrets.GITHUB_TOKEN }}
+      version: ${{ needs.get-meta.outputs.version }}
+      ref: ${{ github.sha }}
+      nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      run-tests: ${{ github.ref_type != 'tag' }}
 
   test-containers:
     name: Test container images
@@ -220,10 +92,11 @@ jobs:
     with:
       image: ${{ matrix.image-base }}
       image-tag: ${{ needs.build-image.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
     secrets:
       github-token: ${{ secrets.GITHUB_TOKEN }}
     needs:
+      - get-meta
       - build-image
     permissions:
       packages: read
@@ -232,8 +105,8 @@ jobs:
       fail-fast: false
       matrix:
         image-base:
-          - "ghcr.io/telemetryforge/agent/ubi"
-          - "ghcr.io/telemetryforge/agent/debian"
+          - ${{ needs.get-meta.outputs.ubi-image-base }}
+          - ${{ needs.get-meta.outputs.debian-image-base }}
 
   test-packages:
     name: Test packages
@@ -241,23 +114,62 @@ jobs:
       - get-meta
       - build-linux
     uses: ./.github/workflows/call-test-packages.yaml
+    permissions:
+      contents: read
+      packages: read
     with:
       build-matrix: ${{ needs.get-meta.outputs.linux-targets }}
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
-      # Request to run on self-hosted runners if this is a PR and we have the label set, otherwise use the standard runners
-      amd-runner-label: ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build-self-hosted') && 'self-ubuntu-latest') || 'namespace-profile-ubuntu-latest' }}
     secrets:
       dockerhub-token: ${{ secrets.DOCKERHUB_PUBLIC_READ_TOKEN }}
       github-token: ${{ secrets.GITHUB_TOKEN }}
 
-  # Placeholder to make it simple to create a status check on this, do not change name.
-  # Instead of modifying branch protection rules every time we add a new job, we just
-  # add it as a dependency of this job.
-  # This job must always run last so it depends on all other jobs that must complete.
-  # Note that jobs that are conditionally run (e.g. not on PRs) must be excluded here.
-  # If you add a new job that must complete then add it here.
+  # Staging upload: signs packages and uploads to GCS staging for every commit on main/release branches.
+  # The actual GitHub release is only created for version tags (handled by release-build.yaml).
+  staging-upload:
+    name: Sign and upload staging artefacts
+    needs:
+      - get-meta
+      - build-linux
+      - build-windows
+      - build-macos
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Authenticate with GCP
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: "projects/841522437311/locations/global/workloadIdentityPools/github-actions/providers/github-actions"
+          service_account: "terraform-infra@infrastructure-464010.iam.gserviceaccount.com"
+
+      - name: Sign packages
+        # Ignore any failures so we upload anything we do have
+        continue-on-error: true
+        uses: ./.github/actions/sign-packages
+
+      - name: Upload packages to Google Cloud Storage
+        id: upload-packages
+        uses: google-github-actions/upload-cloud-storage@6397bd7208e18d13ba2619ee21b9873edc94427a # v3.0.0
+        with:
+          path: output/
+          # We still use the old buckets from before our rename
+          destination: fluentdo-agent-staging/${{ needs.get-meta.outputs.version }}/
+
+  # Required to support our auto-release cron job that looks for the last successful build.
+  # This job is required for the auto-release workflow to work as we search for its name.
   tests-complete:
     name: All tests complete
     # We use this to always run even if a previous job fails or is skipped (which we check for)
@@ -275,263 +187,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
       - name: Decide whether the needed jobs succeeded or failed
-        uses: re-actors/alls-green@05ac9388f0aebcb5727afa17fcccfecd6f8ec5fe # v1.2.2
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           # Add any jobs that can be skipped here to avoid failure of this job
-          allowed-skips: build-linux,build-windows,build-macos,test-packages
+          # allowed-skips: build-macos
           # Convert the needs object to JSON to pass it in
           jobs: ${{ toJSON(needs) }}
       - name: All tests complete
         run: echo "All tests complete"
         shell: bash
-
-  # runs for every commit except only versioned releases are pushed. this allows dry running the job for every PR and
-  # allows dependent downstream jobs to dry run as well.
-  release:
-    name: Create release
-    needs:
-      - get-meta
-      - build-image
-      # We need packages to be built for a release
-      - build-linux
-      - build-windows
-      # Deliberately exclude the following for a release and also to dry run PRs
-      # - copy-common-images
-      # - tests-complete
-    runs-on: ubuntu-latest
-    permissions:
-      packages: read
-      actions: read
-      contents: read
-      # We no longer need write permissions as we use a PAT due to https://github.com/softprops/action-gh-release/issues/411#issuecomment-4062182124
-      # contents: write
-      id-token: write
-    env:
-      UBI_IMAGE_NAME: ghcr.io/telemetryforge/agent/ubi
-      DISTROLESS_IMAGE_NAME: ghcr.io/telemetryforge/agent/debian
-      TAG: ${{ needs.build-image.outputs.version }}
-    steps:
-      - name: Harden the runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
-        with:
-          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
-
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        # We need full history to be able to detect branch ancestry
-        with:
-          fetch-depth: 0
-
-      - name: Download all artefacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          path: output
-          pattern: |
-            *package*
-
-      - name: Filter out headers and extra packages
-        run: |
-          find output/ -type f \( -iname '*-headers.rpm' -o -iname '*-extra.rpm' -o -iname '*-headers.deb' -o -iname '*-extra.deb' \) -delete -print
-        shell: bash
-
-      - name: Install dependencies to support signing
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y createrepo-c rpm debsigs coreutils
-        shell: bash
-
-      - name: Authenticate with GCP
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          workload_identity_provider: "projects/841522437311/locations/global/workloadIdentityPools/github-actions/providers/github-actions"
-          service_account: "terraform-infra@infrastructure-464010.iam.gserviceaccount.com"
-
-      - id: get-secrets
-        name: Get secrets from GCP Secret Manager
-        # This step retrieves secrets from GCP Secret Manager and sets them as outputs
-        # The secrets can then be accessed in subsequent steps using ${{ steps.get-secrets.outputs.<secret_name> }}
-        uses: "google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262" # v3.0.0
-        with:
-          secrets: |-
-            gpg_private_key:projects/626836145334/secrets/GPG_PRIVATE_KEY
-            gpg_private_key_passphrase:projects/626836145334/secrets/GPG_PRIVATE_KEY_PASSPHRASE
-
-      - name: Import GPG key for signing
-        id: import_gpg
-        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
-        with:
-          gpg_private_key: ${{ steps.get-secrets.outputs.gpg_private_key }}
-          passphrase: ${{ steps.get-secrets.outputs.gpg_private_key_passphrase }}
-
-      - name: Sign and generate checksums
-        run: ./scripts/sign-packages.sh
-        env:
-          GPG_KEY: ${{ steps.import_gpg.outputs.name }}
-          BASE_DIR: ${{ github.workspace }}/output/
-
-      - name: Package into a single tarball so we can have individual distributions
-        # No packages unless we use specific labels for a PR
-        if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-packages') || contains(github.event.pull_request.labels.*.name, 'build-linux') || contains(github.event.pull_request.labels.*.name, 'build-windows') }}
-        run: |
-          tar -czvf $GITHUB_WORKSPACE/deliverables.tar.gz -C output .
-        shell: bash
-
-      - name: Log in to the Container registry
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          image: ${{ env.UBI_IMAGE_NAME }}:${{ env.TAG }}
-          artifact-name: image-ubi-sbom.spdx
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
-          output-file: image-ubi-sbom.spdx
-
-      - uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          image: ${{ env.DISTROLESS_IMAGE_NAME }}:${{ env.TAG }}
-          artifact-name: image-debian-sbom.spdx
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
-          output-file: image-debian-sbom.spdx
-
-      - name: Generate JSON schema from container
-        timeout-minutes: 1
-        # We don't want to fail the release if this fails since it's not critical and can be debugged after the fact if needed
-        continue-on-error: true
-        run: |
-          echo "Generating JSON schema from container image"
-          docker run --rm -t "${{ env.UBI_IMAGE_NAME }}:${{ env.TAG }}" -J > output/telemetry-forge-ubi-schema.json
-          docker run --rm -t "${{ env.DISTROLESS_IMAGE_NAME }}:${{ env.TAG }}" -J > output/telemetry-forge-debian-schema.json
-          # We use the UBI image schema as the main one since it has more metadata and we can link to the distroless one for reference
-          cp output/telemetry-forge-ubi-schema.json output/telemetry-forge-agent-schema.json
-        shell: bash
-
-      - name: Save image as tarball
-        run: |
-          mkdir -p output
-          skopeo copy \
-            --all \
-            --remove-signatures \
-            --src-creds "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
-            "docker://${{ env.UBI_IMAGE_NAME }}:${{ env.TAG }}" \
-            "oci-archive:output/telemetryforge-agent-container.tar"
-          skopeo copy \
-            --all \
-            --remove-signatures \
-            --src-creds "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
-            "docker://${{ env.DISTROLESS_IMAGE_NAME }}:${{ env.TAG }}" \
-            "oci-archive:output/telemetryforge-agent-container-slim.tar"
-          tar -czvf output/telemetryforge-agent-container.tar.gz output/telemetryforge-agent-container.tar output/telemetryforge-agent-container-slim.tar
-          rm -f output/telemetryforge-agent-container.tar output/telemetryforge-agent-container-slim.tar
-        shell: bash
-
-      - name: Construct release info
-        # Add target info and OSS version to new JSON file
-        run: |
-          jq '. += { "oss_version": "${{ needs.get-meta.outputs.oss-version }}"}' build-config.json | tee output/release.json
-        shell: bash
-
-      - name: Make nice Linux targets list
-        id: linux-targets
-        run: |
-          LINUX_TARGETS=$(echo '${{ needs.get-meta.outputs.linux-targets }}' | jq -r '. | join(", ")')
-          echo "linux-targets=$LINUX_TARGETS"
-          echo "linux-targets=$LINUX_TARGETS" >> $GITHUB_OUTPUT
-        shell: bash
-
-      - name: Debug
-        if: always()
-        run: ls -lR
-        shell: bash
-
-      - name: Check if commit is on default branch
-        id: check_branch
-        run: |
-          # Check if the current commit exists on the default branch
-          if git branch -r --contains ${{ github.sha }} | grep -q "origin/${{ github.event.repository.default_branch }}"; then
-            echo "is_default=true" >> $GITHUB_OUTPUT
-          else
-            echo "is_default=false" >> $GITHUB_OUTPUT
-          fi
-        shell: bash
-
-      - id: get-secrets-release
-        if: github.ref_type == 'tag'
-        name: Get secrets from GCP Secret Manager for release creation
-        # We need a custom PAT for creating a release on an older commit SHA
-        # https://github.com/softprops/action-gh-release/issues/411#issuecomment-4062182124
-        uses: "google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262" # v3.0.0
-        with:
-          secrets: |-
-            github-pat:projects/626836145334/secrets/GITHUB_CI_PAT
-
-      - name: Create release
-        if: github.ref_type == 'tag'
-        # This may fail for workflow_dispatch if the release already exists
-        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3.0.0
-        with:
-          append_body: true
-          token: ${{ steps.get-secrets-release.outputs.github-pat }}
-          body: |
-            Telemetry Forge Agent release for ${{ github.ref_name }} version
-
-            Version: ${{ needs.get-meta.outputs.version }}
-            OSS Version: ${{ needs.get-meta.outputs.oss-version }}
-
-            Targets:
-              - Windows: 2022/2025
-              - Linux: ${{ steps.linux-targets.outputs.linux-targets }}
-
-            Images:
-              - ${{ env.UBI_IMAGE_NAME }}:${{ env.TAG }}
-              - ${{ env.DISTROLESS_IMAGE_NAME }}:${{ env.TAG }}
-          files: |
-            install.sh
-            *.spdx
-            output/*.json
-            deliverables.tar.gz
-            output/telemetryforge-agent-container.tar.gz
-            output/package-macos-*
-            output/package-windows-*
-          fail_on_unmatched_files: false
-          generate_release_notes: true
-          tag_name: ${{ github.ref_name }}
-          # Ensure we create from the appropriate ref for non-latest builds
-          # Use the commit SHA to ensure we create from the exact commit the tag points to
-          target_commitish: ${{ github.sha }}
-          # Only make the latest release if the commit exists on the default branch
-          make_latest: ${{ steps.check_branch.outputs.is_default == 'true' }}
-
-      - name: Upload packages to Google Cloud Storage if not a PR
-        # Only if not a pull request
-        if: ${{ github.event_name != 'pull_request' }}
-        id: upload-packages
-        uses: google-github-actions/upload-cloud-storage@6397bd7208e18d13ba2619ee21b9873edc94427a # v3.0.0
-        with:
-          path: output/
-          # We still use the old buckets from before our rename
-          destination: fluentdo-agent-${{ needs.get-meta.outputs.build-type }}/${{ needs.get-meta.outputs.version }}/
-
-  update-docs:
-    needs:
-      - get-meta
-      - release
-    if: github.ref_type == 'tag'
-    permissions:
-      contents: read
-      pull-requests: write
-      id-token: write
-    name: Update documentation on release
-    uses: telemetryforge/documentation/.github/workflows/call-add-mapping-version.yaml@694143c942c2481eb49ccbaa99f9b6c13d25d84e
-    with:
-      agent-version: ${{ needs.get-meta.outputs.version }}
-      oss-version: ${{ needs.get-meta.outputs.oss-version }}
