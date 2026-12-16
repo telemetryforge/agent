@@ -280,8 +280,13 @@ static flb_sds_t extract_customs_section(const char *config_path)
 
         /* If in customs section */
         if (in_customs) {
-            /* Check if we left the section */
-            if (indent <= customs_indent && *ptr != '\n' && *ptr != '\0') {
+            /*
+             * Check if we left the section. The items of a list can have the
+             * same indentation as its key, and comments can have any.
+             */
+            if (indent <= customs_indent &&
+                *ptr != '\n' && *ptr != '\r' && *ptr != '\0' && *ptr != '#' &&
+                !(indent == customs_indent && strncmp(ptr, "- ", 2) == 0)) {
                 break;
             }
 
