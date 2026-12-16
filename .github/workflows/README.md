@@ -184,7 +184,7 @@ The main CI/CD pipeline is split across three workflow files based on trigger co
 - Push to `main` and `release/**` branches
 - Manual workflow dispatch
 
-**Purpose:** Full build and staging upload on every commit to main or release branches. Signs packages and uploads artefacts to GCS staging bucket.
+**Purpose:** Full build and staging upload on every commit to main or release branches. Signs packages and uploads artefacts to GCS staging bucket. Every job checks out the commit that triggered the run (`github.sha`), so a later push to the branch cannot change what is built or tested.
 
 **Jobs:**
 
