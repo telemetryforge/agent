@@ -381,12 +381,14 @@ static struct flb_config_map config_map[] = {
     {
         FLB_CONFIG_MAP_STR, "ignore_fields", NULL,
         FLB_CONFIG_MAP_MULT, FLB_TRUE, offsetof(struct dedup_ctx, ignore_fields),
-        "Field names to ignore when calculating record hash"
+        "Field names to ignore when calculating record hash. Use the dotted "
+        "name for nested fields, e.g: kubernetes.pod_id"
     },
     {
         FLB_CONFIG_MAP_STR, "ignore_regexes", NULL,
         FLB_CONFIG_MAP_MULT, FLB_TRUE, offsetof(struct dedup_ctx, ignore_field_patterns),
-        "Regex patterns for field names to ignore when calculating record hash"
+        "Regex patterns for field names to ignore when calculating record hash. "
+        "Nested fields are matched by their full dotted name"
     },
 
     /* EOF */

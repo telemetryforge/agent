@@ -81,6 +81,15 @@ class DedupPipeline:
         return [record for record in self._records()[before:] if "~batch" not in record]
 
 
+def batch(**varying):
+    (name, values), = varying.items()
+    return [{"msg": "same", name: value} for value in values]
+
+
+def pods(*names, field="pod_id"):
+    return [{"msg": "same", "kubernetes": {field: name, "ns": "prod"}} for name in names]
+
+
 def test_keeps_one_of_each_duplicate_in_a_batch(tmp_path):
     with DedupPipeline(tmp_path, {}) as pipeline:
         first, second = {"msg": "a"}, {"msg": "b"}
@@ -119,3 +128,40 @@ def test_ignored_fields_do_not_make_records_unique(tmp_path, options, ignored):
         assert pipeline.send(records) == records[:1]
         other = {"msg": "other", **{name: 0 for name in ignored}}
         assert pipeline.send([other]) == [other]
+
+
+@pytest.mark.parametrize("options", [
+    {"ignore_fields": ["kubernetes.pod_id"]},
+    {"ignore_regexes": ["^kubernetes\\.pod_"]},
+    {"ignore_regexes": ["pod_id"]},
+], ids=["field", "anchored_regex", "unanchored_regex"])
+def test_nested_field_is_ignored(tmp_path, options):
+    with DedupPipeline(tmp_path, options) as pipeline:
+        records = pods("a", "b", "c")
+        assert pipeline.send(records) == records[:1]
+        # Only the named field is ignored, not its siblings.
+        other = {"msg": "same", "kubernetes": {"pod_id": "a", "ns": "test"}}
+        assert pipeline.send([other]) == [other]
+
+
+def test_regex_anchored_to_top_level_does_not_match_nested_fields(tmp_path):
+    with DedupPipeline(tmp_path, {"ignore_regexes": ["^pod_"]}) as pipeline:
+        records = pods("a", "b")
+        assert pipeline.send(records) == records
+        assert pipeline.send(batch(pod_id=["a", "b"])) == batch(pod_id=["a"])
+
+
+def test_names_containing_dots_are_matched(tmp_path):
+    options = {"ignore_fields": ["trace.id", "kubernetes.labels.app.io/hash"]}
+    with DedupPipeline(tmp_path, options) as pipeline:
+        records = [
+            {"trace.id": i, "kubernetes": {"labels": {"app.io/hash": i, "app": "web"}}}
+            for i in range(3)
+        ]
+        assert pipeline.send(records) == records[:1]
+
+
+def test_nesting_is_part_of_record_identity(tmp_path):
+    with DedupPipeline(tmp_path, {"ignore_fields": ["unused"]}) as pipeline:
+        records = [{"a": {"b": 1}}, {"a": {}, "b": 1}, {"a": {"b": {}}}, {"a.b": 1}]
+        assert pipeline.send(records) == records
