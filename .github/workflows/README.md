@@ -357,7 +357,7 @@ reduce runner disk usage while retaining debugging information.
 
 **Jobs:**
 
-1. **find-last-good** - Finds the last successful build commit
+1. **find-last-good** - Finds the last successful build commit and works out its tag with `scripts/get-next-release-tag.sh`
 2. **create-tag** - Creates and pushes a new version tag
 
 **Key Features:**
@@ -365,6 +365,7 @@ reduce runner disk usage while retaining debugging information.
 - Automatic tag creation based on schedule
 - Different versioning for LTS (25.10.x) and mainline (vYY.M.W)
 - Finds last successful "Branch Build and Test" workflow run
+- Fails if that commit of `main` was already released, unless run by hand with `allow-repeat`. LTS branches only get a warning
 - Validates tag doesn't already exist
 - Uses PAT to trigger downstream workflows
 - Dry-run support for testing
@@ -372,7 +373,7 @@ reduce runner disk usage while retaining debugging information.
 **Tag Formats:**
 
 - LTS: `v25.10.x` or `v26.4.x` (incremental patch version)
-- Mainline: `vYY.M.W` (year.month.week)
+- Mainline: `vYY.M.W` (year.month.week), for the Monday of the week, or the next free number if that tag exists
 
 ### Update Docs Workflow Pin
 
