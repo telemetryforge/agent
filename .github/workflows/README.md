@@ -267,7 +267,7 @@ reduce runner disk usage while retaining debugging information.
 
 **Triggers:**
 
-- Pull requests to `main` and `release/**` when `source/**`, the workflow file or its script changes
+- Pull requests to `main` and `release/**` (except `release/*-lts`) when `source/**`, the workflow file or its script changes
 
 **Purpose:** Runs a selection of the pytest suite in `source/tests/integration`, which comes from upstream, against a build of the agent.
 

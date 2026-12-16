@@ -12,10 +12,14 @@ import uuid
 
 
 def _pack(value):
+    if value is None:
+        return b"\xc0"
     if isinstance(value, bool):
         return b"\xc3" if value else b"\xc2"
     if isinstance(value, int):
         return struct.pack(">Bq", 0xD3, value)
+    if isinstance(value, float):
+        return struct.pack(">Bd", 0xCB, value)
     if isinstance(value, str):
         data = value.encode()
         return struct.pack(">BI", 0xDB, len(data)) + data

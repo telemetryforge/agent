@@ -19,9 +19,6 @@ teardown() {
         echo "Skipping teardown"
     else
         stopFluentBit
-        if [[ -n "${DEDUP_DIR:-}" ]]; then
-            rm -rf "$DEDUP_DIR"
-        fi
     fi
 }
 
@@ -54,9 +51,8 @@ runProcessorConfig() {
 
 @test "processor: dedup drops duplicates and remembers them after a restart" {
     local config="$BATS_TEST_DIRNAME/resources/processor-dedup-ignore.yaml"
-    DEDUP_DIR=$(mktemp -d)
-    export DEDUP_INPUT_FILE="$DEDUP_DIR/input.log"
-    export DEDUP_STORAGE_PATH="$DEDUP_DIR/storage"
+    export DEDUP_INPUT_FILE="$BATS_TEST_TMPDIR/input.log"
+    export DEDUP_STORAGE_PATH="$BATS_TEST_TMPDIR/storage"
 
     # The records only differ in ignored fields, until the last one
     cat > "$DEDUP_INPUT_FILE" <<'EOF'
