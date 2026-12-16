@@ -1254,8 +1254,9 @@ int flb_main(int argc, char **argv)
             handler_signal = 0;
             ret = flb_reload(ctx, cf_opts);
             if (ret == FLB_RELOAD_ABORTED) {
-                /* Both contexts are gone, see below */
+                /* the old and the new context are both destroyed */
                 flb_bin_restarting = ret;
+                ctx = NULL;
                 break;
             }
         }
@@ -1287,7 +1288,12 @@ int flb_main(int argc, char **argv)
             else {
                 flb_bin_restarting = ret;
                 if (ret == FLB_RELOAD_ABORTED) {
-                    /* The old and the new context were destroyed, do not use them */
+                    /*
+                     * flb_reload() destroyed the old context before the new
+                     * one failed to start, so there is no context left to
+                     * poll. Leave the loop instead of reading freed memory.
+                     */
+                    ctx = NULL;
                     break;
                 }
             }
@@ -1302,7 +1308,12 @@ int flb_main(int argc, char **argv)
     if (exit_signal) {
         flb_signal_exit(exit_signal);
     }
-    if (flb_bin_restarting != FLB_RELOAD_ABORTED) {
+
+    /*
+     * An aborted reload leaves no context. Do not check flb_bin_restarting
+     * here: on Windows the console handler thread can reset it.
+     */
+    if (ctx != NULL) {
         ret = ctx->config->exit_status_code;
     }
 
@@ -1313,7 +1324,7 @@ int flb_main(int argc, char **argv)
     }
 
 
-     if (flb_bin_restarting == FLB_RELOAD_ABORTED) {
+     if (ctx == NULL) {
          fprintf(stderr, "reloading is aborted and exit\n");
      }
      else {
