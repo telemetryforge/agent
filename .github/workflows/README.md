@@ -449,6 +449,8 @@ reduce runner disk usage while retaining debugging information.
 **Key Features:**
 
 - Targets all active LTS branches (e.g. `release/25.10-lts`)
+- Copies `scripts/` as well, except `setup-code.sh`
+- Removes workflows and scripts that `main` has removed or renamed
 - Dry-run support for testing
 - Scheduled updates reduce churn from frequent dependency and workflow-action updates
 

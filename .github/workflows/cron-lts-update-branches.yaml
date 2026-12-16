@@ -43,9 +43,9 @@ jobs:
       - name: Get Github Actions and other CICD updates
         run: |
           git fetch
-          git checkout origin/main -- .github/
-          # Grab any extra scripts that may have been added in case they are needed for the workflow updates
-          git checkout origin/main -- scripts/
+          # Include any extra scripts in case they are needed for the workflow updates.
+          # This also removes files that main has removed or renamed, so that old workflows do not run as well as their replacements.
+          git restore --source=origin/main --staged --worktree .github/ scripts/
           # Never update setup-code.sh or any other scripts that are used to set up the build environment, as those may be different for the LTS branch and we don't want to break the build.
           git restore --source=HEAD --staged --worktree scripts/setup-code.sh
         shell: bash
