@@ -78,6 +78,9 @@ jobs:
       - name: Install BATS
         uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e # 4.1.0
         with:
+          # Releases after 1.12 wait for the whole BATS_TEST_TIMEOUT when a test fails.
+          # Keep in step with testing/Dockerfile.bats.
+          bats-version: 1.12.0
           github-token: ${{ secrets.GITHUB_TOKEN }}
           assert-install: false
           detik-install: false
