@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -38,6 +39,12 @@ class MockModel(ThreadingHTTPServer):
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             self.server.requests.append((self.path, request))
+            if self.path == "/slow-output":
+                time.sleep(4)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             # The prompt holds the message, then one numbered line per rule.
             message = request["messages"][-1]["content"].split("1.")[0]
             answers = ["yes" if word in message else "no" for word in ("ERROR", "SLOW")]
@@ -147,3 +154,31 @@ def test_request_sent_to_the_model(tmp_path):
     prompt = request["messages"][-1]["content"]
     for text in (ERROR["log"], "Is this an error?", "Is this slow?"):
         assert text in prompt
+
+
+def test_shutdown_with_a_tagged_record_in_flight(tmp_path):
+    """The delivery outlasts the grace period (strict Valgrind checks the memory use)."""
+    with MockModel() as model:
+        config = tmp_path / "llm_tag.yaml"
+        url = {"host": "127.0.0.1", "port": model.server_port}
+        config.write_text(yaml.safe_dump({
+            "service": {"flush": 0.2, "grace": 1, "http_server": True,
+                        "http_port": "${FLUENT_BIT_HTTP_MONITORING_PORT}"},
+            "pipeline": {
+                "inputs": [{"name": "dummy", "tag": "original", "samples": 1,
+                            "dummy": json.dumps(ERROR)}],
+                "filters": [{"name": "llm_tag", "match": "original", "model_id": "mock",
+                             "model_endpoint": f"http://127.0.0.1:{model.server_port}",
+                             "tags": [{"tag": "errors", "prompt": "Is this an error?"}]}],
+                "outputs": [{"name": "http", "match": "errors", "uri": "/slow-output",
+                             "format": "json", **url}],
+            },
+        }))
+        service = FluentBitTestService(str(config))
+        service.start()
+        try:
+            service.wait_for_condition(
+                lambda: "/slow-output" in [path for path, _ in model.requests],
+                timeout=15, interval=0.1, description="delivery of the tagged record")
+        finally:
+            service.stop()

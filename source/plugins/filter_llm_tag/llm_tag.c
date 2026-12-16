@@ -421,7 +421,14 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
         /* Allocate results array */
         batch_results = flb_calloc(rule_count, sizeof(int));
         if (!batch_results) {
-            flb_plg_error(ctx->ins, "failed to allocate batch results");
+            flb_plg_error(ctx->ins, "failed to allocate batch results, keeping original record");
+            ret = flb_log_event_encoder_emit_raw_record(
+                      &log_encoder,
+                      log_decoder.record_base,
+                      log_decoder.record_length);
+            if (ret == FLB_EVENT_ENCODER_SUCCESS) {
+                records_kept++;
+            }
             flb_free(log_message);
             continue;
         }
@@ -728,11 +735,10 @@ static int cb_llm_tag_exit(void *data, struct flb_config *config)
         flb_openai_client_destroy(ctx->openai_client);
     }
 
-    /* Destroy shared emitter */
-    if (ctx->emitter) {
-        flb_input_instance_exit(ctx->emitter, config);
-        flb_input_instance_destroy(ctx->emitter);
-    }
+    /*
+     * The emitter is an input of the engine, which releases it after the outputs:
+     * deliveries of its records can still be in flight here.
+     */
     if (ctx->emitter_name) {
         flb_sds_destroy(ctx->emitter_name);
     }
