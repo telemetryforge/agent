@@ -144,6 +144,7 @@ FLUENT_BIT_BINARY=/opt/telemetryforge-agent/bin/fluent-bit ./run-package-integra
 ### Kubernetes integration tests (`run-k8s-integration-tests.sh`)
 
 This script creates a KIND cluster, prepares an image, and runs k8s integration tests.
+With Docker it loads only the image for the Docker server's platform, which needs Docker 28 or later.
 
 Useful environment variables:
 
