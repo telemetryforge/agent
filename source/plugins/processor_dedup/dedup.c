@@ -134,6 +134,9 @@ static int persistent_path(struct flb_processor_instance *ins,
         return -1;
     }
     proc = ins->pu->parent;
+    if (!proc->data) {
+        return -1;
+    }
 
     if (proc->source_plugin_type == FLB_PLUGIN_INPUT) {
         type = "input";
