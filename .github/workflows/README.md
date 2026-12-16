@@ -217,7 +217,7 @@ The main CI/CD pipeline is split across three workflow files based on trigger co
 5. **build-macos** - Builds macOS packages
 6. **copy-common-images** - Promotes release images to standard locations
 7. **release** - Creates GitHub release with signed artefacts, SBOMs, and uploads to GCS
-8. **update-docs** - Updates documentation with new version mappings
+8. **update-docs** - Updates documentation with new version mappings and security scans. Runs after `copy-common-images` and `release`, as it scans the promoted image and the latest GitHub release. A failed Red Hat catalog submission does not block it
 
 **Outputs:**
 
@@ -959,7 +959,7 @@ sequenceDiagram
     RelBuild->>Registry: copy-common-images
     RelBuild->>RelBuild: release job (SBOM, schema, tarballs, signing)
     RelBuild->>GCS: Upload release artifacts
-    RelBuild->>Docs: update-docs
+    RelBuild->>Docs: update-docs (after copy-common-images and release)
   end
 ```
 
