@@ -23,6 +23,7 @@
 #include <fluent-bit/flb_utils.h>
 #include <fluent-bit/flb_pack.h>
 #include <fluent-bit/flb_parser.h>
+#include <fluent-bit/flb_time.h>
 #include <fluent-bit/flb_unescape.h>
 #include <fluent-bit/flb_log_event_decoder.h>
 #include <fluent-bit/flb_log_event_encoder.h>
@@ -67,6 +68,7 @@ static int pod_service_stop = FLB_FALSE;
 void *update_pod_service_map(void *arg)
 {
     int ret;
+    struct flb_time now;
     struct timespec deadline;
 
     flb_engine_evl_init();
@@ -85,7 +87,9 @@ void *update_pod_service_map(void *arg)
         fetch_pod_service_map(task_args->ctx,task_args->api_server_url,&metadata_mutex);
         flb_plg_debug(task_args->ctx->ins, "Updating pod to service map after %d seconds", task_args->ctx->aws_pod_service_map_refresh_interval);
 
-        clock_gettime(CLOCK_REALTIME, &deadline);
+        /* CLOCK_REALTIME is not available on Windows */
+        flb_time_get(&now);
+        deadline = now.tm;
         deadline.tv_sec += task_args->ctx->aws_pod_service_map_refresh_interval;
 
         pthread_mutex_lock(&pod_service_stop_mutex);
