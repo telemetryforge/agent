@@ -39,6 +39,7 @@ PLUGINS=(
 	scenarios/filter_kubernetes
 	scenarios/filter_llm_tag
 	scenarios/in_git_config
+	scenarios/output_shutdown
 	scenarios/processor_dedup
 	scenarios/processor_log_sampling
 	scenarios/structured_options

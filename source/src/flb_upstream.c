@@ -1036,6 +1036,46 @@ int flb_upstream_conn_release(struct flb_connection *conn)
     return prepare_destroy_conn_safe(conn);
 }
 
+/*
+ * Abort the requests in progress on the upstreams of an output worker, as if
+ * they had timed out. This must be called by that worker, from its event loop.
+ * Returns the number of requests aborted by this call.
+ */
+int flb_upstream_conn_abort_busy(struct mk_list *list)
+{
+    int count = 0;
+    struct mk_list *head;
+    struct mk_list *u_head;
+    struct flb_upstream *u;
+    struct flb_connection *u_conn;
+
+    mk_list_foreach(head, list) {
+        u = mk_list_entry(head, struct flb_upstream, base._head);
+
+        mk_list_foreach(u_head, &u->queue.busy_queue) {
+            u_conn = mk_list_entry(u_head, struct flb_connection, _head);
+
+            /*
+             * A connection without an event is not waiting for the network yet,
+             * for example during a DNS lookup: the caller has to try again.
+             */
+            if (u_conn->net_error != -1 ||
+                !MK_EVENT_IS_REGISTERED((&u_conn->event))) {
+                continue;
+            }
+
+            /* Same steps as for a timeout, see flb_upstream_conn_timeouts() */
+            u_conn->net_error = ETIMEDOUT;
+            shutdown_connection(u_conn);
+            mk_event_inject(u_conn->evl, &u_conn->event,
+                            u_conn->event.mask, FLB_TRUE);
+            count++;
+        }
+    }
+
+    return count;
+}
+
 int flb_upstream_conn_timeouts(struct mk_list *list)
 {
     time_t now;

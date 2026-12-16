@@ -275,7 +275,7 @@ reduce runner disk usage while retaining debugging information.
 
 1. **integration-tests** - Builds the agent and runs each group of tests twice, the second time with strict Valgrind:
    - HTTP inputs: the selection that upstream runs in `input-http-pause-tests.yaml`
-   - Plugins: the test harness, the Kubernetes filter and the plugins that only exist in this repository
+   - Plugins: the test harness, the Kubernetes filter, the plugins that only exist in this repository, and other behaviour we have fixed here
 
 **Key Features:**
 
