@@ -67,7 +67,8 @@ FLB_EXPORT int flb_sampling_fixed_window(struct sampling_state *state,
         /*
          * The window follows the time of the records, which can be in the past
          * when reading a backlog. Count those separately, so they do not reset
-         * the limit for new records when both are mixed.
+         * the limit for new records when both are mixed. Only one older window
+         * is tracked, so mixing several of them can exceed the limit.
          */
         if (current_time < state->past_window_start ||
             current_time >= state->past_window_start + window_size) {
@@ -131,7 +132,8 @@ FLB_EXPORT int flb_sampling_sliding_window(struct sampling_state *state,
 
     /*
      * Records a window or more behind the latest one, such as a backlog, have
-     * their own buckets. Both can be mixed without resetting each other.
+     * their own buckets. Both can be mixed without resetting each other, but
+     * mixing several older windows can exceed the limit as they share buckets.
      */
     if (current_time > state->latest_time) {
         state->latest_time = current_time;
@@ -409,7 +411,8 @@ static struct flb_config_map config_map[] = {
     {
         FLB_CONFIG_MAP_INT, "max_logs_per_window", "1000",
         0, FLB_TRUE, offsetof(struct log_sampling_ctx, max_logs_per_window),
-        "Maximum logs to keep per window"
+        "Maximum logs to keep per window. Older logs, such as a backlog, have their "
+        "own limit. It can be exceeded if logs of several older windows are mixed"
     },
     {
         FLB_CONFIG_MAP_DOUBLE, "decay_base_rate", "0.1",
