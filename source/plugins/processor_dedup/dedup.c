@@ -188,16 +188,8 @@ static int cb_init(struct flb_processor_instance *ins,
         return -1;
     }
 
-    /* Create CMetrics context */
-    ctx->cmt = cmt_create();
-    if (!ctx->cmt) {
-        flb_plg_error(ins, "failed to create cmetrics context");
-        flb_record_dedup_destroy(ctx->dedup);
-        flb_kv_release(&ignore_fields);
-        flb_kv_release(&ignore_patterns);
-        flb_free(ctx);
-        return -1;
-    }
+    /* Metrics are registered in the context owned by the processor instance */
+    ctx->cmt = ins->cmt;
 
     /* Create counters */
     ctx->cmt_records_processed = cmt_counter_create(ctx->cmt,
@@ -247,9 +239,6 @@ static int cb_init(struct flb_processor_instance *ins,
 
     /* Set context */
     flb_processor_instance_set_context(ins, ctx);
-
-    /* Set metrics context in instance */
-    ins->cmt = ctx->cmt;
 
     /* Update RocksDB metrics after initialization */
     update_rocksdb_metrics(ctx);
