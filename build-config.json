@@ -60,6 +60,8 @@
       "ubuntu/22.04",
       "ubuntu/24.04",
       "ubuntu/26.04",
+      "opensuse/16.1",
+      "sles/15.7",
       "suse/15"
     ]
   },
