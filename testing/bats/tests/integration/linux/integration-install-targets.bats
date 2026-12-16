@@ -33,7 +33,8 @@ setupFile() {
     local install_script="${repo_root}/install.sh"
     assert_file_exist "$install_script"
     run ${CONTAINER_RUNTIME:-docker} run --rm -t -v "${install_script}:/install.sh:ro" \
-        almalinux:8 /bin/sh -c '/install.sh --debug'
+        almalinux:8 /bin/sh -c 'yum install -yq epel-release && \
+            /install.sh --debug'
     assert_success
     assert_output --partial 'Telemetry Forge Agent installation completed successfully!'
     refute_output --partial '[ERROR]'
@@ -103,6 +104,30 @@ setupFile() {
     run ${CONTAINER_RUNTIME:-docker} run --rm -t -v "${install_script}:/install.sh:ro" \
         debian:trixie /bin/sh -c 'apt-get update -qq && apt-get install -qqy curl && /install.sh --debug'
     assert_success
+    assert_output --partial 'Telemetry Forge Agent installation completed successfully!'
+    refute_output --partial '[ERROR]'
+}
+
+@test "integration: install of openSUSE Leap 15.6" {
+    local repo_root="${BATS_TEST_DIRNAME:?}/../../../../.."
+    local install_script="${repo_root}/install.sh"
+    assert_file_exist "$install_script"
+    run ${CONTAINER_RUNTIME:-docker} run --rm -t -v "${install_script}:/install.sh:ro" \
+        opensuse/leap:15.6 /bin/sh -c '/install.sh --debug'
+    assert_success
+    assert_output --partial 'Importing package signing key'
+    assert_output --partial 'Telemetry Forge Agent installation completed successfully!'
+    refute_output --partial '[ERROR]'
+}
+
+@test "integration: install of SLES 15.7" {
+    local repo_root="${BATS_TEST_DIRNAME:?}/../../../../.."
+    local install_script="${repo_root}/install.sh"
+    assert_file_exist "$install_script"
+    run ${CONTAINER_RUNTIME:-docker} run --rm -t -v "${install_script}:/install.sh:ro" \
+        registry.suse.com/bci/bci-base:15.7 /bin/sh -c '/install.sh --debug'
+    assert_success
+    assert_output --partial 'Importing package signing key'
     assert_output --partial 'Telemetry Forge Agent installation completed successfully!'
     refute_output --partial '[ERROR]'
 }
