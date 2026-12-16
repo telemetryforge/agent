@@ -338,6 +338,7 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
     int ret;
     int records_kept = 0;
     int records_emitted = 0;
+    int records_dropped = 0;
 
     ctx = (struct flb_llm_tag *) filter_context;
 
@@ -407,7 +408,7 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
 
         /* Query LLM for rules - use batch mode for efficiency */
         int match_all = (ctx->tags_match_mode && strcmp(ctx->tags_match_mode, "all") == 0);
-        int any_matched = 0;
+        int any_emitted = 0;
         int rule_count = 0;
         int rule_idx;
         int *batch_results;
@@ -450,8 +451,6 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
             rule = mk_list_entry(r_head, struct llm_rule, _head);
 
             if (batch_results[rule_idx]) {
-                any_matched = 1;
-
                 /* Emit record with new tag */
                 flb_plg_debug(ctx->ins, "emitting record with tag '%s'",
                               rule->tag);
@@ -463,6 +462,7 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
                                            ctx->emitter,
                                            i_ins);
                 if (ret == 0) {
+                    any_emitted = 1;
                     records_emitted++;
                     ctx->records_emitted++;
                 }
@@ -478,9 +478,11 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
 
         flb_free(batch_results);
 
-        /* Keep or drop original record based on whether rules matched */
-        if (any_matched) {
-            /* Rules matched - drop original unless keep_record is true */
+        /*
+         * Drop the original only if a copy was emitted with a new tag: if the
+         * emitter rejected the record, dropping the original would lose it.
+         */
+        if (any_emitted) {
             if (ctx->keep_record) {
                 ret = flb_log_event_encoder_emit_raw_record(
                           &log_encoder,
@@ -492,12 +494,13 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
                 }
             }
             else {
+                records_dropped++;
                 ctx->records_dropped++;
             }
         }
         else {
-            /* No rules matched - keep original record with original tag */
-            flb_plg_debug(ctx->ins, "no rules matched, keeping original record");
+            /* Nothing was emitted - keep original record with original tag */
+            flb_plg_debug(ctx->ins, "record not retagged, keeping original record");
             ret = flb_log_event_encoder_emit_raw_record(
                       &log_encoder,
                       log_decoder.record_base,
@@ -515,7 +518,11 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
                   records_kept, records_emitted);
 
     /* Set output */
-    if (records_kept > 0) {
+    if (records_dropped == 0) {
+        /* Every original is kept, so the input can be used as it is */
+        ret = FLB_FILTER_NOTOUCH;
+    }
+    else if (records_kept > 0) {
         *out_buf = log_encoder.output_buffer;
         *out_bytes = log_encoder.output_length;
         ret = FLB_FILTER_MODIFIED;
@@ -524,9 +531,10 @@ static int cb_llm_tag_filter(const void *data, size_t bytes,
         flb_log_event_encoder_claim_internal_buffer_ownership(&log_encoder);
     }
     else {
+        /* Every record was retagged: an empty result drops the originals */
         *out_buf = NULL;
         *out_bytes = 0;
-        ret = FLB_FILTER_NOTOUCH;
+        ret = FLB_FILTER_MODIFIED;
     }
 
     flb_log_event_decoder_destroy(&log_decoder);
