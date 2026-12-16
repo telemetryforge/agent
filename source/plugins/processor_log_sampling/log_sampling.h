@@ -53,13 +53,17 @@ struct log_sampling_ctx {
         /* Fixed window state */
         time_t window_start;
         int current_window_count;
+        time_t past_window_start;      /* window for older records */
+        int past_window_count;
         
         /* Sliding window state */
-        struct {
+        struct sampling_bucket {
             time_t timestamp;
             int count;
         } *buckets;
-        int bucket_count;
+        struct sampling_bucket *past_buckets;  /* buckets for older records */
+        int bucket_count;                      /* size of each list */
+        time_t latest_time;
         
         /* Statistics */
         uint64_t total_logs_seen;

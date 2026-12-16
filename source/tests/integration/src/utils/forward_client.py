@@ -29,10 +29,14 @@ def _pack(value):
     raise TypeError(f"cannot encode {type(value)}")
 
 
-def send_batch(port, tag, records, *, host="127.0.0.1", timeout=10):
-    """Send the records as one chunk and wait until the server acknowledges it."""
-    now = int(time.time())
-    entries = b"".join(_pack([now, record]) for record in records)
+def send_batch(port, tag, records, *, host="127.0.0.1", timeout=10, timestamp=None):
+    """Send the records as one chunk and wait until the server acknowledges it.
+
+    They are sent with the current time unless a timestamp is given.
+    """
+    if timestamp is None:
+        timestamp = int(time.time())
+    entries = b"".join(_pack([timestamp, record]) for record in records)
     chunk = uuid.uuid4().hex
     with socket.create_connection((host, port), timeout=timeout) as connection:
         connection.sendall(_pack([tag, entries, {"size": len(records), "chunk": chunk}]))

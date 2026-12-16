@@ -1,6 +1,7 @@
 """End-to-end checks for the downstream log_sampling processor."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,30 @@ def test_limit_and_window_size_are_applied(tmp_path, window_type, order):
     assert [json.loads(line) for line in output.read_text().splitlines()] == [
         {"n": n} for n in range(3)
     ]
+
+
+@pytest.mark.parametrize("window_type", ["fixed", "sliding"])
+def test_limit_applies_to_each_window_of_a_backlog(tmp_path, window_type):
+    """Records from before the agent started have windows of their own."""
+    service = make_service(tmp_path, {
+        "window_type": window_type, "window_size": 60, "max_logs_per_window": 3})
+    output = tmp_path / "records.out"
+    now = int(time.time())
+    service.start()
+    try:
+        for age in (0, 36000, 35900, 35800):
+            send_batch(service.flb_listener_port, "logs",
+                       [{"age": age, "n": n} for n in range(5)], timestamp=now - age)
+        # Nothing has used this window yet, so the record is always kept.
+        send_batch(service.flb_listener_port, "logs", [{"end": True}], timestamp=now + 600)
+        service.wait_for_condition(
+            lambda: output.exists() and '"end"' in output.read_text(),
+            interval=0.1, description="last record")
+    finally:
+        service.stop()
+    records = [json.loads(line) for line in output.read_text().splitlines()]
+    assert records == [{"age": age, "n": n} for age in (0, 36000, 35900, 35800)
+                       for n in range(3)] + [{"end": True}]
 
 
 @pytest.mark.parametrize("options", [
