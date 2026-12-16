@@ -24,6 +24,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      # Required for GCP secrets access
+      id-token: write
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
