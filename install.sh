@@ -274,7 +274,8 @@ detect_distro() {
     # Extract version appropriately based on distribution
     # Ubuntu uses full X.Y version (e.g., 24.04)
     # Debian uses codename (e.g., bookworm, bullseye)
-    # RPM-based distros use major version only (e.g., 8, 9)
+    # SUSE uses full X.Y version (e.g., 15.7, 16.1)
+    # Other RPM-based distros use major version only (e.g., 8, 9)
     case "$DISTRO_ID" in
         ubuntu)
             # Keep full version for Ubuntu (X.Y format)
@@ -284,6 +285,10 @@ detect_distro() {
             # Convert Debian version number to codename
             convert_debian_version_to_codename "$DISTRO_VERSION"
             log_debug "Converted Debian version to codename: $DISTRO_VERSION"
+            ;;
+        opensuse-leap|suse|sles|opensuse)
+            # Packages can be specific to a SUSE minor version (X.Y format)
+            log_debug "Keeping full version for $DISTRO_ID: $DISTRO_VERSION"
             ;;
         *)
             # Extract major version only for other distros
@@ -575,6 +580,8 @@ find_package() {
     # Determine the target OS and architecture identifiers
     local target_os=""
     local target_arch_dir_suffix=""
+    # Set when an older or more generic package can be used if there is no exact match
+    local fallback_target=""
 
     # Map detected OS to package directory names
     case "$os_type" in
@@ -620,8 +627,16 @@ find_package() {
                         log_debug "Mapped DISTRO_ID=$DISTRO_ID to target_os=$target_os"
                         ;;
                     opensuse-leap|suse|sles|opensuse)
-                        target_os="suse"
-                        log_debug "Mapped DISTRO_ID=$DISTRO_ID to target_os=$target_os"
+                        # SLES 15.7 and openSUSE Leap 16.1 have their own packages, any other 15.x
+                        # (or releases before these were added) uses the generic suse/15 one
+                        target_os="opensuse"
+                        if [ "$DISTRO_ID" = "sles" ]; then
+                            target_os="sles"
+                        fi
+                        if [[ "${DISTRO_VERSION%%.*}" == "15" ]]; then
+                            fallback_target="suse-15"
+                        fi
+                        log_debug "Mapped DISTRO_ID=$DISTRO_ID to target_os=$target_os, fallback_target=$fallback_target"
                         ;;
                     alpine)
                         target_os="alpine"
@@ -670,21 +685,22 @@ find_package() {
 
     log_debug "Final mapping: target_os=$target_os, target_arch_dir_suffix=$target_arch_dir_suffix, DISTRO_VERSION=$DISTRO_VERSION"
 
-    # Build the expected package directory path
+    # Build the expected package directory paths, in order of preference
     # Construct candidate directory names for the package
     # e.g., package-almalinux-8.arm64
     # e.g., package-almalinux-8 (for amd64)
-    local package_dir="package-${target_os}-${DISTRO_VERSION}${target_arch_dir_suffix}"
+    local package_dirs=("package-${target_os}-${DISTRO_VERSION}${target_arch_dir_suffix}")
+    if [ -n "$fallback_target" ]; then
+        package_dirs+=("package-${fallback_target}${target_arch_dir_suffix}")
+    fi
 
-    log_debug "Attempting to find package in: $package_dir"
+    log_debug "Attempting to find package in: ${package_dirs[*]}"
 
     # Try telemetryforge-agent prefix first, then fluentdo-agent for legacy versions
     local package_prefixes=("telemetryforge-agent" "fluentdo-agent")
     local all_attempted_paths=()
     local found_package=""
     local found_dir=""
-
-    log_debug "Trying directory: $package_dir"
 
     for prefix in "${package_prefixes[@]}"; do
         if [ -n "$found_package" ]; then
@@ -724,24 +740,27 @@ find_package() {
                 ;;
         esac
 
-        for filename in "${package_filenames[@]}"; do
-            local package_url="${TELEMETRY_FORGE_AGENT_URL}/${version}/output/${package_dir}/${filename}"
-            log_debug "Attempting to access: $package_url"
-            all_attempted_paths+=("$package_url")
+        for package_dir in "${package_dirs[@]}"; do
+            log_debug "Trying directory: $package_dir"
+            for filename in "${package_filenames[@]}"; do
+                local package_url="${TELEMETRY_FORGE_AGENT_URL}/${version}/output/${package_dir}/${filename}"
+                log_debug "Attempting to access: $package_url"
+                all_attempted_paths+=("$package_url")
 
-            # Use HEAD request to check if file exists without downloading
-            local http_code
-            http_code=$(curl -s -o /dev/null -w "%{http_code}" -L "$package_url" 2>/dev/null)
-            log_debug "HTTP response code: $http_code"
+                # Use HEAD request to check if file exists without downloading
+                local http_code
+                http_code=$(curl -s -o /dev/null -w "%{http_code}" -L "$package_url" 2>/dev/null)
+                log_debug "HTTP response code: $http_code"
 
-            if [ "$http_code" = "200" ]; then
-                log_debug "Found package at: $package_url"
-                found_package="$filename"
-                found_dir="$package_dir"
-                break 2  # Break out of both loops
-            else
-                log_debug "Not found (HTTP $http_code): $package_url"
-            fi
+                if [ "$http_code" = "200" ]; then
+                    log_debug "Found package at: $package_url"
+                    found_package="$filename"
+                    found_dir="$package_dir"
+                    break 3  # Break out of all loops
+                else
+                    log_debug "Not found (HTTP $http_code): $package_url"
+                fi
+            done
         done
     done
 
