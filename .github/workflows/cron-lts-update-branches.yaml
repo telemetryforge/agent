@@ -47,7 +47,7 @@ jobs:
           # Grab any extra scripts that may have been added in case they are needed for the workflow updates
           git checkout origin/main -- scripts/
           # Never update setup-code.sh or any other scripts that are used to set up the build environment, as those may be different for the LTS branch and we don't want to break the build.
-          git restore --cached scripts/setup-code.sh
+          git restore --source=HEAD --staged --worktree scripts/setup-code.sh
         shell: bash
 
       - name: Debug
@@ -74,7 +74,7 @@ jobs:
             github-pat:projects/626836145334/secrets/GITHUB_CI_PAT
 
       - name: Create a PR with the update
-        if: ${{ github.event_name != 'workflow_dispatch' || !github.event.inputs.dry-run }}
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry-run }}
         id: cpr
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
