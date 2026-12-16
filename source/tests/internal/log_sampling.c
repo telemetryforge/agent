@@ -231,11 +231,33 @@ static void test_sliding_window_edge_cases()
     flb_free(state.buckets);
 }
 
+static void test_sliding_window_steady_rate()
+{
+    struct sampling_state state = {0};
+    int window_size = 5;
+    time_t start = 1000;
+    int i;
+
+    state.bucket_count = window_size;
+    state.buckets = flb_calloc(state.bucket_count, sizeof(*state.buckets));
+    TEST_CHECK(state.buckets != NULL);
+
+    /* One log per second never exceeds five logs in five seconds */
+    for (i = 0; i < window_size * 4; i++) {
+        TEST_CHECK(flb_sampling_sliding_window(&state, start + i, window_size,
+                                               window_size) == FLB_TRUE);
+        TEST_MSG("log dropped after %d seconds", i);
+    }
+
+    flb_free(state.buckets);
+}
+
 TEST_LIST = {
     { "fixed_window_basic", test_fixed_window_basic },
     { "sliding_window_basic", test_sliding_window_basic },
     { "exponential_decay_basic", test_exponential_decay_basic },
     { "fixed_window_edge_cases", test_fixed_window_edge_cases },
     { "sliding_window_edge_cases", test_sliding_window_edge_cases },
+    { "sliding_window_steady_rate", test_sliding_window_steady_rate },
     { 0 }
 };

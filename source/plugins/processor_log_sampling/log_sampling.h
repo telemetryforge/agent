@@ -38,6 +38,7 @@ enum log_sampling_window_type {
 
 struct log_sampling_ctx {
     /* Configuration */
+    flb_sds_t window_type_name;
     enum log_sampling_window_type window_type;
     int window_size;           /* Window size in seconds */
     int max_logs_per_window;   /* Maximum logs to keep per window */

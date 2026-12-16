@@ -96,9 +96,12 @@ FLB_EXPORT int flb_sampling_sliding_window(struct sampling_state *state,
     int total_in_window = 0;
     int i;
     
-    /* Clear old buckets */
+    /*
+     * Clear old buckets. The one that is exactly window_size old is the bucket
+     * about to be reused, so its count must not carry over.
+     */
     for (i = 0; i < state->bucket_count; i++) {
-        if (state->buckets[i].timestamp < cutoff_time) {
+        if (state->buckets[i].timestamp <= cutoff_time) {
             state->buckets[i].count = 0;
             state->buckets[i].timestamp = 0;
         }
@@ -187,7 +190,6 @@ static int cb_log_sampling_init(struct flb_processor_instance *ins,
                                 struct flb_config *config)
 {
     struct log_sampling_ctx *ctx;
-    const char *window_type_str;
     int ret;
     
     ctx = flb_calloc(1, sizeof(struct log_sampling_ctx));
@@ -205,20 +207,26 @@ static int cb_log_sampling_init(struct flb_processor_instance *ins,
         return FLB_PROCESSOR_FAILURE;
     }
     
-    /* Parse window type */
-    window_type_str = flb_processor_instance_get_property("window_type", ins);
-    if (window_type_str) {
-        ctx->window_type = parse_window_type(window_type_str);
-        if (ctx->window_type == -1) {
-            flb_plg_error(ins, "invalid window_type: %s", window_type_str);
-            flb_free(ctx);
-            return FLB_PROCESSOR_FAILURE;
-        }
+    ret = parse_window_type(ctx->window_type_name);
+    if (ret == -1) {
+        flb_plg_error(ins, "invalid window_type: %s", ctx->window_type_name);
+        flb_free(ctx);
+        return FLB_PROCESSOR_FAILURE;
     }
-    else {
-        ctx->window_type = LOG_SAMPLING_WINDOW_FIXED;
+    ctx->window_type = ret;
+
+    /* Both are used as divisors */
+    if (ctx->window_size <= 0) {
+        flb_plg_error(ins, "invalid window_size: %d", ctx->window_size);
+        flb_free(ctx);
+        return FLB_PROCESSOR_FAILURE;
     }
-    
+    if (ctx->decay_interval <= 0) {
+        flb_plg_error(ins, "invalid decay_interval: %d", ctx->decay_interval);
+        flb_free(ctx);
+        return FLB_PROCESSOR_FAILURE;
+    }
+
     /* Initialize window state */
     if (ctx->window_type == LOG_SAMPLING_WINDOW_SLIDING) {
         ctx->state.bucket_count = ctx->window_size;
@@ -336,7 +344,7 @@ static int cb_log_sampling_exit(struct flb_processor_instance *ins, void *data)
 static struct flb_config_map config_map[] = {
     {
         FLB_CONFIG_MAP_STR, "window_type", LOG_SAMPLING_WINDOW_TYPE_FIXED,
-        0, FLB_TRUE, offsetof(struct log_sampling_ctx, window_type),
+        0, FLB_TRUE, offsetof(struct log_sampling_ctx, window_type_name),
         "Window type: fixed, sliding, or exponential"
     },
     {
