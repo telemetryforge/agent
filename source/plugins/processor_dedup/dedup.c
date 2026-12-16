@@ -86,6 +86,25 @@ static void cb_dedup_compact(struct flb_config *config, void *data)
     }
 }
 
+/* Copy the values of a multiple-entry option into a key-value list */
+static int copy_option_values(struct mk_list *values, struct mk_list *list)
+{
+    struct mk_list *head;
+    struct flb_config_map_val *entry;
+
+    if (!values) {
+        return 0;
+    }
+
+    flb_config_map_foreach(head, entry, values) {
+        if (!flb_kv_item_create(list, entry->val.str, NULL)) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 static int cb_init(struct flb_processor_instance *ins,
                    void *source_plugin_instance,
                    int source_plugin_type,
@@ -95,8 +114,8 @@ static int cb_init(struct flb_processor_instance *ins,
     char dedup_path[2048];
     struct dedup_ctx *ctx;
     struct flb_record_dedup_options dedup_opts;
-    struct mk_list *head;
-    struct flb_kv *new_kv;
+    struct mk_list ignore_fields;
+    struct mk_list ignore_patterns;
 
     ctx = flb_calloc(1, sizeof(struct dedup_ctx));
     if (!ctx) {
@@ -137,35 +156,17 @@ static int cb_init(struct flb_processor_instance *ins,
         return -1;
     }
 
-    /* Process ignore_fields and ignore_field_patterns if provided */
-    struct mk_list processed_ignore_fields;
-    struct mk_list processed_ignore_patterns;
-    mk_list_init(&processed_ignore_fields);
-    mk_list_init(&processed_ignore_patterns);
+    /* The options only need to outlive the context creation, which copies them */
+    mk_list_init(&ignore_fields);
+    mk_list_init(&ignore_patterns);
 
-    /* Remove our properties from the instance properties list to avoid double-free */
-    struct mk_list *tmp_head;
-    struct flb_kv *prop_kv;
-    mk_list_foreach_safe(head, tmp_head, &ins->properties) {
-        prop_kv = mk_list_entry(head, struct flb_kv, _head);
-        if ((strcasecmp(prop_kv->key, "ignore_fields") == 0 ||
-             strcasecmp(prop_kv->key, "ignore_regexes") == 0) && prop_kv->val) {
-            /* Create our own copy */
-            if (strcasecmp(prop_kv->key, "ignore_fields") == 0) {
-                new_kv = flb_kv_item_create(&processed_ignore_fields, prop_kv->val, NULL);
-                if (!new_kv) {
-                    flb_plg_error(ins, "failed to add ignore field: %s", prop_kv->val);
-                }
-            } else {
-                new_kv = flb_kv_item_create(&processed_ignore_patterns, prop_kv->val, NULL);
-                if (!new_kv) {
-                    flb_plg_error(ins, "failed to add ignore regex: %s", prop_kv->val);
-                }
-            }
-            /* Remove from properties list */
-            mk_list_del(&prop_kv->_head);
-            /* We can't free it - it was allocated by YAML parser */
-        }
+    if (copy_option_values(ctx->ignore_fields, &ignore_fields) != 0 ||
+        copy_option_values(ctx->ignore_field_patterns, &ignore_patterns) != 0) {
+        flb_plg_error(ins, "failed to load the fields to ignore");
+        flb_kv_release(&ignore_fields);
+        flb_kv_release(&ignore_patterns);
+        flb_free(ctx);
+        return -1;
     }
 
     /* Initialize dedup options */
@@ -174,15 +175,15 @@ static int cb_init(struct flb_processor_instance *ins,
     dedup_opts.cache_size = ctx->cache_size;
     dedup_opts.write_buffer_size = ctx->write_buffer_size;
     dedup_opts.compact_interval = ctx->compact_interval;
-    dedup_opts.ignore_fields = &processed_ignore_fields;
-    dedup_opts.ignore_field_patterns = &processed_ignore_patterns;
+    dedup_opts.ignore_fields = &ignore_fields;
+    dedup_opts.ignore_field_patterns = &ignore_patterns;
 
     /* Create deduplication context */
     ctx->dedup = flb_record_dedup_context_create(dedup_path, &dedup_opts);
     if (!ctx->dedup) {
         flb_plg_error(ins, "failed to initialize deduplication");
-        flb_kv_release(&processed_ignore_fields);
-        flb_kv_release(&processed_ignore_patterns);
+        flb_kv_release(&ignore_fields);
+        flb_kv_release(&ignore_patterns);
         flb_free(ctx);
         return -1;
     }
@@ -192,8 +193,8 @@ static int cb_init(struct flb_processor_instance *ins,
     if (!ctx->cmt) {
         flb_plg_error(ins, "failed to create cmetrics context");
         flb_record_dedup_destroy(ctx->dedup);
-        flb_kv_release(&processed_ignore_fields);
-        flb_kv_release(&processed_ignore_patterns);
+        flb_kv_release(&ignore_fields);
+        flb_kv_release(&ignore_patterns);
         flb_free(ctx);
         return -1;
     }
@@ -241,8 +242,8 @@ static int cb_init(struct flb_processor_instance *ins,
     }
 
     /* Clean up our processed lists */
-    flb_kv_release(&processed_ignore_fields);
-    flb_kv_release(&processed_ignore_patterns);
+    flb_kv_release(&ignore_fields);
+    flb_kv_release(&ignore_patterns);
 
     /* Set context */
     flb_processor_instance_set_context(ins, ctx);

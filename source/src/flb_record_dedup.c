@@ -108,8 +108,8 @@ static uint64_t hash_msgpack_data_filtered(const void *data, size_t size,
     msgpack_packer pck;
 
     /* If no filtering needed, hash the raw data */
-    if (mk_list_is_empty(&ctx->ignore_fields) &&
-        mk_list_is_empty(&ctx->ignore_field_regexes)) {
+    if (mk_list_is_empty(&ctx->ignore_fields) == 0 &&
+        mk_list_is_empty(&ctx->ignore_field_regexes) == 0) {
         return cfl_hash_64bits(data, size);
     }
 
