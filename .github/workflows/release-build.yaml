@@ -55,7 +55,8 @@ jobs:
       version: ${{ needs.get-meta.outputs.version }}
       ref: ${{ github.ref }}
       target-matrix: ${{ needs.get-meta.outputs.linux-targets }}
-      nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      # Must be empty or the agent reports that it is not for production use
+      nightly-build-info: ""
       run-tests: false
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
@@ -70,7 +71,8 @@ jobs:
     with:
       version: ${{ needs.get-meta.outputs.version }}
       ref: ${{ github.ref }}
-      nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      # Must be empty or the agent reports that it is not for production use
+      nightly-build-info: ""
       run-tests: false
 
   build-macos:
@@ -82,7 +84,8 @@ jobs:
     with:
       version: ${{ needs.get-meta.outputs.version }}
       ref: ${{ github.ref }}
-      nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      # Must be empty or the agent reports that it is not for production use
+      nightly-build-info: ""
       run-tests: false
 
   copy-common-images:
@@ -158,6 +161,14 @@ jobs:
         if: ${{ needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' }}
         continue-on-error: true
         uses: ./.github/actions/sign-packages
+
+      - name: Check no package is a nightly build
+        if: ${{ needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools
+          ./scripts/check-release-packages.sh output
+        shell: bash
 
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         if: ${{ needs.build-image.result == 'success' }}
