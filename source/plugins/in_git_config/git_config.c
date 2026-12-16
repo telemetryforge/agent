@@ -20,6 +20,7 @@
 #include <fluent-bit/flb_input_plugin.h>
 #include <fluent-bit/flb_config.h>
 #include <fluent-bit/flb_error.h>
+#include <fluent-bit/flb_file.h>
 #include <fluent-bit/flb_log.h>
 #include <fluent-bit/flb_git.h>
 #include <fluent-bit/flb_sds.h>
@@ -1150,6 +1151,122 @@ static int is_git_config(struct flb_in_git_config *ctx, struct flb_config *confi
 }
 
 /**
+ * Describe where the saved state comes from, leaving out credentials so that
+ * they are not stored and can be rotated without fetching again
+ */
+static flb_sds_t get_config_source(struct flb_in_git_config *ctx)
+{
+    flb_sds_t source;
+    const char *credentials;
+    const char *rest = ctx->repo;
+    size_t len;
+    int prefix = 0;
+
+    len = find_url_credentials(ctx->repo, &credentials);
+    if (len > 0) {
+        prefix = credentials - ctx->repo;
+        rest = credentials + len + 1;
+    }
+
+    source = flb_sds_create_size(PATH_MAX);
+    if (!source) {
+        return NULL;
+    }
+
+    if (flb_sds_printf(&source, "repo: %.*s%s\nref: %s\npath: %s\n",
+                       prefix, ctx->repo, rest, ctx->ref, ctx->path) == NULL) {
+        flb_sds_destroy(source);
+        return NULL;
+    }
+
+    return source;
+}
+
+/**
+ * Forget the saved configs and references
+ */
+static void reset_saved_state(struct flb_in_git_config *ctx)
+{
+    const char *refs[] = {"cur", "new", "old", NULL};
+    flb_sds_t path;
+    int i;
+
+    for (i = 0; refs[i] != NULL; i++) {
+        path = config_deref(ctx, refs[i]);
+        if (path) {
+            remove(path);
+            flb_sds_destroy(path);
+        }
+
+        path = config_ref_filename(ctx, refs[i]);
+        if (path) {
+            remove(path);
+            flb_sds_destroy(path);
+        }
+    }
+}
+
+/**
+ * Discard the saved state if it was created for another repo, ref or path.
+ * State without a recorded source comes from an older version and is discarded
+ * too, as there is no way to know what it was created for.
+ */
+static int check_saved_source(struct flb_in_git_config *ctx)
+{
+    flb_sds_t source;
+    flb_sds_t filename;
+    flb_sds_t saved = NULL;
+    FILE *fp;
+    int ret = -1;
+
+    source = get_config_source(ctx);
+    if (!source) {
+        return -1;
+    }
+
+    filename = flb_sds_create_size(PATH_MAX);
+    if (!filename ||
+        flb_sds_printf(&filename, "%s%csource", ctx->configs_path, FLB_DIRCHAR) == NULL) {
+        goto cleanup;
+    }
+
+    saved = flb_file_read(filename);
+    if (saved && flb_sds_cmp(saved, source, flb_sds_len(source)) == 0) {
+        ret = 0;
+        goto cleanup;
+    }
+
+    if (config_ref_exists(ctx, "cur") || config_ref_exists(ctx, "new") ||
+        config_ref_exists(ctx, "old")) {
+        flb_plg_info(ctx->ins, "repo, ref or path changed, discarding the saved config");
+    }
+    reset_saved_state(ctx);
+
+    /* Record the source last: if this is interrupted the next start repeats it */
+    fp = fopen(filename, "wb");
+    if (!fp) {
+        flb_errno();
+        goto cleanup;
+    }
+    if (fwrite(source, 1, flb_sds_len(source), fp) == flb_sds_len(source)) {
+        ret = 0;
+    }
+    if (fclose(fp) != 0) {
+        ret = -1;
+    }
+
+cleanup:
+    if (saved) {
+        flb_sds_destroy(saved);
+    }
+    if (filename) {
+        flb_sds_destroy(filename);
+    }
+    flb_sds_destroy(source);
+    return ret;
+}
+
+/**
  * Check if we need to load existing config from cur.ref on startup
  * Returns the config path to load, or NULL if none found
  */
@@ -1195,6 +1312,7 @@ static int cb_git_config_init(struct flb_input_instance *ins,
 {
     struct flb_in_git_config *ctx;
     int ret;
+    int from_git;
 
     ctx = flb_calloc(1, sizeof(struct flb_in_git_config));
     if (!ctx) {
@@ -1324,6 +1442,17 @@ static int cb_git_config_init(struct flb_input_instance *ins,
         return -1;
     }
 
+    /*
+     * After a hot reload the agent runs the config from the repository, which
+     * was already checked when the startup config was loaded.
+     */
+    from_git = is_git_config(ctx, config);
+    if (!from_git && check_saved_source(ctx) != 0) {
+        flb_plg_warn(ins, "could not record the config source in %s, "
+                     "the config will be fetched again on the next start",
+                     ctx->configs_path);
+    }
+
     /* Check current SHA from cur.ref */
     flb_sds_t current_sha = get_current_sha(ctx);
     if (current_sha) {
@@ -1339,8 +1468,10 @@ static int cb_git_config_init(struct flb_input_instance *ins,
     /* Check if we have an existing config from previous run */
     ctx->pending_reload_config = check_existing_config(ctx);
 
-    /* Create header file from startup config (preserves all customs)
-     * Only if it doesn't already exist from a previous run
+    /*
+     * Create header file from startup config (preserves all customs). Update it
+     * on every start, so changes to the startup config are not undone by the
+     * reload. A config from the repository has no customs to copy.
      */
     flb_sds_t header_path = get_header_path(ctx);
     if (header_path) {
@@ -1349,7 +1480,7 @@ static int cb_git_config_init(struct flb_input_instance *ins,
 #else
         int header_exists = (access(header_path, F_OK) == 0);
 #endif
-        if (!header_exists) {
+        if (!header_exists || !from_git) {
             if (!config || !config->conf_path_file) {
                 flb_plg_error(ins, "no startup config path available for header creation");
                 flb_sds_destroy(header_path);
@@ -1369,7 +1500,10 @@ static int cb_git_config_init(struct flb_input_instance *ins,
 
             flb_plg_info(ins, "creating header file from startup config: %s", config->conf_path_file);
             ret = create_header_file(ctx, config->conf_path_file);
-            if (ret != FLB_TRUE) {
+            if (ret != FLB_TRUE && header_exists) {
+                flb_plg_warn(ins, "keeping the existing header file: %s", header_path);
+            }
+            else if (ret != FLB_TRUE) {
                 flb_plg_error(ins, "failed to create header file (customs section required in startup config)");
                 flb_sds_destroy(header_path);
                 if (ctx->git_ctx) {

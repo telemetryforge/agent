@@ -1,0 +1,270 @@
+"""End-to-end checks for the downstream git_config plugins."""
+
+import os
+import subprocess
+import threading
+from base64 import b64encode
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+import requests
+import yaml
+
+from utils.test_service import FluentBitTestService
+
+SERVICE = {"flush": 0.2, "grace": 1, "http_server": True, "hot_reload": True,
+           "http_port": "${FLUENT_BIT_HTTP_MONITORING_PORT}"}
+
+
+class GitRepository:
+    def __init__(self, path):
+        self.path = path
+        path.mkdir()
+        self._git("init", "-q")
+        self._git("checkout", "-q", "-b", "main")
+
+    def _git(self, *args):
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+            cwd=self.path, check=True, capture_output=True,
+        )
+
+    def commit(self, **messages):
+        """Commit one config per name, which writes that message over and over."""
+        for name, message in messages.items():
+            (self.path / f"{name}.yaml").write_text(yaml.safe_dump({
+                "service": SERVICE,
+                "pipeline": {
+                    "inputs": [{"name": "dummy", "rate": 5, "tag": "out",
+                                "dummy": f'{{"msg":"{message}"}}'}],
+                    "outputs": [{"name": "file", "match": "*", "format": "plain",
+                                 "path": "${GIT_CONFIG_TEST_OUTPUT}"}],
+                },
+            }))
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "update")
+
+    def branch(self, name):
+        self._git("checkout", "-q", "-b", name)
+
+
+@pytest.fixture
+def repository(tmp_path):
+    return GitRepository(tmp_path / "repo")
+
+
+class Agent:
+    """Runs the agent with git_config until the expected messages are written."""
+
+    def __init__(self, tmp_path):
+        self.tmp_path = tmp_path
+        self.config_dir = tmp_path / "state"
+        self.runs = 0
+
+    @property
+    def header(self):
+        return (self.config_dir / "configs" / "header.yaml").read_text()
+
+    def _service(self, repo, path, ref="main", **options):
+        self.runs += 1
+        output = self.tmp_path / f"output-{self.runs}"
+        output.mkdir()
+        config = self.tmp_path / "startup.yaml"
+        config.write_text(yaml.safe_dump({
+            "service": SERVICE,
+            "customs": [{"name": "git_config", "repo": str(repo), "ref": ref,
+                         "path": f"{path}.yaml", "config_dir": str(self.config_dir),
+                         "poll_interval": 1, **options}],
+            "pipeline": {"inputs": [{"name": "dummy", "tag": "startup"}],
+                         "outputs": [{"name": "null", "match": "*"}]},
+        }))
+        return output, FluentBitTestService(
+            str(config), extra_env={"GIT_CONFIG_TEST_OUTPUT": str(output)})
+
+    def start_only(self, repo, path, check):
+        """Run the agent without expecting a config from the repository."""
+        _, service = self._service(repo, path)
+        service.start()
+        try:
+            check(service)
+        finally:
+            service.stop()
+
+    def run(self, expected, *, repo, path, check=None, **options):
+        output, service = self._service(repo, path, **options)
+
+        def written():
+            path = output / "out"
+            return path.read_text() if path.exists() else ""
+
+        service.start()
+        try:
+            service.wait_for_condition(lambda: f'"{expected}"' in written(), timeout=20,
+                                       interval=0.1, description=f"message {expected}")
+            if check:
+                check(service)
+        finally:
+            service.stop()
+        # Every other message comes from a config that should not have been loaded.
+        assert set(written().splitlines()) <= {f'{{"msg":"{expected}"}}', ""}
+        return Path(service.flb.log_file).read_text()
+
+
+@pytest.fixture
+def agent(tmp_path):
+    return Agent(tmp_path)
+
+
+def test_changed_path_loads_the_new_file(agent, repository):
+    repository.commit(one="from one", two="from two")
+    agent.run("from one", repo=repository.path, path="one")
+    agent.run("from two", repo=repository.path, path="two")
+    agent.run("from one", repo=repository.path, path="one")
+
+
+def test_changed_ref_loads_the_new_branch(agent, repository):
+    repository.commit(one="from main")
+    repository.branch("next")
+    repository.commit(one="from next")
+    agent.run("from main", repo=repository.path, path="one")
+    agent.run("from next", repo=repository.path, path="one", ref="next")
+
+
+def test_changed_repo_loads_the_new_repository(agent, repository, tmp_path):
+    repository.commit(one="from first")
+    other = GitRepository(tmp_path / "other")
+    other.commit(one="from second")
+    agent.run("from first", repo=repository.path, path="one")
+    agent.run("from second", repo=other.path, path="one")
+
+
+def test_state_without_a_recorded_source_is_not_reused(agent, repository):
+    """State written by versions that did not record where it came from."""
+    repository.commit(one="from one", two="from two")
+    agent.run("from one", repo=repository.path, path="one")
+    (agent.config_dir / "configs" / "source").unlink(missing_ok=True)
+    agent.run("from two", repo=repository.path, path="two")
+
+
+def test_saved_config_is_used_while_the_repository_is_unavailable(agent, repository):
+    repository.commit(one="from one")
+    agent.run("from one", repo=repository.path, path="one")
+    repository.path.rename(repository.path.with_name("moved"))
+    log = agent.run("from one", repo=repository.path, path="one")
+    assert "found existing git config to load on startup" in log
+
+
+def test_changed_settings_survive_the_reload(agent, repository):
+    repository.commit(one="from one")
+    agent.run("from one", repo=repository.path, path="one")
+    agent.run("from one", repo=repository.path, path="one", poll_interval=2)
+    assert "poll_interval: 2" in agent.header
+
+
+class GitHttpServer(ThreadingHTTPServer):
+    """Serves repositories over HTTP using the CGI program shipped with git."""
+
+    daemon_threads = True
+
+    def __init__(self, root, password=None):
+        self.root = root
+        self.password = password
+        super().__init__(("127.0.0.1", 0), self.Handler)
+
+    def __enter__(self):
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.shutdown()
+        self.server_close()
+
+    class Handler(BaseHTTPRequestHandler):
+        def handle_git(self):
+            expected = b64encode(f"user:{self.server.password}".encode()).decode()
+            if self.server.password and self.headers.get("Authorization") != f"Basic {expected}":
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="git"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            url = urlsplit(self.path)
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            result = subprocess.run(
+                ["git", "-c", "safe.directory=*", "http-backend"], input=body,
+                capture_output=True, check=True,
+                env={**os.environ, "GIT_PROJECT_ROOT": str(self.server.root),
+                     "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": url.path,
+                     "QUERY_STRING": url.query, "REQUEST_METHOD": self.command,
+                     "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                     "CONTENT_LENGTH": str(len(body))},
+            )
+            headers, _, content = result.stdout.partition(b"\r\n\r\n")
+            headers = dict(line.split(": ", 1) for line in headers.decode().split("\r\n"))
+            self.send_response(int(headers.pop("Status", "200 OK").split()[0]))
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        do_GET = do_POST = handle_git
+
+        def log_message(self, *_):
+            pass
+
+
+def test_credentials_are_not_exposed(agent, repository, tmp_path):
+    repository.commit(one="from one")
+    metrics = []
+
+    def scrape(service):
+        url = f"http://127.0.0.1:{service.flb.http_monitoring_port}/api/v2/metrics/prometheus"
+        metrics.append(service.wait_for_condition(
+            lambda: (text := requests.get(url, timeout=5).text)
+            and "fluentbit_git_config_info{" in text and text,
+            description="git_config metrics"))
+
+    with GitHttpServer(tmp_path) as server:
+        host = f"127.0.0.1:{server.server_port}/repo/.git"
+        log = agent.run("from one", repo=f"http://user:s3cr3t@{host}", path="one",
+                        check=scrape)
+    source = (agent.config_dir / "configs" / "source").read_text()
+    for text in (metrics[0], log, source):
+        assert host in text
+        assert "s3cr3t" not in text
+
+
+def test_rotated_credentials_are_used_for_the_next_commit(agent, repository, tmp_path):
+    repository.commit(one="first")
+    with GitHttpServer(tmp_path, password="old") as server:
+        url = f"http://user:{{}}@127.0.0.1:{server.server_port}/repo/.git"
+        agent.run("first", repo=url.format("old"), path="one")
+        server.password = "new"
+        log = agent.run("first", repo=url.format("new"), path="one")
+        # Only the credentials changed, so the saved config is still valid.
+        assert "found existing git config to load on startup" in log
+        (agent.config_dir / "configs" / "cur.ref").unlink()
+        repository.commit(one="second")
+        agent.run("second", repo=url.format("new"), path="one")
+
+
+def test_password_containing_an_at_sign_is_masked(agent, repository):
+    # libgit2 rejects this URL, but the whole password must be masked in the log.
+    repository.commit(one="from one")
+    agent.run("from one", repo=repository.path, path="one")
+    logs = []
+
+    def wait_for_poll(service):
+        path = Path(service.flb.log_file)
+        logs.append(service.wait_for_condition(
+            lambda: "failed to get remote SHA" in path.read_text() and path.read_text(),
+            description="failed poll"))
+
+    agent.start_only("http://user:s3cr3t@token@127.0.0.1:1/repo", "one", wait_for_poll)
+    assert "@127.0.0.1:1/repo" in logs[0]
+    assert "s3cr3t" not in logs[0]
+    assert "token@" not in logs[0]

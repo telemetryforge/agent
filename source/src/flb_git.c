@@ -169,7 +169,16 @@ int flb_git_sync(struct flb_git_ctx *ctx)
     /* Try to open existing repository */
     ret = git_repository_open(&repo, ctx->local_path);
     if (ret == 0) {
-        /* Repository exists, fetch updates */
+        /*
+         * Repository exists, fetch updates. The URL can be different from the
+         * one that was cloned: another repository or new credentials.
+         */
+        ret = git_remote_set_url(repo, "origin", ctx->url);
+        if (ret != 0) {
+            git_repository_free(repo);
+            return -1;
+        }
+
         ret = git_remote_lookup(&remote, repo, "origin");
         if (ret != 0) {
             git_repository_free(repo);
