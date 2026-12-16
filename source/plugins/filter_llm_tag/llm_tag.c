@@ -724,10 +724,8 @@ static int cb_llm_tag_exit(void *data, struct flb_config *config)
         return 0;
     }
 
-    /* Don't destroy OpenAI client during shutdown - it can block on TLS mutex cleanup.
-     * Just set to NULL and let the process exit naturally. The OS will clean up. */
     if (ctx->openai_client) {
-        ctx->openai_client = NULL;
+        flb_openai_client_destroy(ctx->openai_client);
     }
 
     /* Destroy shared emitter */
