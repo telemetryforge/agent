@@ -855,7 +855,7 @@ install_package() {
         rpm)
             log_debug "Installing .rpm package"
             # Unlike yum, zypper rejects local packages signed with an unknown key
-            if [ "$PKG_MANAGER" = "zypper" ] && ! import_rpm_signing_key; then
+            if [ "${PKG_MANAGER##*/}" = "zypper" ] && ! import_rpm_signing_key; then
                 log_warning "Continuing without the signing key, zypper may reject the package"
             fi
             log_debug "Running: $SUDO $PKG_MANAGER install -y $INSTALL_ADDITIONAL_PARAMETERS $package_file"
