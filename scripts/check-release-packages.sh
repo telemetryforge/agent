@@ -15,6 +15,14 @@ PACKAGE_DIR=${1:-${PACKAGE_DIR:-output}}
 MARKER=${MARKER:-NIGHTLY_BUILD=}
 # The full hash of the commit the packages must report
 GIT_COMMIT=${GIT_COMMIT:-}
+# The packaging files of the branch being released, which is the one checked out
+PACKAGING_DIR=${PACKAGING_DIR:-$(dirname "${BASH_SOURCE[0]}")/../source/packaging}
+
+# LTS branches get this script from main, but their packages may not support reporting the commit
+if [[ -n "$GIT_COMMIT" ]] && ! grep -rqs 'ARG FLB_GIT_HASH' "$PACKAGING_DIR"; then
+	echo "WARNING: packages of this branch do not report their commit, so it is not checked" >&2
+	GIT_COMMIT=
+fi
 
 if ! command -v bsdtar >/dev/null 2>&1; then
 	echo "ERROR: bsdtar is required, install libarchive-tools" >&2
