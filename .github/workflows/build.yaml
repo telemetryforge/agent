@@ -26,7 +26,7 @@ jobs:
     with:
       get-version-from-tag: false
       use-full-linux-targets: false
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
   build-image:
     uses: ./.github/workflows/call-build-containers.yaml
     needs:
@@ -37,7 +37,7 @@ jobs:
       id-token: write
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
@@ -54,7 +54,7 @@ jobs:
       packages: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       target-matrix: ${{ needs.get-meta.outputs.linux-targets }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
       run-tests: ${{ github.ref_type != 'tag' }}
@@ -70,7 +70,7 @@ jobs:
       contents: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
       run-tests: ${{ github.ref_type != 'tag' }}
 
@@ -82,7 +82,7 @@ jobs:
       contents: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
       run-tests: ${{ github.ref_type != 'tag' }}
 
@@ -92,7 +92,7 @@ jobs:
     with:
       image: ${{ matrix.image-base }}
       image-tag: ${{ needs.build-image.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
     secrets:
       github-token: ${{ secrets.GITHUB_TOKEN }}
     needs:
@@ -120,7 +120,7 @@ jobs:
     with:
       build-matrix: ${{ needs.get-meta.outputs.linux-targets }}
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
       dockerhub-token: ${{ secrets.DOCKERHUB_PUBLIC_READ_TOKEN }}
