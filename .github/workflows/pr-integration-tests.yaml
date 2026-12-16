@@ -1,0 +1,96 @@
+name: PR - Run integration tests
+on:
+  pull_request:
+    branches:
+      - main
+      - "release/**"
+      # These get their workflows from main but do not have the integration tests
+      - "!release/*-lts"
+    paths:
+      - "source/**"
+      - "scripts/run-integration-tests.sh"
+      - ".github/workflows/pr-integration-tests.yaml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Set once from repo variable or override here for testing
+  STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
+
+jobs:
+  integration-tests:
+    name: Run integration tests for ${{ matrix.suite }}
+    # The pinned Python packages need a version of Python that has wheels for them,
+    # so use a fixed release here rather than the runner from the repo variables.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - http-inputs
+          - plugins
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bison build-essential cmake curl flex git pkg-config \
+            libbpf-dev libcurl4-openssl-dev libgit2-dev libsasl2-dev libssl-dev \
+            libsystemd-dev libyaml-dev zlib1g-dev \
+            python3-venv valgrind
+        shell: bash
+
+      - name: Build the agent and run tests
+        run: ./scripts/run-integration-tests.sh "$SUITE"
+        env:
+          SUITE: ${{ matrix.suite }}
+        shell: bash
+
+      - name: Upload results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-tests-${{ matrix.suite }}
+          path: source/tests/integration/results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Placeholder to make it simple to create a status check on this, do not change name.
+  # If you add a new job that must complete then add it here.
+  tests-complete:
+    name: All integration tests complete
+    # We use this to always run even if a previous job fails or is skipped (which we check for)
+    if: always()
+    needs:
+      - integration-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Decide whether the needed jobs succeeded or failed
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}
+
+      - name: All tests complete
+        run: echo "All integration tests complete"
+        shell: bash
