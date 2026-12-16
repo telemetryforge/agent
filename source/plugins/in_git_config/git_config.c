@@ -738,15 +738,41 @@ static flb_sds_t get_current_sha(struct flb_in_git_config *ctx)
 }
 
 /**
+ * Find the credentials in a repository URL: scheme://credentials@host/path
+ * Returns their length, or 0 if there are none
+ */
+static size_t find_url_credentials(const char *url, const char **credentials)
+{
+    const char *start;
+    const char *end;
+    const char *ptr;
+
+    start = strstr(url, "://");
+    if (!start) {
+        return 0;
+    }
+    start += 3;
+
+    /* A password can contain '@', so use the last one before the path */
+    end = start + strcspn(start, "/?#");
+    for (ptr = end; ptr > start; ptr--) {
+        if (ptr[-1] == '@') {
+            *credentials = start;
+            return ptr - 1 - start;
+        }
+    }
+
+    return 0;
+}
+
+/**
  * Sanitize repository URL by masking credentials
  */
 static flb_sds_t sanitize_repo_url(const char *url)
 {
     flb_sds_t sanitized;
-    char *at_sign;
-    char *proto_end;
-    size_t proto_len;
-    size_t cred_len;
+    const char *credentials;
+    size_t len;
 
     if (!url) {
         return NULL;
@@ -757,19 +783,39 @@ static flb_sds_t sanitize_repo_url(const char *url)
         return NULL;
     }
 
-    at_sign = strstr(sanitized, "@");
-    proto_end = strstr(sanitized, "://");
-
-    if (at_sign && proto_end && at_sign > proto_end) {
-        proto_len = (proto_end - sanitized) + 3;
-        cred_len = at_sign - sanitized - proto_len;
-        if (cred_len > 0) {
-            memset(sanitized + proto_len, '*', cred_len);
-        }
+    len = find_url_credentials(url, &credentials);
+    if (len > 0) {
+        memset(sanitized + (credentials - url), '*', len);
     }
 
     return sanitized;
 }
+
+#ifdef FLB_HAVE_METRICS
+/**
+ * Report the commit in use. The repository label must not expose credentials
+ */
+static void update_info_metric(struct flb_in_git_config *ctx)
+{
+    flb_sds_t sha;
+    flb_sds_t repo;
+    char sha_short[8];
+
+    sha = get_current_sha(ctx);
+    if (!sha) {
+        return;
+    }
+
+    repo = sanitize_repo_url(ctx->repo);
+    if (repo) {
+        snprintf(sha_short, sizeof(sha_short), "%.7s", sha);
+        cmt_gauge_set(ctx->cmt_info, cfl_time_now(), 1.0, 2,
+                      (char *[]) {sha_short, repo});
+        flb_sds_destroy(repo);
+    }
+    flb_sds_destroy(sha);
+}
+#endif
 
 /**
  * Thread function to perform reload
@@ -914,7 +960,6 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
 #ifdef FLB_HAVE_METRICS
     char *name;
     uint64_t ts;
-    char sha_short[8];
 #endif
 
 #ifdef FLB_HAVE_METRICS
@@ -936,6 +981,9 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
 
     /* Commit previous config if reload succeeded */
     commit_if_reloaded(ctx);
+#ifdef FLB_HAVE_METRICS
+    update_info_metric(ctx);
+#endif
 
     sanitized_repo = sanitize_repo_url(ctx->repo);
     flb_plg_debug(ctx->ins, "polling repository %s (ref: %s)",
@@ -1060,12 +1108,6 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
 
 #ifdef FLB_HAVE_METRICS
     cmt_gauge_set(ctx->cmt_last_reload_timestamp, ts, (double)(ts / 1000000000), 1, (char *[]) {name});
-    flb_sds_t metric_sha = get_current_sha(ctx);
-    if (metric_sha) {
-        snprintf(sha_short, sizeof(sha_short), "%.7s", metric_sha);
-        cmt_gauge_set(ctx->cmt_info, ts, 1.0, 2, (char *[]) {sha_short, ctx->repo});
-        flb_sds_destroy(metric_sha);
-    }
 #endif
 
     flb_sds_destroy(sha_config_path);
@@ -1153,10 +1195,6 @@ static int cb_git_config_init(struct flb_input_instance *ins,
 {
     struct flb_in_git_config *ctx;
     int ret;
-#ifdef FLB_HAVE_METRICS
-    char sha_short[8];
-    uint64_t ts;
-#endif
 
     ctx = flb_calloc(1, sizeof(struct flb_in_git_config));
     if (!ctx) {
@@ -1385,13 +1423,7 @@ static int cb_git_config_init(struct flb_input_instance *ins,
                                      "Git config plugin info",
                                      2, (char *[]) {"sha", "repo"});
 
-    flb_sds_t metric_sha = get_current_sha(ctx);
-    if (metric_sha) {
-        ts = cfl_time_now();
-        snprintf(sha_short, sizeof(sha_short), "%.7s", metric_sha);
-        cmt_gauge_set(ctx->cmt_info, ts, 1.0, 2, (char *[]) {sha_short, ctx->repo});
-        flb_sds_destroy(metric_sha);
-    }
+    update_info_metric(ctx);
 #endif
 
     /* Create collector */
