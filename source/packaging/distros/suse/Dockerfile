@@ -56,7 +56,7 @@ ARG CACHE_ID
 RUN --mount=type=cache,target=/var/cache/zypp,sharing=locked,id=suse-15-${CACHE_ID} \
     set -x; \
     zypper -n install curl tar git systemd autoconf automake flex libtool libcurl-devel libopenssl-devel libyajl-devel \
-    gcc gcc-c++ zlib-devel rpm-build expect systemd-devel systemd-rpm-macros libgit2-devel && \
+    gcc gcc-c++ cyrus-sasl-devel zlib-devel rpm-build expect systemd-devel systemd-rpm-macros libgit2-devel && \
     # Allow fluent-bit to find systemd
     ln -fs /usr/lib/systemd /lib/systemd
 
@@ -73,7 +73,7 @@ ARG CACHE_ID
 RUN --mount=type=cache,target=/var/cache/zypp,sharing=locked,id=suse-15-arm64-${CACHE_ID} \
     set -x; \
     zypper -n install curl tar git systemd autoconf automake flex libtool libcurl-devel libopenssl-devel libyajl-devel \
-    gcc gcc-c++ zlib-devel rpm-build expect systemd-devel systemd-rpm-macros libgit2-devel && \
+    gcc gcc-c++ cyrus-sasl-devel zlib-devel rpm-build expect systemd-devel systemd-rpm-macros libgit2-devel && \
     # Allow fluent-bit to find systemd
     ln -fs /usr/lib/systemd /lib/systemd
 
