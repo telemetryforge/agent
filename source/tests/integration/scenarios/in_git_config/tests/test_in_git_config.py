@@ -3,6 +3,7 @@
 import os
 import subprocess
 import threading
+import time
 from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 import requests
 import yaml
 
+from utils.fluent_bit_manager import FluentBitStartupError
 from utils.test_service import FluentBitTestService
 
 SERVICE = {"flush": 0.2, "grace": 1, "http_server": True, "hot_reload": True,
@@ -32,7 +34,7 @@ class GitRepository:
             cwd=self.path, check=True, capture_output=True,
         )
 
-    def commit(self, **messages):
+    def commit(self, *, filters=(), **messages):
         """Commit one config per name, which writes that message over and over."""
         for name, message in messages.items():
             (self.path / f"{name}.yaml").write_text(yaml.safe_dump({
@@ -40,6 +42,7 @@ class GitRepository:
                 "pipeline": {
                     "inputs": [{"name": "dummy", "rate": 5, "tag": "out",
                                 "dummy": f'{{"msg":"{message}"}}'}],
+                    "filters": list(filters),
                     "outputs": [{"name": "file", "match": "*", "format": "plain",
                                  "path": "${GIT_CONFIG_TEST_OUTPUT}"}],
                 },
@@ -68,7 +71,7 @@ class Agent:
     def header(self):
         return (self.config_dir / "configs" / "header.yaml").read_text()
 
-    def _service(self, repo, path, ref="main", **options):
+    def _service(self, repo, path, ref="main", rewrite=None, **options):
         self.runs += 1
         output = self.tmp_path / f"output-{self.runs}"
         output.mkdir()
@@ -80,7 +83,9 @@ class Agent:
                          "poll_interval": 1, **options}],
             "pipeline": {"inputs": [{"name": "dummy", "tag": "startup"}],
                          "outputs": [{"name": "null", "match": "*"}]},
-        }))
+        }, sort_keys=False))
+        if rewrite:
+            rewrite(config)
         return output, FluentBitTestService(
             str(config), extra_env={"GIT_CONFIG_TEST_OUTPUT": str(output)})
 
@@ -93,7 +98,11 @@ class Agent:
         finally:
             service.stop()
 
-    def run(self, expected, *, repo, path, check=None, **options):
+    def run(self, expected, **options):
+        return self.run_update(expected, **options)
+
+    def run_update(self, *expected, repo, path, check=None, update=None, **options):
+        """Wait for each message in turn. Call update after the first one."""
         output, service = self._service(repo, path, **options)
 
         def written():
@@ -102,14 +111,18 @@ class Agent:
 
         service.start()
         try:
-            service.wait_for_condition(lambda: f'"{expected}"' in written(), timeout=20,
-                                       interval=0.1, description=f"message {expected}")
+            for message in expected:
+                service.wait_for_condition(lambda: f'"{message}"' in written(), timeout=30,
+                                           interval=0.1, description=f"message {message}")
+                if update:
+                    update(service)
+                    update = None
             if check:
                 check(service)
         finally:
             service.stop()
         # Every other message comes from a config that should not have been loaded.
-        assert set(written().splitlines()) <= {f'{{"msg":"{expected}"}}', ""}
+        assert set(written().splitlines()) <= {f'{{"msg":"{text}"}}' for text in expected} | {""}
         return Path(service.flb.log_file).read_text()
 
 
@@ -157,11 +170,92 @@ def test_saved_config_is_used_while_the_repository_is_unavailable(agent, reposit
     assert "found existing git config to load on startup" in log
 
 
+@pytest.mark.parametrize("item", ["- name: git_config", "-\n  name: git_config"],
+                         ids=["same_line", "next_line"])
+def test_customs_list_without_indentation_survives_the_reload(agent, repository, item):
+    repository.commit(one="from one")
+
+    def rewrite(config):
+        text = config.read_text()
+        assert "customs:\n- name: git_config" in text
+        config.write_text(text.replace("- name: git_config", item))
+
+    agent.run("from one", repo=repository.path, path="one", rewrite=rewrite)
+    assert "poll_interval: 1" in agent.header
+
+
 def test_changed_settings_survive_the_reload(agent, repository):
     repository.commit(one="from one")
     agent.run("from one", repo=repository.path, path="one")
     agent.run("from one", repo=repository.path, path="one", poll_interval=2)
     assert "poll_interval: 2" in agent.header
+
+
+# Passes --dry-run, but the agent cannot start with it.
+CANNOT_START = {"name": "parser", "match": "*", "key_name": "msg", "parser": "not_defined"}
+# Refused before the running config is stopped.
+REFUSED = {"name": "grep", "match": "*", "not_an_option": "value"}
+
+
+def run_until_exit(agent, repository):
+    """Start the agent and wait for a config from the repository to stop it."""
+    _, service = agent._service(repository.path, "one")
+    try:
+        service.start()
+        service.wait_for_condition(lambda: service.flb.process.poll() is not None,
+                                   timeout=20, interval=0.1, description="the agent to exit")
+    except FluentBitStartupError:
+        pass  # It can exit before it is seen as started.
+    finally:
+        service.stop()
+
+
+def test_previous_config_is_used_after_a_commit_that_cannot_start(agent, repository):
+    repository.commit(one="working")
+    agent.run("working", repo=repository.path, path="one")
+    repository.commit(one="broken", filters=[CANNOT_START])
+    run_until_exit(agent, repository)
+    # The branch still has the broken commit, which must not be tried again.
+    agent.run("working", repo=repository.path, path="one",
+              check=lambda service: time.sleep(3))
+    repository.commit(one="repaired")
+    agent.run_update("working", "repaired", repo=repository.path, path="one")
+
+
+def test_startup_config_is_used_after_a_first_commit_that_cannot_start(agent, repository):
+    repository.commit(one="broken", filters=[CANNOT_START])
+    run_until_exit(agent, repository)
+
+    def still_running(service):
+        time.sleep(3)
+        assert service.flb.process.poll() is None
+
+    agent.start_only(repository.path, "one", still_running)
+    repository.commit(one="repaired")
+    agent.run("repaired", repo=repository.path, path="one")
+
+
+def test_next_commit_is_loaded_after_a_refused_one(agent, repository):
+    repository.commit(one="working")
+
+    def refuse_then_repair(service):
+        repository.commit(one="broken", filters=[REFUSED])
+        service.wait_for_condition(
+            lambda: "Reloading is halted" in Path(service.flb.log_file).read_text(),
+            timeout=20, interval=0.1, description="the commit to be refused")
+        time.sleep(3)
+        repository.commit(one="repaired")
+
+    log = agent.run_update("working", "repaired", repo=repository.path, path="one",
+                           update=refuse_then_repair)
+    assert log.count("Reloading is halted") == 1
+
+
+def test_working_config_is_kept_when_stopped_before_the_next_poll(agent, repository):
+    repository.commit(one="working")
+    agent.run("working", repo=repository.path, path="one", poll_interval=4)
+    repository.path.rename(repository.path.with_name("moved"))
+    agent.run("working", repo=repository.path, path="one")
 
 
 class GitHttpServer(ThreadingHTTPServer):
