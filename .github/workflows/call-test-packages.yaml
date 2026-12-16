@@ -108,7 +108,7 @@ jobs:
     name: functional tests - ${{ matrix.config.distro }} package test
     needs:
       - call-test-packages-get-meta
-    # Use the variable for the test runner if defined, otherwise the normal variable and fallback to namespace as a default.
+    # Use the variable for the test runner if defined, otherwise the normal variable and fallback to a GitHub-hosted runner as a default.
     runs-on: ${{ vars.LINUX_AMD_TEST_RUNNER || vars.LINUX_AMD_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
@@ -208,8 +208,9 @@ jobs:
           repository: telemetryforge/agent
           ref: ${{ inputs.ref }}
 
+      # Only 25.10 installs to the previous location
       - name: Override binary name for LTS branch
-        if: contains(github.ref, 'release/25.10-lts') || contains(github.base_ref, 'release/25.10-lts') || contains(github.ref, 'release/26.4-lts') || contains(github.base_ref, 'release/26.4-lts')
+        if: contains(github.ref, 'release/25.10-lts') || contains(github.base_ref, 'release/25.10-lts')
         run: |
           FLUENT_BIT_BINARY="/opt/fluentdo-agent/bin/fluent-bit"
           echo "FLUENT_BIT_BINARY=$FLUENT_BIT_BINARY"
