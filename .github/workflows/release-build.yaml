@@ -315,7 +315,7 @@ jobs:
       - release
     # copy-common-images also submits to the Red Hat catalog, and a failure there must not block the docs.
     # If the image itself was not promoted then the docs workflow fails and reports it.
-    if: ${{ !cancelled() && needs.build-image.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-image.result == 'success' && needs.release.result == 'success' }}
     permissions:
       contents: read
       pull-requests: write
