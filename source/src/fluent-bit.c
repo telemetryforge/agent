@@ -1252,7 +1252,11 @@ int flb_main(int argc, char **argv)
 #ifdef FLB_SYSTEM_WINDOWS
         if (handler_signal == 1) {
             handler_signal = 0;
-            flb_reload(ctx, cf_opts);
+            if (flb_reload(ctx, cf_opts) == FLB_RELOAD_ABORTED) {
+                /* Both contexts are gone, see below */
+                flb_bin_restarting = FLB_RELOAD_ABORTED;
+                break;
+            }
         }
         else if (handler_signal == 2){
             handler_signal = 0;
@@ -1281,6 +1285,10 @@ int flb_main(int argc, char **argv)
             }
             else {
                 flb_bin_restarting = ret;
+                if (ret == FLB_RELOAD_ABORTED) {
+                    /* The old and the new context were destroyed, do not use them */
+                    break;
+                }
             }
         }
 
