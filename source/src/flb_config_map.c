@@ -644,6 +644,7 @@ int flb_config_map_set(struct flb_config *config, struct mk_list *properties, st
     size_t *m_s_num;
     flb_sds_t *m_str;
     struct cfl_variant **m_variant;
+    struct cfl_variant *variant;
     struct flb_kv *kv;
     struct mk_list *head;
     struct mk_list *m_head;
@@ -754,6 +755,22 @@ int flb_config_map_set(struct flb_config *config, struct mk_list *properties, st
 
         if (!m) {
             continue;
+        }
+
+        /* The value is either a string or a reference to a variant */
+        if (kv->val_is_variant && m->type != FLB_CONFIG_MAP_VARIANT) {
+            variant = (struct cfl_variant *) kv->val;
+            if (variant->type == CFL_VARIANT_ARRAY &&
+                variant->data.as_array->entry_count == 0) {
+                /* An empty list is the same as not setting the option */
+                continue;
+            }
+            flb_error("[config map] '%s' does not accept a list or a map", m->name);
+            return -1;
+        }
+        else if (!kv->val_is_variant && m->type == FLB_CONFIG_MAP_VARIANT) {
+            flb_error("[config map] '%s' must be a list or a map", m->name);
+            return -1;
         }
 
         /* Check if the map allows multiple entries */

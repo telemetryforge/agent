@@ -2148,7 +2148,12 @@ int flb_processor_instance_set_property(struct flb_processor_instance *ins,
          * Create the property, we don't pass the value since we will
          * map it directly to avoid an extra memory allocation.
          */
-        kv = flb_kv_item_create(&ins->properties, (char *) k, NULL);
+        if (v->type == CFL_VARIANT_STRING) {
+            kv = flb_kv_item_create(&ins->properties, (char *) k, NULL);
+        }
+        else {
+            kv = flb_kv_item_create_variant(&ins->properties, (char *) k, v);
+        }
 
         if (!kv) {
             if (tmp) {
@@ -2160,12 +2165,6 @@ int flb_processor_instance_set_property(struct flb_processor_instance *ins,
 
         if (v->type == CFL_VARIANT_STRING) {
             kv->val = tmp;
-        }
-        else {
-            /* Hacky workaround: We store the variant address in a char * just to pass
-             * the variant reference to the plugin. After this happens,
-             * kv->val must be set to NULL (done in flb_config_map.c) */
-            kv->val = (void *)v;
         }
     }
 

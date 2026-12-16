@@ -76,6 +76,25 @@ struct flb_kv *flb_kv_item_create(struct mk_list *list,
     return flb_kv_item_create_len(list, k_buf, k_len, v_buf, v_len);
 }
 
+/*
+ * Reference a variant that belongs to the configuration. It is taken over by the
+ * config map when the plugin starts, but the list can also be released before
+ * that: a dry run or a configuration that is rejected.
+ */
+struct flb_kv *flb_kv_item_create_variant(struct mk_list *list,
+                                          char *k_buf, void *variant)
+{
+    struct flb_kv *kv;
+
+    kv = flb_kv_item_create(list, k_buf, NULL);
+    if (kv) {
+        kv->val = variant;
+        kv->val_is_variant = FLB_TRUE;
+    }
+
+    return kv;
+}
+
 struct flb_kv *flb_kv_item_set(struct mk_list *list,
                                char *k_buf, char *v_buf)
 {
@@ -89,9 +108,10 @@ struct flb_kv *flb_kv_item_set(struct mk_list *list,
     mk_list_foreach(head, list) {
         kv = mk_list_entry(head, struct flb_kv, _head);
         if (strcasecmp(kv->key, k_buf) == 0) {
-            if (kv->val) {
+            if (kv->val && !kv->val_is_variant) {
                 flb_sds_destroy(kv->val);
             }
+            kv->val_is_variant = FLB_FALSE;
             kv->val = flb_sds_create(v_buf);
             if (!kv->val) {
                 mk_list_del(&kv->_head);
@@ -112,7 +132,7 @@ void flb_kv_item_destroy(struct flb_kv *kv)
         flb_sds_destroy(kv->key);
     }
 
-    if (kv->val) {
+    if (kv->val && !kv->val_is_variant) {
         flb_sds_destroy(kv->val);
     }
 

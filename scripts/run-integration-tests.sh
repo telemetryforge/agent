@@ -41,6 +41,7 @@ PLUGINS=(
 	scenarios/in_git_config
 	scenarios/processor_dedup
 	scenarios/processor_log_sampling
+	scenarios/structured_options
 )
 
 function run_suite() {
