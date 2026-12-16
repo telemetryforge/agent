@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import signal
 import time
 
 import pytest
@@ -165,3 +166,57 @@ def test_nesting_is_part_of_record_identity(tmp_path):
     with DedupPipeline(tmp_path, {"ignore_fields": ["unused"]}) as pipeline:
         records = [{"a": {"b": 1}}, {"a": {}, "b": 1}, {"a": {"b": {}}}, {"a.b": 1}]
         assert pipeline.send(records) == records
+
+
+def test_state_survives_restart_with_storage_path(tmp_path):
+    record = {"msg": "same"}
+    for expected in ([record], [], []):
+        with DedupPipeline(tmp_path, {}) as pipeline:
+            assert pipeline.send([record]) == expected
+    databases = list((tmp_path / "storage" / "dedup").iterdir())
+    assert len(databases) == 1
+
+
+def test_persisted_state_still_expires(tmp_path):
+    record = {"msg": "same"}
+    with DedupPipeline(tmp_path, {"ttl": "2s"}) as pipeline:
+        assert pipeline.send([record]) == [record]
+    time.sleep(4)
+    with DedupPipeline(tmp_path, {"ttl": "2s"}) as pipeline:
+        assert pipeline.send([record]) == [record]
+
+
+def test_state_is_temporary_without_storage_path(tmp_path):
+    record = {"msg": "same"}
+    for _ in range(2):
+        with DedupPipeline(tmp_path, {}, storage=False) as pipeline:
+            assert pipeline.send([record]) == [record]
+
+
+def test_state_survives_hot_reload(tmp_path):
+    record = {"msg": "same"}
+    with DedupPipeline(tmp_path, {}) as pipeline:
+        assert pipeline.send([record]) == [record]
+        pipeline.service.flb.send_signal(signal.SIGHUP)
+        pipeline.service.flb.wait_for_hot_reload_count(1)
+        assert pipeline.send([record]) == []
+
+
+def test_processors_on_one_input_keep_separate_state(tmp_path):
+    # The second processor would drop everything if it shared the first one's state.
+    options = {"ignore_fields": ["seq"]}
+    with DedupPipeline(tmp_path, {}, options, alias="web/front end") as pipeline:
+        records = batch(seq=[1, 2])
+        assert pipeline.send(records) == records[:1]
+    assert len(list((tmp_path / "storage" / "dedup").iterdir())) == 2
+
+
+def test_agents_sharing_storage_path_both_start(tmp_path):
+    record = {"msg": "same"}
+    other = tmp_path / "other"
+    other.mkdir()
+    with DedupPipeline(tmp_path, {}) as first:
+        (other / "storage").symlink_to(tmp_path / "storage")
+        with DedupPipeline(other, {}) as second:
+            assert first.send([record, record]) == [record]
+            assert second.send([record, record]) == [record]

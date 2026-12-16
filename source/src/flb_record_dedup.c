@@ -214,6 +214,27 @@ static uint64_t hash_msgpack_data_filtered(const void *data, size_t size,
 }
 
 
+static void release_ignore_lists(struct flb_record_dedup_context *ctx)
+{
+    struct mk_list *tmp;
+    struct mk_list *head;
+    struct dedup_regex *regex_entry;
+
+    flb_kv_release(&ctx->ignore_fields);
+
+    mk_list_foreach_safe(head, tmp, &ctx->ignore_field_regexes) {
+        regex_entry = mk_list_entry(head, struct dedup_regex, _head);
+        mk_list_del(&regex_entry->_head);
+        if (regex_entry->regex) {
+            flb_regex_destroy(regex_entry->regex);
+        }
+        if (regex_entry->pattern) {
+            flb_free(regex_entry->pattern);
+        }
+        flb_free(regex_entry);
+    }
+}
+
 struct flb_record_dedup_context *flb_record_dedup_context_create(const char *path,
                                                                  struct flb_record_dedup_options *opts)
 {
@@ -360,6 +381,7 @@ struct flb_record_dedup_context *flb_record_dedup_context_create(const char *pat
         rocksdb_options_destroy(ctx->options);
         rocksdb_readoptions_destroy(ctx->read_options);
         rocksdb_writeoptions_destroy(ctx->write_options);
+        release_ignore_lists(ctx);
         flb_free(ctx->path);
         flb_free(ctx);
         return NULL;
@@ -383,8 +405,8 @@ void flb_record_dedup_destroy(struct flb_record_dedup_context *ctx)
         rocksdb_close(ctx->db);
     }
 
-    /* Remove the database directory and all its contents */
-    if (ctx->path && ctx->options) {
+    /* Remove a temporary database directory and all its contents */
+    if (!ctx->opts.persistent && ctx->path && ctx->options) {
         rocksdb_destroy_db(ctx->options, ctx->path, &err);
         if (err != NULL) {
             flb_error("[dedup] failed to destroy database: %s", err);
@@ -416,26 +438,7 @@ void flb_record_dedup_destroy(struct flb_record_dedup_context *ctx)
         flb_free(ctx->path);
     }
 
-    /* Clean up ignore fields */
-    flb_kv_release(&ctx->ignore_fields);
-
-    /* Clean up regex patterns */
-    struct mk_list *tmp;
-    struct mk_list *head;
-    struct dedup_regex *regex_entry;
-
-    mk_list_foreach_safe(head, tmp, &ctx->ignore_field_regexes) {
-        regex_entry = mk_list_entry(head, struct dedup_regex, _head);
-        mk_list_del(&regex_entry->_head);
-        if (regex_entry->regex) {
-            flb_regex_destroy(regex_entry->regex);
-        }
-        if (regex_entry->pattern) {
-            flb_free(regex_entry->pattern);
-        }
-        flb_free(regex_entry);
-    }
-
+    release_ignore_lists(ctx);
     flb_free(ctx);
 }
 

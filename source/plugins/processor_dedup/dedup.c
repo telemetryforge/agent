@@ -19,6 +19,9 @@
 
 #include <fluent-bit/flb_processor_plugin.h>
 #include <fluent-bit/flb_processor.h>
+#include <fluent-bit/flb_input.h>
+#include <fluent-bit/flb_output.h>
+#include <fluent-bit/flb_plugin.h>
 #include <fluent-bit/flb_mem.h>
 #include <fluent-bit/flb_time.h>
 #include <fluent-bit/flb_utils.h>
@@ -31,6 +34,9 @@
 #include <fluent-bit/flb_config_map.h>
 #include <msgpack.h>
 #include <cfl/cfl_time.h>
+#include <cfl/cfl_hash.h>
+#include <ctype.h>
+#include <inttypes.h>
 
 #include "dedup.h"
 
@@ -105,6 +111,72 @@ static int copy_option_values(struct mk_list *values, struct mk_list *list)
     return 0;
 }
 
+/*
+ * Build a database path that is the same on every start. Processor names are not
+ * unique, so use the input or output the processor is attached to, plus its
+ * position among the dedup processors there.
+ */
+static int persistent_path(struct flb_processor_instance *ins,
+                           const char *storage_path, char *buf, size_t size)
+{
+    int ret;
+    int index = 0;
+    size_t i;
+    size_t len;
+    const char *type;
+    const char *name;
+    char safe_name[65];
+    struct mk_list *head;
+    struct flb_processor *proc;
+    struct flb_processor_unit *unit;
+
+    if (!ins->pu || !ins->pu->parent) {
+        return -1;
+    }
+    proc = ins->pu->parent;
+
+    if (proc->source_plugin_type == FLB_PLUGIN_INPUT) {
+        type = "input";
+        name = flb_input_name(proc->data);
+    }
+    else if (proc->source_plugin_type == FLB_PLUGIN_OUTPUT) {
+        type = "output";
+        name = flb_output_name(proc->data);
+    }
+    else {
+        return -1;
+    }
+
+    mk_list_foreach(head, &proc->logs) {
+        unit = mk_list_entry(head, struct flb_processor_unit, _head);
+        if (unit == ins->pu) {
+            break;
+        }
+        if (strcasecmp(unit->name, ins->pu->name) == 0) {
+            index++;
+        }
+    }
+
+    /* An alias can hold any character: the hash keeps the replaced names unique */
+    len = strlen(name);
+    for (i = 0; i < len && i < sizeof(safe_name) - 1; i++) {
+        safe_name[i] = name[i];
+        if (!isalnum((unsigned char) name[i]) && strchr("._-", name[i]) == NULL) {
+            safe_name[i] = '_';
+        }
+    }
+    safe_name[i] = '\0';
+
+    ret = snprintf(buf, size, "%s/dedup/%s-%s-%016" PRIx64 "-%i",
+                   storage_path, type, safe_name,
+                   (uint64_t) cfl_hash_64bits(name, len), index);
+    if (ret < 0 || (size_t) ret >= size) {
+        return -1;
+    }
+
+    return 0;
+}
+
 static int cb_init(struct flb_processor_instance *ins,
                    void *source_plugin_instance,
                    int source_plugin_type,
@@ -139,23 +211,6 @@ static int cb_init(struct flb_processor_instance *ins,
         return -1;
     }
 
-    /* Build deduplication path */
-    if (config->storage_path) {
-        snprintf(dedup_path, sizeof(dedup_path) - 1, "%s/dedup/processor.%p",
-                 config->storage_path, ins);
-    }
-    else {
-        snprintf(dedup_path, sizeof(dedup_path) - 1, "/tmp/flb-storage/dedup/processor.%p",
-                 ins);
-    }
-
-    /* Create parent directories if they don't exist */
-    if (flb_utils_mkdir(dedup_path, 0755) != 0) {
-        flb_plg_error(ins, "failed to create dedup directory: %s", dedup_path);
-        flb_free(ctx);
-        return -1;
-    }
-
     /* The options only need to outlive the context creation, which copies them */
     mk_list_init(&ignore_fields);
     mk_list_init(&ignore_patterns);
@@ -178,8 +233,28 @@ static int cb_init(struct flb_processor_instance *ins,
     dedup_opts.ignore_fields = &ignore_fields;
     dedup_opts.ignore_field_patterns = &ignore_patterns;
 
-    /* Create deduplication context */
-    ctx->dedup = flb_record_dedup_context_create(dedup_path, &dedup_opts);
+    /* Create deduplication context: state is only kept when storage.path is set */
+    if (config->storage_path) {
+        ret = persistent_path(ins, config->storage_path,
+                              dedup_path, sizeof(dedup_path));
+        if (ret == 0) {
+            dedup_opts.persistent = FLB_TRUE;
+            ctx->dedup = flb_record_dedup_context_create(dedup_path, &dedup_opts);
+        }
+        if (!ctx->dedup) {
+            flb_plg_warn(ins, "cannot use the saved state, is another agent using "
+                         "the same storage.path? State will not survive a restart");
+        }
+    }
+
+    if (!ctx->dedup) {
+        snprintf(dedup_path, sizeof(dedup_path), "%s/dedup/processor.%p",
+                 config->storage_path ? config->storage_path : "/tmp/flb-storage",
+                 (void *) ins);
+        dedup_opts.persistent = FLB_FALSE;
+        ctx->dedup = flb_record_dedup_context_create(dedup_path, &dedup_opts);
+    }
+
     if (!ctx->dedup) {
         flb_plg_error(ins, "failed to initialize deduplication");
         flb_kv_release(&ignore_fields);

@@ -37,6 +37,7 @@ struct flb_record_dedup_options {
     size_t cache_size;          /* Cache size in bytes */
     size_t write_buffer_size;   /* Write buffer size in bytes */
     int compact_interval;       /* Compaction interval in seconds */
+    int persistent;             /* Keep the database when the context is destroyed */
     struct mk_list *ignore_fields;        /* List of field names to ignore */
     struct mk_list *ignore_field_patterns; /* List of regex patterns for fields to ignore */
 };
@@ -85,6 +86,7 @@ static inline void flb_record_dedup_options_default(struct flb_record_dedup_opti
     opts->cache_size = FLB_RECORD_DEDUP_DEFAULT_CACHE_SIZE;
     opts->write_buffer_size = FLB_RECORD_DEDUP_DEFAULT_WRITE_BUFFER_SIZE;
     opts->compact_interval = FLB_RECORD_DEDUP_DEFAULT_COMPACT_INTERVAL;
+    opts->persistent = FLB_FALSE;
     opts->ignore_fields = NULL;
     opts->ignore_field_patterns = NULL;
 }

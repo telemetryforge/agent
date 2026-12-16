@@ -437,6 +437,44 @@ static void test_dedup_statistics()
     flb_record_dedup_destroy(dedup);
 }
 
+static void check_reopen(int persistent, int expected)
+{
+    struct flb_record_dedup_context *dedup;
+    struct flb_record_dedup_options opts;
+    struct test_record *record;
+
+    flb_record_dedup_options_default(&opts);
+    opts.persistent = persistent;
+
+    record = create_test_record("key", "value");
+    TEST_CHECK(record != NULL);
+
+    dedup = flb_record_dedup_context_create("/tmp/test-dedup-reopen", &opts);
+    TEST_CHECK(dedup != NULL);
+    TEST_CHECK(flb_record_dedup_add(dedup, &record->chunk) == 0);
+
+    /* The database is locked while it is open: a second user must not break it */
+    TEST_CHECK(flb_record_dedup_context_create("/tmp/test-dedup-reopen", &opts) == NULL);
+    TEST_CHECK(flb_record_dedup_exists(dedup, &record->chunk) == FLB_TRUE);
+    flb_record_dedup_destroy(dedup);
+
+    /* Always remove the database at the end */
+    opts.persistent = FLB_FALSE;
+    dedup = flb_record_dedup_context_create("/tmp/test-dedup-reopen", &opts);
+    TEST_CHECK(dedup != NULL);
+    TEST_CHECK(flb_record_dedup_exists(dedup, &record->chunk) == expected);
+    flb_record_dedup_destroy(dedup);
+
+    destroy_test_record(record);
+}
+
+static void test_dedup_reopen()
+{
+    /* Temporary databases are removed first, so a failed run cannot leak state */
+    check_reopen(FLB_FALSE, FLB_FALSE);
+    check_reopen(FLB_TRUE, FLB_TRUE);
+}
+
 TEST_LIST = {
     {"dedup_create_destroy", test_dedup_create_destroy},
     {"dedup_basic_operations", test_dedup_basic_operations},
@@ -445,5 +483,6 @@ TEST_LIST = {
     {"dedup_compact", test_dedup_compact},
     {"dedup_custom_options", test_dedup_custom_options},
     {"dedup_statistics", test_dedup_statistics},
+    {"dedup_reopen", test_dedup_reopen},
     {NULL, NULL}
 };
