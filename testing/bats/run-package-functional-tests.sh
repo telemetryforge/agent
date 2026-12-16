@@ -16,6 +16,10 @@ SCRIPT_DIR=$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)
 export CONTAINER_RUNTIME=${CONTAINER_RUNTIME:-docker}
 export BASE_IMAGE=${BASE_IMAGE:-dokken/almalinux-8}
 export DISTRO=${DISTRO:-almalinux/8}
+if [[ "$DISTRO" == "centos/6" ]]; then
+	# This package has always installed to a different directory on this branch
+	FLUENT_BIT_BINARY=${FLUENT_BIT_BINARY:-/opt/fluent-do-agent/bin/fluent-bit}
+fi
 export FLUENT_BIT_BINARY=${FLUENT_BIT_BINARY:-/opt/fluentdo-agent/bin/fluent-bit}
 
 # Only used if no packages downloaded and running manually (not in CI)
