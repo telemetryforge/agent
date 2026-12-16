@@ -127,6 +127,14 @@ function download_package_test() {
     assert_file_exist "$build_config"
     assert_file_exist "$install_script"
 
+    # Packages of a new version are only uploaded once its first build succeeds
+    local version=${TELEMETRY_FORGE_AGENT_VERSION#v}
+    run curl --max-time 60 -sSfL "$TELEMETRY_FORGE_AGENT_URL/?delimiter=/&prefix=$version/"
+    assert_success
+    if [[ "$output" != *"<CommonPrefixes>"* ]]; then
+        skip "version $version is not available at $TELEMETRY_FORGE_AGENT_URL yet"
+    fi
+
     export DOWNLOAD_DIR=${BATS_TEST_TMPDIR:-/tmp/download}
     rm -rf "${DOWNLOAD_DIR:?}/*"
     mkdir -p "${DOWNLOAD_DIR:?}"
