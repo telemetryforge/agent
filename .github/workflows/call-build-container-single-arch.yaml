@@ -57,7 +57,7 @@ jobs:
       packages: write
     name: ${{ inputs.platform }}/production container image build
     # Pick runner based on platform - override via repo variables to switch runner pools without workflow changes, otherwise defaults are used
-    runs-on: ${{ (contains(inputs.platform, 'arm') && (vars.LINUX_ARM_RUNNER || 'namespace-profile-ubuntu-latest-arm')) || (contains(inputs.platform, 's390x') && (vars.LINUX_S390X_RUNNER || 'ubuntu-24.04-s390x')) || (vars.LINUX_AMD_RUNNER || 'namespace-profile-ubuntu-latest') }}
+    runs-on: ${{ (contains(inputs.platform, 'arm') && (vars.LINUX_ARM_RUNNER || 'ubuntu-24.04-arm')) || (contains(inputs.platform, 's390x') && (vars.LINUX_S390X_RUNNER || 'ubuntu-24.04-s390x')) || (vars.LINUX_AMD_RUNNER || 'ubuntu-24.04') }}
     outputs:
       digest: ${{ steps.production.outputs.digest }}
     steps:

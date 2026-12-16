@@ -250,7 +250,7 @@ reduce runner disk usage while retaining debugging information.
 - Optional sanitizer configurations (memory, thread) are present in the workflow and can be re-enabled
 - Code coverage reporting using gcovr
 - Coverage reports in multiple formats (HTML, XML, JSON)
-- Runs on Namespace profile runners (4 vCPU, 8GB RAM)
+- Runs on GitHub-hosted runners unless `vars.LINUX_AMD_RUNNER` is set
 - 15-minute timeout for test execution
 - Parallel test execution with ctest
 
@@ -1213,21 +1213,19 @@ Runner selection for reusable workflows is centralized inside the reusable workf
 
 The workflows support different runner types:
 
-- `ubuntu-latest` - Standard GitHub-hosted runners
-- `namespace-profile-ubuntu-latest` - Namespace runners (4 vCPU, 8GB RAM)
-- `namespace-profile-ubuntu-latest-4cpu-16gb` - Larger Namespace runners
-- `namespace-profile-ubuntu-latest-arm` - ARM64 Namespace runners
+- `ubuntu-latest`, `ubuntu-24.04` - Standard GitHub-hosted runners (4 vCPU, 16GB RAM)
+- `ubuntu-24.04-arm` - ARM64 GitHub-hosted runners
 - `macos-15` - macOS Apple Silicon
 - `macos-15-intel` - macOS Intel
 - `windows-2025` - Windows Server 2025
 
-Reusable workflows derive Linux runner labels from these repository variables:
+Reusable workflows derive Linux runner labels from these repository variables. GitHub-hosted runners are used when the AMD64 and ARM64 variables are not set. Only set a variable to a label that a runner serves: otherwise its jobs queue for 24 hours and are then cancelled.
 
-- `vars.LINUX_AMD_RUNNER` (default: `namespace-profile-ubuntu-latest`)
-- `vars.LINUX_AMD_LARGE_RUNNER` (default: `namespace-profile-ubuntu-latest-4cpu-16gb`)
+- `vars.LINUX_AMD_RUNNER` (default: `ubuntu-24.04`)
+- `vars.LINUX_AMD_LARGE_RUNNER` (default: `ubuntu-24.04`)
 - `vars.LINUX_AMD_TEST_RUNNER` (default: `vars.LINUX_AMD_RUNNER`, for functional package tests)
 - `vars.LINUX_AMD_MEMORY_RUNNER` (default: `vars.LINUX_AMD_RUNNER`, for CentOS 7 package builds)
-- `vars.LINUX_ARM_RUNNER` (default: `namespace-profile-ubuntu-latest-arm`)
+- `vars.LINUX_ARM_RUNNER` (default: `ubuntu-24.04-arm`)
 - `vars.LINUX_S390X_RUNNER` (default: `ubuntu-24.04-s390x`)
 
 ## Secrets
