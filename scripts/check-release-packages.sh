@@ -1,0 +1,69 @@
+#!/bin/bash
+# Fail if any package was built as a nightly, which makes the agent report
+# "NIGHTLY_BUILD=... DO NOT USE IN PRODUCTION!" as its version.
+#
+# The binaries are searched rather than run so packages for any platform can be checked.
+# Requires bsdtar (libarchive-tools on Debian and Ubuntu).
+#
+# Usage: ./scripts/check-release-packages.sh [directory]
+set -euo pipefail
+
+PACKAGE_DIR=${1:-${PACKAGE_DIR:-output}}
+# Only compiled into the agent when FLB_NIGHTLY_BUILD is set
+MARKER=${MARKER:-NIGHTLY_BUILD=}
+
+if ! command -v bsdtar >/dev/null 2>&1; then
+	echo "ERROR: bsdtar is required, install libarchive-tools" >&2
+	exit 1
+fi
+
+WORK_DIR=$(mktemp -d)
+trap 'rm -rf "${WORK_DIR:?}"' EXIT
+
+CHECKED=0
+FAILED=0
+while IFS= read -r -d '' package; do
+	contents=$WORK_DIR/$CHECKED
+	mkdir -p "$contents"
+	CHECKED=$((CHECKED + 1))
+
+	if ! bsdtar -xf "$package" -C "$contents"; then
+		echo "ERROR: cannot extract $package" >&2
+		FAILED=$((FAILED + 1))
+		continue
+	fi
+	# DEB and macOS packages hold the files in another archive
+	while IFS= read -r -d '' nested; do
+		bsdtar -xf "$nested" -C "$(dirname "$nested")"
+	done < <(find "$contents" -type f \( -name 'data.tar*' -o -name Payload \) -print0)
+
+	binaries=0
+	nightly=0
+	while IFS= read -r -d '' binary; do
+		binaries=$((binaries + 1))
+		if grep -qaF "$MARKER" "$binary"; then
+			nightly=1
+		fi
+	done < <(find "$contents" -type f \( -name fluent-bit -o -name fluent-bit.exe \) -path '*bin/*' -print0)
+
+	if [[ $binaries -eq 0 ]]; then
+		echo "ERROR: no agent binary found in $package" >&2
+		FAILED=$((FAILED + 1))
+	elif [[ $nightly -ne 0 ]]; then
+		echo "ERROR: nightly build found in $package" >&2
+		FAILED=$((FAILED + 1))
+	else
+		echo "INFO: OK $package"
+	fi
+	rm -rf "${contents:?}"
+done < <(find "$PACKAGE_DIR" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg' -o -name '*.zip' \) -print0)
+
+if [[ $CHECKED -eq 0 ]]; then
+	echo "ERROR: no packages found in $PACKAGE_DIR" >&2
+	exit 1
+fi
+if [[ $FAILED -gt 0 ]]; then
+	echo "ERROR: $FAILED of $CHECKED packages failed the check" >&2
+	exit 1
+fi
+echo "INFO: checked $CHECKED packages"
