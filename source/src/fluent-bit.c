@@ -1252,9 +1252,10 @@ int flb_main(int argc, char **argv)
 #ifdef FLB_SYSTEM_WINDOWS
         if (handler_signal == 1) {
             handler_signal = 0;
-            if (flb_reload(ctx, cf_opts) == FLB_RELOAD_ABORTED) {
+            ret = flb_reload(ctx, cf_opts);
+            if (ret == FLB_RELOAD_ABORTED) {
                 /* Both contexts are gone, see below */
-                flb_bin_restarting = FLB_RELOAD_ABORTED;
+                flb_bin_restarting = ret;
                 break;
             }
         }
