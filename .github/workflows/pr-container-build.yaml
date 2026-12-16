@@ -1,0 +1,119 @@
+name: PR Container Build and Test
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+    paths:
+      # Core source and test inputs for container build/test
+      - source/**
+      - testing/**
+      - config/**
+      - patches/**
+      - Dockerfile.*
+      - build-config.json
+      - cosign.pub
+      - scripts/setup-code.sh
+
+      # This workflow and its nested reusable workflow dependency chain
+      - .github/workflows/pr-container-build.yaml
+      - .github/workflows/call-get-metadata.yaml
+      - .github/workflows/call-get-image-base-names.yaml
+      - .github/workflows/call-build-containers.yaml
+      - .github/workflows/call-build-container-single-arch.yaml
+      - .github/workflows/call-build-container-manifest-and-sign.yaml
+      - .github/workflows/call-test-containers.yaml
+      - .github/workflows/call-test-containers-k8s.yaml
+env:
+  # Set once from repo variable or override here for testing
+  STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
+
+# Default to least permissions and then we can add as needed for each job.
+# This is a secure by default approach and also makes it easier to reason
+# about permissions for each job since they are not implicit from the workflow
+permissions: read-all
+
+# Cancel any running jobs for PRs on a new commit
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  get-meta:
+    name: Get meta information required for the build
+    uses: ./.github/workflows/call-get-metadata.yaml
+    with:
+      ref: ${{ github.ref }}
+      get-version-from-tag: false
+      use-full-linux-targets: true
+
+  build-image:
+    uses: ./.github/workflows/call-build-containers.yaml
+    needs:
+      - get-meta
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    with:
+      version: ${{ needs.get-meta.outputs.version }}
+      ref: ${{ github.ref }}
+      platforms: '["amd64"]'
+      nightly-build-info: ${{ needs.get-meta.outputs.date }}
+      dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+    secrets:
+      dockerhub-token: ${{ secrets.DOCKERHUB_PUBLIC_READ_TOKEN }}
+      cosign_private_key: ${{ secrets.COSIGN_PRIVATE_KEY }}
+      cosign_private_key_password: ${{ secrets.COSIGN_PASSWORD }}
+
+  test-containers:
+    name: Test container images
+    uses: ./.github/workflows/call-test-containers.yaml
+    with:
+      image: ${{ matrix.image-base }}
+      image-tag: ${{ needs.build-image.outputs.version }}
+      ref: ${{ github.ref }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+    needs:
+      - build-image
+      - get-meta
+    permissions:
+      packages: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image-base:
+          - ${{ needs.get-meta.outputs.ubi-image-base }}
+          - ${{ needs.get-meta.outputs.debian-image-base }}
+
+  # Placeholder to make it simple to create a status check on this, do not change name.
+  # Instead of modifying branch protection rules every time we add a new job, we just
+  # add it as a dependency of this job.
+  # This job must always run last so it depends on all other jobs that must complete.
+  # Note that jobs that are conditionally run (e.g. not on PRs) must be excluded here.
+  # If you add a new job that must complete then add it here.
+  tests-complete:
+    name: PR - All container tests complete
+    # We use this to always run even if a previous job fails or is skipped (which we check for)
+    if: always()
+    needs:
+      - build-image
+      - test-containers
+      # Add additional jobs here as required that must complete
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Decide whether the needed jobs succeeded or failed
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          # Convert the needs object to JSON to pass it in
+          jobs: ${{ toJSON(needs) }}
+      - name: All container tests complete
+        run: echo "All container tests complete"
+        shell: bash
