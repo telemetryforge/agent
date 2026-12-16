@@ -15,6 +15,8 @@ set -e
 
 # The URL to get packages from
 TELEMETRY_FORGE_AGENT_URL="${TELEMETRY_FORGE_AGENT_URL:-https://packages.telemetryforge.io}"
+# The public key used to sign packages, set to an empty string to skip importing it
+TELEMETRY_FORGE_AGENT_GPG_KEY_URL="${TELEMETRY_FORGE_AGENT_GPG_KEY_URL-https://raw.githubusercontent.com/telemetryforge/agent/main/gpg.pub}"
 # Any logs from this script
 LOG_FILE="${LOG_FILE:-$PWD/telemetryforge-agent-install.log}"
 # The output binary to test
@@ -810,6 +812,25 @@ download_package() {
     log_debug "File size: $file_size"
 }
 
+# Import the package signing key into the RPM database
+import_rpm_signing_key() {
+    if [ -z "$TELEMETRY_FORGE_AGENT_GPG_KEY_URL" ]; then
+        log_debug "No signing key URL set, skipping import"
+        return 0
+    fi
+
+    local key_file="${DOWNLOAD_DIR}/telemetryforge-agent-gpg.pub"
+    log "Importing package signing key: $TELEMETRY_FORGE_AGENT_GPG_KEY_URL"
+    if ! curl --max-time 60 -sSfL -o "$key_file" "$TELEMETRY_FORGE_AGENT_GPG_KEY_URL"; then
+        log_warning "Unable to download signing key from $TELEMETRY_FORGE_AGENT_GPG_KEY_URL"
+        return 1
+    fi
+    if ! $SUDO rpm --import "$key_file"; then
+        log_warning "Unable to import signing key"
+        return 1
+    fi
+}
+
 # Install package based on format
 install_package() {
     local package_file="$1"
@@ -833,6 +854,10 @@ install_package() {
             ;;
         rpm)
             log_debug "Installing .rpm package"
+            # Unlike yum, zypper rejects local packages signed with an unknown key
+            if [ "$PKG_MANAGER" = "zypper" ] && ! import_rpm_signing_key; then
+                log_warning "Continuing without the signing key, zypper may reject the package"
+            fi
             log_debug "Running: $SUDO $PKG_MANAGER install -y $INSTALL_ADDITIONAL_PARAMETERS $package_file"
             # shellcheck disable=SC2086
             if ! $SUDO "$PKG_MANAGER" install -y $INSTALL_ADDITIONAL_PARAMETERS "$package_file"; then
@@ -1036,6 +1061,7 @@ Examples:
 
 Environment Variables:
     TELEMETRY_FORGE_AGENT_URL          	Override packages URL (default: $TELEMETRY_FORGE_AGENT_URL)
+    TELEMETRY_FORGE_AGENT_GPG_KEY_URL	Override the signing key imported for zypper installs, set to empty to skip (default: $TELEMETRY_FORGE_AGENT_GPG_KEY_URL)
     LOG_FILE                    	Override log file location (default: $LOG_FILE)
     DOWNLOAD_DIR                	Override download directory (default: $DOWNLOAD_DIR)
     SUDO                        	Override sudo command (default: sudo, set to empty to disable)
