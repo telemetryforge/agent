@@ -134,5 +134,5 @@ jobs:
           preflight check container \
               --certification-component-id 68e14199529ca9e0c382582c \
               --pyxis-api-token '${{ steps.get-secrets.outputs.redhat-api-key }}' \
-              --submit $RHEL_SOURCE_IMAGE:${{ inputs.version }}
+              --submit "$RHEL_SOURCE_IMAGE:${{ inputs.version }}"
         shell: bash

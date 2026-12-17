@@ -222,7 +222,7 @@ jobs:
         run: |
           FLUENT_BIT_BINARY="/opt/fluentdo-agent/bin/fluent-bit"
           echo "FLUENT_BIT_BINARY=$FLUENT_BIT_BINARY"
-          echo "FLUENT_BIT_BINARY=$FLUENT_BIT_BINARY" >> $GITHUB_ENV
+          echo "FLUENT_BIT_BINARY=$FLUENT_BIT_BINARY" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Debug environment

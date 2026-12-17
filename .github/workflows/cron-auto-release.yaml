@@ -61,43 +61,43 @@ jobs:
       - name: 25.10 run
         if: github.event_name == 'schedule' && github.event.schedule=='0 14 1 * *'
         run: |
-          echo "BRANCH=release/25.10-lts" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v25.10*" >> $GITHUB_ENV
+          echo "BRANCH=release/25.10-lts" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v25.10*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: 26.4 run
         if: github.event_name == 'schedule' && github.event.schedule=='0 14 15 * *'
         run: |
-          echo "BRANCH=release/26.4-lts" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v26.4*" >> $GITHUB_ENV
+          echo "BRANCH=release/26.4-lts" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v26.4*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: main run
         if: github.event_name == 'schedule' && github.event.schedule=='0 10 * * 1'
         run: |
-          echo "BRANCH=main" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v*" >> $GITHUB_ENV
+          echo "BRANCH=main" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Manual run
         if: github.event_name == 'workflow_dispatch'
         run: |
-          echo "BRANCH=${{ github.event.inputs.branch }}" >> $GITHUB_ENV
-          echo "TAG_PREFIX=${{ github.event.inputs.tag-prefix }}" >> $GITHUB_ENV
+          echo "BRANCH=${{ github.event.inputs.branch }}" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=${{ github.event.inputs.tag-prefix }}" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Figure out branch we are running for
         id: detect-branch
         run: |
           echo "branch=$BRANCH"
-          echo "branch=$BRANCH" >> $GITHUB_OUTPUT
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Figure out branch we are running for
         id: detect-prefix
         run: |
           echo "prefix=$TAG_PREFIX"
-          echo "prefix=$TAG_PREFIX" >> $GITHUB_OUTPUT
+          echo "prefix=$TAG_PREFIX" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Find matching workflow

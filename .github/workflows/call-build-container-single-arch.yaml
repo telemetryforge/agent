@@ -163,7 +163,7 @@ jobs:
         run: |
           sanitised_image_base=$(echo "${{ inputs.image-base }}" | tr '/:' '__')
           echo "sanitised_image_base=${sanitised_image_base}"
-          echo "sanitised_image_base=${sanitised_image_base}" >> $GITHUB_OUTPUT
+          echo "sanitised_image_base=${sanitised_image_base}" >> "$GITHUB_OUTPUT"
         id: output-name
         shell: bash
 

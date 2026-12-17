@@ -61,7 +61,7 @@ jobs:
         run: |
           sanitised_image_base=$(echo "${{ inputs.image-base }}" | tr '/:' '__')
           echo "sanitised_image_base=${sanitised_image_base}"
-          echo "sanitised_image_base=${sanitised_image_base}" >> $GITHUB_OUTPUT
+          echo "sanitised_image_base=${sanitised_image_base}" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Download digests for all architectures of ${{ steps.output-name.outputs.sanitised_image_base }}
@@ -83,9 +83,15 @@ jobs:
 
       - name: Create production manifest
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ inputs.image-base }}@sha256:%s ' *)
+          mapfile -t tags < <(jq -r '.tags[] | ("-t", .)' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          images=()
+          for digest in *; do
+            images+=("$IMAGE_BASE@sha256:$digest")
+          done
+          docker buildx imagetools create "${tags[@]}" "${images[@]}"
         shell: bash
+        env:
+          IMAGE_BASE: ${{ inputs.image-base }}
         working-directory: digests/
 
       - name: Inspect image

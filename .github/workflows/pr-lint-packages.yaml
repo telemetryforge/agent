@@ -70,5 +70,5 @@ jobs:
         shell: bash
 
       - name: Run Lintian
-        run: find "downloads/" -name '*-agent_*_amd64.deb' -exec lintian --fail-on=error --cfg $PWD/.lintian -c {} \;
+        run: find "downloads/" -name '*-agent_*_amd64.deb' -exec lintian --fail-on=error --cfg "$PWD/.lintian" -c {} \;
         shell: bash

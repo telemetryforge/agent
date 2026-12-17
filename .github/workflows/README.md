@@ -307,7 +307,7 @@ reduce runner disk usage while retaining debugging information.
 1. **hadolint-pr** - Lints Dockerfiles using Hadolint
 2. **release-scripts-pr** - Tests the release scripts with BATS (`scripts/tests`)
 3. **shellcheck-pr** - Lints shell scripts using Shellcheck
-4. **actionlint-pr** - Lints GitHub Actions workflows using Actionlint
+4. **actionlint-pr** - Lints GitHub Actions workflows using Actionlint, with ShellCheck on the `run:` steps
 5. **workflow-file-format-pr** - Verifies workflow files are formatted
 6. **prchecker-lint** - Validates PR title format (conventional commits)
 7. **actions-pin-sha** - Checks workflow action pinning to SHAs

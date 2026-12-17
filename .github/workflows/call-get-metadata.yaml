@@ -83,7 +83,7 @@ jobs:
         # May not be used for releases, but we still set it to a value for consistency
         id: set-date
         run: |
-          echo "date=$(date '+%Y-%m-%d-%H_%M_%S')" >> $GITHUB_OUTPUT
+          echo "date=$(date '+%Y-%m-%d-%H_%M_%S')" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Determine version output
@@ -106,7 +106,7 @@ jobs:
             fi
           fi
           echo "version=$VERSION"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
         shell: bash
         env:
           INPUT_REF: ${{ inputs.ref }}
@@ -115,12 +115,12 @@ jobs:
         id: set-linux-targets
         run: |
           if [[ "${{ inputs.use-full-linux-targets }}" == "true" ]]; then
-            LINUX_TARGETS=$(cat "$JSON_FILE_NAME"|jq -c .linux_targets )
+            LINUX_TARGETS=$(jq -c .linux_targets "$JSON_FILE_NAME")
           else
-            LINUX_TARGETS=$(cat "$JSON_FILE_NAME"|jq -c .release.linux_targets )
+            LINUX_TARGETS=$(jq -c .release.linux_targets "$JSON_FILE_NAME")
           fi
           echo "linux-targets=$LINUX_TARGETS"
-          echo "linux-targets=$LINUX_TARGETS" >> $GITHUB_OUTPUT
+          echo "linux-targets=$LINUX_TARGETS" >> "$GITHUB_OUTPUT"
         shell: bash
         env:
           JSON_FILE_NAME: build-config.json
@@ -130,5 +130,5 @@ jobs:
         run: |
           OSS_VERSION=$(cat source/oss_version.txt)
           echo "oss-version=$OSS_VERSION"
-          echo "oss-version=$OSS_VERSION" >> $GITHUB_OUTPUT
+          echo "oss-version=$OSS_VERSION" >> "$GITHUB_OUTPUT"
         shell: bash

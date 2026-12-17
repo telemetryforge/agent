@@ -47,9 +47,9 @@ jobs:
       - name: Extract the configuration from the JSON file
         id: set-meta
         run: |
-          KIND_VERSIONS=$(cat "$JSON_FILE_NAME" | jq -c .kind_versions )
+          KIND_VERSIONS=$(jq -c .kind_versions "$JSON_FILE_NAME")
           echo "kind-versions=$KIND_VERSIONS"
-          echo "kind-versions=$KIND_VERSIONS" >> $GITHUB_OUTPUT
+          echo "kind-versions=$KIND_VERSIONS" >> "$GITHUB_OUTPUT"
         shell: bash
         env:
           JSON_FILE_NAME: build-config.json
@@ -106,8 +106,8 @@ jobs:
       - name: Ensure we use the right version during a release
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          echo "TELEMETRY_FORGE_AGENT_VERSION=${{ inputs.image-tag }}" >> $GITHUB_ENV
-          echo "FLUENTDO_AGENT_VERSION=${{ inputs.image-tag }}" >> $GITHUB_ENV
+          echo "TELEMETRY_FORGE_AGENT_VERSION=${{ inputs.image-tag }}" >> "$GITHUB_ENV"
+          echo "FLUENTDO_AGENT_VERSION=${{ inputs.image-tag }}" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Run container integration tests
