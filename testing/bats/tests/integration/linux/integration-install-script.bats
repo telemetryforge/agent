@@ -138,6 +138,7 @@ function download_package_test() {
     local version=${FLUENTDO_AGENT_VERSION#v}
     run curl --max-time 60 -sSfL "$FLUENTDO_AGENT_URL/?delimiter=/&prefix=$version/"
     assert_success
+    assert_output --partial '<ListBucketResult'
     if [[ "$output" != *"<CommonPrefixes>"* ]]; then
         skip "version $version is not available at $FLUENTDO_AGENT_URL yet"
     fi
