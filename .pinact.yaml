@@ -12,8 +12,10 @@ ignore_actions:
   - name: telemetryforge/.*
     ref: main
 rules:
-  # Skip actions whose ref is a branch name in our own repos.
+  # Skip actions in our own repos that are pinned to a commit of a branch, e.g. "@<sha> # main":
+  # pinact cannot verify a branch name as a version. Match any commit, so that the rule
+  # does not need updating each time the pin moves to a newer commit.
   - ignore: true
     conditions:
       - expr: |
-          ActionRepoOwner == "telemetryforge" && ActionVersion == "22ab1e2f40c0c20b59beb1db70ce804b61b8b719"
+          ActionRepoOwner == "telemetryforge" && ActionVersion matches "^[0-9a-f]{40}$"

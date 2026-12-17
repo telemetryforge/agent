@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Update (if required) the pinned reusable workflow SHA used by .github/workflows/release-build.yaml
+# .pinact.yaml ignores it by its "# main" comment, so it does not need the SHA.
 
 SOURCE=${BASH_SOURCE[0]}
 while [ -L "$SOURCE" ]; do
@@ -36,17 +37,10 @@ if [[ -z "$LATEST_SHA" ]]; then
 fi
 
 sed_wrapper -i -E "s#(uses:[[:space:]]*telemetryforge/documentation/\.github/workflows/call-add-mapping-version\.yaml@)[0-9a-f]{40}#\1${LATEST_SHA}#" "$SCRIPT_DIR/../.github/workflows/release-build.yaml"
-sed_wrapper -i -E "s#(.*ActionVersion == \").*\"#\1${LATEST_SHA}\"#" "$SCRIPT_DIR/../.pinact.yaml"
 
 if ! grep -q "call-add-mapping-version.yaml@${LATEST_SHA}" "$SCRIPT_DIR/../.github/workflows/release-build.yaml"; then
     echo "ERROR: Failed to update pinned SHA in $SCRIPT_DIR/../.github/workflows/release-build.yaml"
     exit 1
 fi
 
-if ! grep -q "ActionVersion == \"${LATEST_SHA}\"" "$SCRIPT_DIR/../.pinact.yaml"; then
-    echo "ERROR: Failed to update pinned SHA in $SCRIPT_DIR/../.pinact.yaml"
-    exit 1
-fi
-
 echo "INFO: Updated pinned SHA in $SCRIPT_DIR/../.github/workflows/release-build.yaml to $LATEST_SHA"
-echo "INFO: Updated pinned SHA in $SCRIPT_DIR/../.pinact.yaml to $LATEST_SHA"

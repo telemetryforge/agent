@@ -193,8 +193,8 @@ collect_commits() {
             local upstream_hash=""
             local commit_body
             commit_body=$(git log -1 --format=%B "$hash")
-            if echo "$commit_body" | grep -q "Upstream-Ref:"; then
-                upstream_hash=$(echo "$commit_body" | grep "Upstream-Ref:" | sed 's/.*commit\///' | head -1)
+            if [[ "$commit_body" == *"Upstream-Ref:"* ]]; then
+                upstream_hash=$(sed -n '/Upstream-Ref:/{s/.*commit\///p;q;}' <<< "$commit_body")
             fi
 
             # Format with link to upstream commit if we have it
@@ -281,6 +281,27 @@ EOF
     echo "$pr_body_file"
 }
 
+# Print the repository of a remote URL as HOST/OWNER/REPO, the form gh accepts for --repo
+repo_from_url() {
+    local url="$1" rest host path
+    url=${url%/}
+    url=${url%.git}
+    if [[ "$url" == *://* ]]; then
+        # https://host/owner/repo or ssh://git@host:port/owner/repo
+        rest=${url#*://}
+        rest=${rest#*@}
+        host=${rest%%/*}
+        host=${host%%:*}
+        path=${rest#*/}
+    else
+        # git@host:owner/repo
+        rest=${url#*@}
+        host=${rest%%:*}
+        path=${rest#*:}
+    fi
+    echo "$host/$path"
+}
+
 # Create and push branch if needed
 prepare_branch() {
     log_step "Preparing Branch"
@@ -330,32 +351,24 @@ create_pr() {
     local repo_url
     repo_url=$(git remote get-url origin 2>/dev/null)
     local repo_name
-    repo_name=$(echo "$repo_url" | sed -E 's#.*[:/]([^/]+/[^/]+)(\.git)?$#\1#' | sed 's/\.git$//')
+    repo_name=$(repo_from_url "$repo_url")
 
     # Build gh pr create command
-    local gh_cmd="gh pr create"
-    gh_cmd="$gh_cmd --repo \"$repo_name\""
-    gh_cmd="$gh_cmd --title \"$pr_title\""
-    gh_cmd="$gh_cmd --body-file \"$pr_body_file\""
-    gh_cmd="$gh_cmd --base main"
-    gh_cmd="$gh_cmd --head \"$BRANCH_NAME\""
+    local gh_cmd=(gh pr create --repo "$repo_name" --title "$pr_title" --body-file "$pr_body_file" --base main --head "$BRANCH_NAME")
 
     if [[ "$DRAFT" == true ]]; then
-        gh_cmd="$gh_cmd --draft"
+        gh_cmd+=(--draft)
     fi
 
     # Create PR
     log_info "Creating PR in repository: $repo_name"
-    log_info "Command: $gh_cmd"  # Debug: show the command
+    log_info "Command: ${gh_cmd[*]}"  # Debug: show the command
 
     # Run command and capture output
-    if eval "$gh_cmd" > /tmp/pr_output.txt 2>&1; then
-        local pr_url
-        pr_url=$(cat /tmp/pr_output.txt)
-    else
+    local pr_url
+    if ! pr_url=$("${gh_cmd[@]}" 2>&1); then
         log_error "Failed to create PR:"
-        cat /tmp/pr_output.txt
-        rm -f /tmp/pr_output.txt
+        echo "$pr_url"
         exit 1
     fi
 

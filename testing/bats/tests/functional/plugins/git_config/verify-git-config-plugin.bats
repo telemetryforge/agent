@@ -32,7 +32,7 @@ setupRepo() {
     mkdir -p "$repoDir"
     pushd "$repoDir"
         git init
-        
+
         git config user.name "Test User"
         git config user.email "ignore@telemetryforge.io"
 
@@ -42,7 +42,7 @@ setupRepo() {
 
         # We do this here so it does not fail on older git versions after initialising the repo
         git branch -M main
-        
+
         echo "Made initial commit with SHA '$(git rev-parse HEAD)'"
     popd
 }
@@ -111,13 +111,15 @@ setup() {
 
     # Make a new commit to the repository with the updated configuration
     pushd "$GIT_REPO_PATH"
-        sed -i "s/$initialMessage/$updatedMessage/" fluent-bit-no-exit.yaml
+        # Write a new file, as the in-place option of sed differs on macOS
+        sed "s/$initialMessage/$updatedMessage/" fluent-bit-no-exit.yaml > fluent-bit-no-exit.yaml.new
+        mv fluent-bit-no-exit.yaml.new fluent-bit-no-exit.yaml
         cat fluent-bit-no-exit.yaml
         git add .
         git commit -m "Update configuration"
         echo "Made new commit with SHA '$(git rev-parse HEAD)'"
     popd
-    
+
     # We then check the output to confirm the new commit was detected and the configuration was switched to the updated one
     waitForNewOutput "$updatedMessage" 30
     markLogPosition

@@ -30,7 +30,7 @@ cd "$REPO_ROOT" || exit 1
 UPSTREAM_REPO="https://github.com/fluent/fluent-bit.git"
 UPSTREAM_REMOTE="upstream"
 SOURCE_DIR="source"
-PATCH_DIR="/tmp/fluent-bit-patches"
+PATCH_DIR=${SYNC_PATCH_DIR:-/tmp/fluent-bit-patches}
 CURRENT_VERSION_FILE="${SOURCE_DIR}/oss_version.txt"
 
 # Colors for output
@@ -223,7 +223,7 @@ get_patch_description() {
 setup_upstream() {
     log_step "Setting up upstream remote"
 
-    if ! git remote | grep -q "^${UPSTREAM_REMOTE}$"; then
+    if ! git remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
         git remote add "$UPSTREAM_REMOTE" "$UPSTREAM_REPO"
         log_success "Added upstream remote"
     else
@@ -314,6 +314,51 @@ analyze_patches() {
     log_info "Recommended to apply: Technical ($technical_count) and Tests ($tests_count)"
 }
 
+# List the files a patch changes, as paths relative to SOURCE_DIR (the patch is applied with -p1)
+patch_target_files() {
+    awk '/^diff --git /{header=1; next} /^@@/{header=0}
+        header && /^(---|\+\+\+) [ab]\//{print substr($0, 7)}
+        header && /^rename (from|to) /{sub(/^rename (from|to) /, ""); print}' "$1" | sort -u
+}
+
+# Print a line per file with its checksum, to tell whether the files changed
+files_state() {
+    local file
+    while IFS= read -r file; do
+        [[ -n "$file" ]] || continue
+        if [[ -f "$file" ]]; then
+            printf '%s %s\n' "$(cksum < "$file")" "$file"
+        else
+            printf 'missing %s\n' "$file"
+        fi
+    done <<< "$1"
+}
+
+# Copy the files to a backup folder
+backup_files() {
+    local file
+    while IFS= read -r file; do
+        if [[ -n "$file" && -f "$file" ]]; then
+            mkdir -p "$2/$(dirname "$file")"
+            cp -p "$file" "$2/$file"
+        fi
+    done <<< "$1"
+}
+
+# Put back the files of a backup folder, and remove those that did not exist then
+restore_files() {
+    local file
+    while IFS= read -r file; do
+        [[ -n "$file" ]] || continue
+        if [[ -f "$2/$file" ]]; then
+            mkdir -p "$(dirname "$file")"
+            cp -p "$2/$file" "$file"
+        else
+            rm -f "$file"
+        fi
+    done <<< "$1"
+}
+
 # Apply a single patch
 apply_patch() {
     local patch_file="$1"
@@ -332,20 +377,22 @@ apply_patch() {
     local applied=false
     local method=""
 
+    # Keep a copy of the files this patch changes, so that a failed attempt can be undone
+    # without losing the changes of earlier patches. Compare their content rather than
+    # git status, which does not change when a file that was already changed changes again.
+    local targets backup_dir state_before
+    targets=$(patch_target_files "$patch_file")
+    backup_dir=$(mktemp -d "${TMPDIR:-/tmp}/sync-patch-backup.XXXXXX")
+    backup_files "$targets" "$backup_dir"
+    state_before=$(files_state "$targets")
+
     # Use patch command as primary method (more reliable than git apply)
     # Use --batch and --forward: --batch prevents prompts, --forward skips already-applied hunks
     if patch -p1 --batch --forward --dry-run < "$patch_file" >/dev/null 2>&1; then
         if [[ "$DRY_RUN" == false ]]; then
-            # Get git status before applying
-            local files_before
-            files_before=$(git status --porcelain 2>/dev/null)
-
             if patch -p1 --batch --forward < "$patch_file" >/dev/null 2>&1; then
                 # Verify files actually changed
-                local files_after
-                files_after=$(git status --porcelain 2>/dev/null)
-
-                if [[ "$files_before" != "$files_after" ]]; then
+                if [[ "$(files_state "$targets")" != "$state_before" ]]; then
                     applied=true && method="patch -p1"
                 fi
             fi
@@ -358,16 +405,11 @@ apply_patch() {
     if [[ "$applied" == false ]]; then
         if patch -p1 --fuzz=2 --batch --forward --dry-run < "$patch_file" >/dev/null 2>&1; then
             if [[ "$DRY_RUN" == false ]]; then
-                # Get git status before applying
-                local files_before
-                files_before=$(git status --porcelain 2>/dev/null)
-
+                # Undo the hunks of an earlier attempt before trying again
+                restore_files "$targets" "$backup_dir"
                 if patch -p1 --fuzz=2 --batch --forward < "$patch_file" >/dev/null 2>&1; then
                     # Verify files actually changed
-                    local files_after
-                    files_after=$(git status --porcelain 2>/dev/null)
-
-                    if [[ "$files_before" != "$files_after" ]]; then
+                    if [[ "$(files_state "$targets")" != "$state_before" ]]; then
                         applied=true && method="patch -p1 --fuzz=2"
                     fi
                 fi
@@ -379,17 +421,28 @@ apply_patch() {
 
     # Last resort: try git apply (sometimes works when patch doesn't)
     if [[ "$applied" == false ]]; then
-        # Try with git apply - use --check first to avoid hanging
-        if git apply --check "$patch_file" >/dev/null 2>&1; then
+        # Try with git apply - use --check first to avoid hanging.
+        # git takes the paths of the patch from the top of the repository, and ignores
+        # those outside the current folder, so they need SOURCE_DIR in front of them.
+        if git apply --directory="$SOURCE_DIR" --check "$patch_file" >/dev/null 2>&1; then
             if [[ "$DRY_RUN" == false ]]; then
-                if git apply "$patch_file" 2>/dev/null; then
-                    applied=true && method="git apply"
+                restore_files "$targets" "$backup_dir"
+                if git apply --directory="$SOURCE_DIR" "$patch_file" 2>/dev/null; then
+                    if [[ "$(files_state "$targets")" != "$state_before" ]]; then
+                        applied=true && method="git apply"
+                    fi
                 fi
             else
                 applied=true && method="git apply (dry-run)"
             fi
         fi
     fi
+
+    # Discard any partial changes of this patch only: earlier patches may not be committed yet
+    if [[ "$applied" == false ]] && [[ "$DRY_RUN" == false ]]; then
+        restore_files "$targets" "$backup_dir"
+    fi
+    rm -rf "$backup_dir"
 
     # Clean up any reject/backup files from failed patch attempts
     find . -name "*.rej" -delete 2>/dev/null || true
@@ -434,14 +487,6 @@ Cherry-picked from Fluent Bit $TO_VERSION"
     else
         log_error "Failed: $commit_hash - $description"
         echo "$commit_hash|$description" >> "$PATCH_DIR/failed.log"
-
-        # Ensure we clean up the source directory if patch failed
-        cd "$SOURCE_DIR" || exit 1
-        # Discard any partial changes
-        git checkout -- . 2>/dev/null || true
-        git clean -fd 2>/dev/null || true
-        cd "$original_dir" || exit 1
-
         return 1
     fi
 }
