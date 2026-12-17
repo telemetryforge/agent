@@ -123,8 +123,9 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign image with a key if defined
+        id: sign-key
         if: ${{ env.COSIGN_PRIVATE_KEY }}
-        # Ensure we move on to OIDC signing as well
+        # Ensure we move on to OIDC signing as well, the last step fails the job afterwards
         continue-on-error: true
         run: |
           cosign sign --yes --recursive --key env://COSIGN_PRIVATE_KEY "$IMAGE"
@@ -139,7 +140,19 @@ jobs:
         # sigstore community Rekor transparency log.
         #
         # We use recursive signing on the manifest to cover all the images.
+        id: sign-oidc
         continue-on-error: true
         run: |
           cosign sign --yes --recursive "$IMAGE"
         shell: bash
+
+      - name: Fail if signing failed
+        # Both signing steps run before this so that one failure does not hide the other
+        if: ${{ steps.sign-key.outcome == 'failure' || steps.sign-oidc.outcome == 'failure' }}
+        run: |
+          echo "::error::Signing $IMAGE failed (key: $KEY_OUTCOME, OIDC: $OIDC_OUTCOME)"
+          exit 1
+        shell: bash
+        env:
+          KEY_OUTCOME: ${{ steps.sign-key.outcome }}
+          OIDC_OUTCOME: ${{ steps.sign-oidc.outcome }}

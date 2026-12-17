@@ -242,6 +242,8 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     needs:
+      # A failed metadata job skips the Kubernetes tests, so it must be checked too
+      - get-meta
       - test-kubernetes
       - test-redhat-certification
       - test-verify-signatures

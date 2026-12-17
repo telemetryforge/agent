@@ -22,7 +22,7 @@ on:
         default: true
     outputs:
       date:
-        description: Nightly build date/timestamp, or empty string for releases.
+        description: Build date and time. Always set, releases do not pass it on as the nightly build information.
         value: ${{ jobs.get-metadata.outputs.date }}
       linux-targets:
         description: JSON array of Linux build targets (full set for PRs, reduced set for staging/releases).
