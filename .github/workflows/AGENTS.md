@@ -89,10 +89,11 @@ All reusable workflows are in files prefixed `call-`. They are invoked via `uses
 
 ### Metadata Workflow Configuration
 
-The `call-get-metadata.yaml` workflow accepts three inputs to control behavior:
+The `call-get-metadata.yaml` workflow accepts four inputs to control behavior:
 
 - **`ref`**: Git reference (branch, tag, or commit SHA) to checkout. Defaults to `main`. The PR workflows pass `${{ github.ref }}`. `build.yaml` passes `${{ github.sha }}` so that every job builds the commit that triggered the run, and so does `release-build.yaml`, which passes the tag separately as `tag` for the version. The OSS version in the docs PR of a release therefore comes from the commit being released. The build jobs of both `build.yaml` and `release-build.yaml` check out `${{ github.sha }}`, even if the branch or tag moves later.
 - **`get-version-from-tag`**: Boolean. If `true`, extracts version by stripping the `v` prefix from the git tag name (for releases). If `false`, reads version from `Dockerfile.ubi` (for PRs and staging). Default: `false`.
+- **`tag`**: The release tag to take the version from when `get-version-from-tag` is `true`. Defaults to `ref`. The step fails unless the name is a `vX.Y.Z` tag.
 - **`use-full-linux-targets`**: Boolean. If `true`, uses `.linux_targets` from build-config.json (full set for PR builds). If `false`, uses `.release.linux_targets` (reduced set for staging/release builds). Default: `true`.
 
 **Example configurations:**

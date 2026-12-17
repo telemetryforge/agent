@@ -106,8 +106,10 @@ WORKDIR /openssl/openssl-3.5.2
 RUN ./Configure && make -j "$(getconf _NPROCESSORS_ONLN)" && make install
 
 # CentOS 7's libcurl predates the URL API required by librdkafka.
-ADD --checksum=sha256:8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5 https://curl.se/download/curl-8.23.0.tar.xz /curl/
-RUN mkdir -p /curl/src && tar -xJf /curl/curl-8.23.0.tar.xz -C /curl/src --strip-components=1 && \
+ARG CURL_SHA256=8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5
+ADD https://curl.se/download/curl-8.23.0.tar.xz /curl/
+RUN echo "${CURL_SHA256}  /curl/curl-8.23.0.tar.xz" | sha256sum -c - && \
+    mkdir -p /curl/src && tar -xJf /curl/curl-8.23.0.tar.xz -C /curl/src --strip-components=1 && \
     cmake -S /curl/src -B /curl/build \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/curl \
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \

@@ -2,8 +2,11 @@
 
 ## Preferred Commands
 - Configure: `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
-- Configure on Windows:
-  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=windows-x64 -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
+- Configure on Windows: in the VM from [dev/windows](../dev/windows/README.md), use the vcpkg
+  packages and the `cmake` options of the configure step in
+  `.github/workflows/call-build-windows-packages.yaml` (`x64-windows-static`), adding
+  `-DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`. A plain configure fails without the libgit2 and
+  OpenSSL paths it sets.
 - Build: `cmake --build build -j8`
 - Test: `ctest --test-dir build --output-on-failure`
 - Prefer targeted tests with `ctest --test-dir build -R <name> --output-on-failure`
