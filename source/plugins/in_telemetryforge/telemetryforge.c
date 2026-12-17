@@ -85,6 +85,28 @@ struct flb_in_telemetryforge {
     struct flb_fstore_file *fs_file;
 };
 
+#ifdef FLB_HAVE_TLS
+/*
+ * The TLS backend ignores a version it does not recognize and keeps its own
+ * default, so a typo would weaken the minimum without any error.
+ */
+static int tls_version_is_valid(const char *version)
+{
+    static const char *const versions[] = {
+        "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3", NULL
+    };
+    int i;
+
+    for (i = 0; versions[i] != NULL; i++) {
+        if (strcasecmp(version, versions[i]) == 0) {
+            return FLB_TRUE;
+        }
+    }
+
+    return FLB_FALSE;
+}
+#endif
+
 /*
  * Create the client TLS context when api_url uses https://. The context is
  * owned by the plugin: ins->tls only exists when the user sets 'tls on', and
@@ -93,6 +115,20 @@ struct flb_in_telemetryforge {
 static int tls_init(struct flb_in_telemetryforge *ctx)
 {
     struct flb_input_instance *ins = ctx->ins;
+
+#ifdef FLB_HAVE_TLS
+    if (ins->tls_min_version && !tls_version_is_valid(ins->tls_min_version)) {
+        flb_plg_error(ins, "invalid tls.min_version '%s': use TLSv1, TLSv1.1, "
+                      "TLSv1.2 or TLSv1.3", ins->tls_min_version);
+        return -1;
+    }
+
+    if (ins->tls_max_version && !tls_version_is_valid(ins->tls_max_version)) {
+        flb_plg_error(ins, "invalid tls.max_version '%s': use TLSv1, TLSv1.1, "
+                      "TLSv1.2 or TLSv1.3", ins->tls_max_version);
+        return -1;
+    }
+#endif
 
     if (strncmp(ctx->api_url, "https://", 8) != 0) {
 #ifdef FLB_HAVE_TLS
