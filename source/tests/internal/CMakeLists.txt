@@ -283,6 +283,7 @@ set(FLB_TESTS_INTERNAL_WRAP "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(FLB_TESTS_INTERNAL_WRAP
     flb-it-oauth2
+    flb-it-processor_sampling
     flb-it-ring_buffer)
 endif()
 
@@ -354,6 +355,17 @@ if(TARGET flb-it-ring_buffer AND "flb-it-ring_buffer" IN_LIST FLB_TESTS_INTERNAL
     FLB_TEST_RING_BUFFER_WRAP_MUTEX)
   target_link_options(flb-it-ring_buffer PRIVATE
     "LINKER:--wrap=pthread_mutex_init")
+endif()
+
+# Fault injection for the tail sampling reconciliation
+if(TARGET flb-it-processor_sampling AND
+   "flb-it-processor_sampling" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-processor_sampling PRIVATE
+    FLB_TEST_SAMPLING_WRAP)
+  target_link_options(flb-it-processor_sampling PRIVATE
+    "LINKER:--wrap=ctr_instrumentation_scope_create"
+    "LINKER:--wrap=ctr_attributes_destroy"
+    "LINKER:--wrap=flb_input_trace_append_skip_processor_stages")
 endif()
 
 if(TARGET flb-it-engine_dispatch)
