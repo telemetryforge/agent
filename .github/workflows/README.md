@@ -718,6 +718,8 @@ get-metadata:
 - Rocky Linux (8, 9, 10)
 - Debian (Buster, Bullseye, Bookworm, Trixie)
 - Ubuntu (20.04, 22.04, 24.04)
+- openSUSE Leap (16.1)
+- SLES (15.7)
 - SUSE (15)
 
 **Key Features:**
