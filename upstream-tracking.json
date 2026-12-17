@@ -1,0 +1,7 @@
+{
+  "branches": {
+    "main": { "series": "5.1" },
+    "release/26.4-lts": { "series": "4.1" },
+    "release/25.10-lts": { "series": "4.0" }
+  }
+}
