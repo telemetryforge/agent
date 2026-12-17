@@ -82,6 +82,8 @@ Vagrant.configure("2") do |config|
     JOB_ENV,
     CHECK_CMAKE,
     script("sync-source.ps1"),
+    # The tests turn this on in the same build directory, but not all of them build on Windows
+    "if (Test-Path C:/agent/source/build/CMakeCache.txt) { cmake -DFLB_TESTS_RUNTIME=Off C:/agent/source/build }",
     ci_step("Configure build"),
     ci_step("Build hardened Fluent Bit packages"),
     "Copy-Item C:/agent/source/build/*-agent-*.exe, C:/agent/source/build/*-agent-*.msi, C:/agent/source/build/*-agent-*.zip C:/out"
