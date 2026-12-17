@@ -38,6 +38,7 @@ PLUGINS=(
 	tests/test_fluent_bit_manager.py
 	scenarios/filter_kubernetes
 	scenarios/filter_llm_tag
+	scenarios/hot_reload_watch/tests/test_hot_reload_watch_001.py::test_hot_reload_sighup_aborted_when_new_config_cannot_start
 	scenarios/in_git_config
 	scenarios/output_shutdown
 	scenarios/processor_dedup
