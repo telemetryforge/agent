@@ -1302,6 +1302,56 @@ void test_tls_client_dgram_system_certificates(void)
     tls_client_system_certificates_check(FLB_TLS_CLIENT_MODE_DGRAM);
 }
 
+#if !defined(FLB_SYSTEM_WINDOWS) && !defined(OPENSSL_NO_DTLS)
+/*
+ * Leading fields of the OpenSSL backend context (struct tls_context in
+ * src/tls/openssl.c), to read the SSL_CTX verify mode it ends up with.
+ */
+struct test_openssl_context_prefix {
+    int debug_level;
+    SSL_CTX *ctx;
+};
+
+/* 'tls.verify_client_cert' must apply to a DTLS server as to a TLS server */
+static void tls_server_verify_client_check(int mode)
+{
+    int ret;
+    int verify_mode;
+    int required;
+    struct flb_tls *tls;
+    struct test_openssl_context_prefix *backend;
+
+    tls = flb_tls_create(mode, FLB_FALSE, 0, NULL, NULL, NULL,
+                         NULL, NULL, NULL);
+    if (!TEST_CHECK(tls != NULL)) {
+        return;
+    }
+
+    ret = flb_tls_set_verify_client(tls, FLB_TRUE);
+    TEST_CHECK(ret == 0);
+
+    backend = tls->ctx;
+    verify_mode = SSL_CTX_get_verify_mode(backend->ctx);
+    required = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
+    if (!TEST_CHECK((verify_mode & required) == required)) {
+        TEST_MSG("mode %d: verify mode 0x%x does not require a client "
+                 "certificate", mode, verify_mode);
+    }
+
+    flb_tls_destroy(tls);
+}
+
+void test_tls_server_verify_client(void)
+{
+    tls_server_verify_client_check(FLB_TLS_SERVER_MODE);
+}
+
+void test_tls_server_dgram_verify_client(void)
+{
+    tls_server_verify_client_check(FLB_TLS_SERVER_MODE_DGRAM);
+}
+#endif
+
 /* A NULL tls context must be rejected */
 void test_crl_set_null_tls(void)
 {
@@ -1390,6 +1440,10 @@ TEST_LIST = {
     {"tls_client_system_certificates", test_tls_client_system_certificates},
     {"tls_client_dgram_system_certificates",
      test_tls_client_dgram_system_certificates},
+#if !defined(FLB_SYSTEM_WINDOWS) && !defined(OPENSSL_NO_DTLS)
+    {"tls_server_verify_client", test_tls_server_verify_client},
+    {"tls_server_dgram_verify_client", test_tls_server_dgram_verify_client},
+#endif
     {"crl_set_null_tls", test_crl_set_null_tls},
     {"crl_dispatch_success", test_crl_dispatch_success},
     {"crl_dispatch_error", test_crl_dispatch_error},
