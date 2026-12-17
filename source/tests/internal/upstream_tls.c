@@ -21,6 +21,9 @@
 
 #ifdef FLB_HAVE_TLS
 
+/* OPENSSL_NO_DTLS */
+#include <openssl/opensslconf.h>
+
 #ifdef FLB_SYSTEM_WINDOWS
 #include <fluent-bit/flb_compat.h>
 #else
@@ -1297,10 +1300,12 @@ void test_tls_client_system_certificates(void)
     tls_client_system_certificates_check(FLB_TLS_CLIENT_MODE);
 }
 
+#ifndef OPENSSL_NO_DTLS
 void test_tls_client_dgram_system_certificates(void)
 {
     tls_client_system_certificates_check(FLB_TLS_CLIENT_MODE_DGRAM);
 }
+#endif
 
 #if !defined(FLB_SYSTEM_WINDOWS) && !defined(OPENSSL_NO_DTLS)
 /*
@@ -1438,8 +1443,10 @@ TEST_LIST = {
     {"proxy_connect_https_destination_nested_tls", test_proxy_connect_https_destination_nested_tls},
 #endif
     {"tls_client_system_certificates", test_tls_client_system_certificates},
+#ifndef OPENSSL_NO_DTLS
     {"tls_client_dgram_system_certificates",
      test_tls_client_dgram_system_certificates},
+#endif
 #if !defined(FLB_SYSTEM_WINDOWS) && !defined(OPENSSL_NO_DTLS)
     {"tls_server_verify_client", test_tls_server_verify_client},
     {"tls_server_dgram_verify_client", test_tls_server_dgram_verify_client},
