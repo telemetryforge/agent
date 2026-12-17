@@ -1,9 +1,9 @@
 # Repository Guidelines
 
 ## Preferred Commands
-- Configure: `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`
+- Configure: `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
 - Configure on Windows:
-  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`
+  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
 - Build: `cmake --build build -j8`
 - Test: `ctest --test-dir build --output-on-failure`
 - Prefer targeted tests with `ctest --test-dir build -R <name> --output-on-failure`
@@ -50,7 +50,7 @@ Keep changes scoped: plugin logic in its plugin directory, shared behavior in `s
   asks for that structure.
 
 ## Build, Test, and Development Commands
-- `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`:
+- `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`:
   configure runtime and internal tests, including on Windows.
 - `cmake --build build -j8`: compile Fluent Bit and tests.
 - `ctest --test-dir build --output-on-failure`: run enabled tests.
@@ -105,7 +105,7 @@ Keep changes scoped: plugin logic in its plugin directory, shared behavior in `s
     behavior: Valgrind on Linux or Leaks on macOS.
 - The default expectation for component verification is:
   `./tests/integration/setup-venv.sh`
-  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`
+  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
   `cmake --build build -j8`
   `tests/integration/.venv/bin/python -m pytest <focused-scenario> -q`
   On Linux, run the memory-safety pass with:
