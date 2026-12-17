@@ -1439,8 +1439,8 @@ set(CPACK_PACKAGE_VERSION ${FLB_VERSION_STR})
 set(CPACK_PACKAGE_NAME "fluentdo-agent")
 
 set(CPACK_PACKAGE_RELEASE 1)
-set(CPACK_PACKAGE_CONTACT "Fluent Do <info@fluent.do>")
-set(CPACK_PACKAGE_VENDOR "Fluent Do <https://fluent.do>")
+set(CPACK_PACKAGE_CONTACT "Fluent Do <info@telemetryforge.io>")
+set(CPACK_PACKAGE_VENDOR "Fluent Do <https://telemetryforge.io>")
 set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE")
 set(CPACK_PACKAGING_INSTALL_PREFIX "/")
 

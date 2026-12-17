@@ -3,16 +3,16 @@
 </p>
 
 <p align="center">
-  <a href="https://docs.fluent.do"><img src="https://img.shields.io/badge/docs-docs.fluent.do-blue" alt="Documentation"></a>
+  <a href="https://docs.telemetryforge.io"><img src="https://img.shields.io/badge/docs-docs.telemetryforge.io-blue" alt="Documentation"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License"></a>
   <a href="https://github.com/FluentDo/agent/releases"><img src="https://img.shields.io/github/v/release/FluentDo/agent?sort=semver" alt="Release"></a>
-  <a href="https://fluent.do/support"><img src="https://img.shields.io/badge/LTS-24%20months-green" alt="LTS"></a>
+  <a href="https://telemetryforge.io"><img src="https://img.shields.io/badge/LTS-24%20months-green" alt="LTS"></a>
   <a href="https://join.slack.com/share/enQtOTU4MDk0MTQ0OTYzNi03MTY5MTc2Y2I0Y2JhY2QxNzc5MDNkNDdhNTRhNTgzNjkwMDc4Mzk1YTRhZWUzNTE4ZjM3OTljOTA4MzAxYjBl"><img src="https://img.shields.io/badge/slack-join-brightgreen" alt="Slack"></a>
 </p>
 
-## What is [FluentDo](https://fluent.do) Agent?
+## What is [FluentDo](https://telemetryforge.io) Agent?
 
-[FluentDo](https://fluent.do) Agent is a **stable, secure by default, OSS (Apache-licensed) downstream distribution of Fluent Bit** with predictable releases and long-term supported versions for 24 months.
+[FluentDo](https://telemetryforge.io) Agent is a **stable, secure by default, OSS (Apache-licensed) downstream distribution of Fluent Bit** with predictable releases and long-term supported versions for 24 months.
 
 ## Support & Lifecycle
 
@@ -37,7 +37,7 @@
 
 ---
 
-### Why [FluentDo](https://fluent.do) Agent?
+### Why [FluentDo](https://telemetryforge.io) Agent?
 
 - ✅ **Smaller footprint** - Optimized for production deployments
   - Only production-essential plugins included
@@ -67,7 +67,7 @@
   - Memory safety validation with Valgrind/AddressSanitizer
   - Performance benchmarks and regression testing
 
-[Learn more about features →](https://docs.fluent.do/features)
+[Learn more about features →](https://docs.telemetryforge.io/features)
 
 ---
 
@@ -141,8 +141,8 @@ Refer to the CI for full examples of different target builds:
 
 ## Resources
 
-- **[Documentation](https://docs.fluent.do)** - Complete documentation and guides
-- **[Downloads](https://fluent.do/downloads)** - Pre-built packages and containers
+- **[Documentation](https://docs.telemetryforge.io)** - Complete documentation and guides
+- **[Downloads](https://packages.telemetryforge.io)** - Pre-built packages and containers
 - **[Release Notes](https://github.com/FluentDo/agent/releases)** - Version history and changelogs
 - **[OSS Fluent Bit Docs](https://docs.fluentbit.io)** - Core documentation reference
 
@@ -153,7 +153,7 @@ Refer to the CI for full examples of different target builds:
 - **[Slack](https://join.slack.com/share/enQtOTU4MDk0MTQ0OTYzNi03MTY5MTc2Y2I0Y2JhY2QxNzc5MDNkNDdhNTRhNTgzNjkwMDc4Mzk1YTRhZWUzNTE4ZjM3OTljOTA4MzAxYjBl)** - Join our community chat
 - **[GitHub Issues](https://github.com/FluentDo/agent/issues)** - Bug reports and feature requests
 - **[Contributing Guide](CONTRIBUTING.md)** - How to contribute to the project
-- **[Commercial Support](https://fluent.do)** - Enterprise support with SLA
+- **[Commercial Support](https://telemetryforge.io)** - Enterprise support with SLA
 
 ---
 
@@ -167,7 +167,7 @@ Follow the documentation to verify against it: <https://docs.sigstore.dev/cosign
 
 If you discover a potential security issue, **DO NOT** create a public GitHub issue. Instead, report it directly:
 
-📧 **Email**: [security@fluent.do](mailto:security@fluent.do)
+📧 **Email**: [security@telemetryforge.io](mailto:security@telemetryforge.io)
 
 Please include:
 
@@ -186,17 +186,17 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 
 ## Copyright
 
-Copyright © [FluentDo](https://fluent.do) Contributors. See [NOTICE](NOTICE) for details.
+Copyright © [FluentDo](https://telemetryforge.io) Contributors. See [NOTICE](NOTICE) for details.
 
 ## Acknowledgments
 
-[FluentDo](https://fluent.do) Agent is built on top of [Fluent Bit](https://fluentbit.io). We are grateful to the Fluent Bit community and all contributors who make this possible ❤️
+[FluentDo](https://telemetryforge.io) Agent is built on top of [Fluent Bit](https://fluentbit.io). We are grateful to the Fluent Bit community and all contributors who make this possible ❤️
 
 ---
 
 <p align="center">
-  <a href="https://fluent.do">Website</a> •
-  <a href="https://docs.fluent.do">Docs</a> •
+  <a href="https://telemetryforge.io">Website</a> •
+  <a href="https://docs.telemetryforge.io">Docs</a> •
   <a href="https://twitter.com/fluentdo">Twitter</a> •
-  <a href="https://fluent.do">Support</a>
+  <a href="https://telemetryforge.io">Support</a>
 </p>
