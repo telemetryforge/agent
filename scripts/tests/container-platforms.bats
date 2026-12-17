@@ -37,6 +37,13 @@ setup() {
 	[[ "$output" == *"none of"* ]]
 }
 
+@test "a platform requested twice is built once" {
+	echo '{"container_platforms": ["amd64", "arm64"]}' >"$CONFIG"
+	REQUESTED='["arm64", "amd64", "arm64"]' run "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[ "$output" = '["arm64","amd64"]' ]
+}
+
 @test "an empty request builds every platform of the branch" {
 	echo '{"container_platforms": ["amd64"]}' >"$CONFIG"
 	REQUESTED='' run "$SCRIPT"
@@ -49,6 +56,29 @@ setup() {
 	run "$SCRIPT"
 	[ "$status" -ne 0 ]
 	echo '{"container_platforms": "amd64"}' >"$CONFIG"
+	run "$SCRIPT"
+	[ "$status" -ne 0 ]
+}
+
+@test "a list that is not missing or null is never taken as all platforms" {
+	echo '{"container_platforms": false}' >"$CONFIG"
+	run "$SCRIPT"
+	[ "$status" -ne 0 ]
+	echo '{"container_platforms": null}' >"$CONFIG"
+	run "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[ "$output" = '["amd64","arm64","s390x"]' ]
+}
+
+@test "an unknown platform is refused" {
+	echo '{"container_platforms": ["amd64", "riscv64"]}' >"$CONFIG"
+	run "$SCRIPT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"riscv64"* ]]
+}
+
+@test "a platform listed twice is refused" {
+	echo '{"container_platforms": ["amd64", "amd64"]}' >"$CONFIG"
 	run "$SCRIPT"
 	[ "$status" -ne 0 ]
 }

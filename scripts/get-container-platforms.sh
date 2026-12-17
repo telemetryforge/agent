@@ -12,16 +12,17 @@ set -euo pipefail
 
 CONFIG=${CONFIG:-build-config.json}
 REQUESTED=${REQUESTED:-}
-DEFAULT='["amd64","arm64","s390x"]'
+KNOWN='["amd64","arm64","s390x"]'
 
 if [[ ! -f "$CONFIG" ]]; then
 	echo "ERROR: $CONFIG not found" >&2
 	exit 1
 fi
 
-SUPPORTED=$(jq -c --argjson default "$DEFAULT" '.container_platforms // $default' "$CONFIG")
-if ! jq -e 'type == "array" and length > 0 and all(type == "string")' <<<"$SUPPORTED" >/dev/null; then
-	echo "ERROR: container_platforms in $CONFIG must be a list of platform names" >&2
+# Only a missing or null list means all platforms, so that a mistake such as false is not taken as one
+SUPPORTED=$(jq -c --argjson known "$KNOWN" 'if .container_platforms == null then $known else .container_platforms end' "$CONFIG")
+if ! jq -e --argjson known "$KNOWN" 'type == "array" and length > 0 and all(type == "string" and (. as $p | $known | index($p))) and (unique | length) == length' <<<"$SUPPORTED" >/dev/null; then
+	echo "ERROR: container_platforms in $CONFIG must be a list of different platforms out of $KNOWN, got: $SUPPORTED" >&2
 	exit 1
 fi
 
@@ -32,7 +33,7 @@ else
 		echo "ERROR: REQUESTED must be a JSON array, got: $REQUESTED" >&2
 		exit 1
 	fi
-	PLATFORMS=$(jq -c --argjson supported "$SUPPORTED" 'map(select(. as $p | $supported | index($p)))' <<<"$REQUESTED")
+	PLATFORMS=$(jq -c --argjson supported "$SUPPORTED" 'map(select(. as $p | $supported | index($p))) | reduce .[] as $p ([]; if index([$p]) then . else . + [$p] end)' <<<"$REQUESTED")
 	SKIPPED=$(jq -c --argjson supported "$SUPPORTED" 'map(select(. as $p | $supported | index($p) | not))' <<<"$REQUESTED")
 	if [[ "$SKIPPED" != "[]" ]]; then
 		echo "WARNING: this branch does not build $SKIPPED, building $PLATFORMS" >&2
