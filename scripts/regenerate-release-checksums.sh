@@ -21,6 +21,11 @@ GCS_BUCKET=${GCS_BUCKET:-fluentdo-agent-release}
 GPG_KEY=${GPG_KEY:-}
 DRY_RUN=${DRY_RUN:-true}
 
+# The Windows packages are stored gzip-encoded, and gcloud cannot download those in slices: it fails with
+# "Cannot have start index greater than total size". Download every file whole, which also decompresses it
+# to the file that users download.
+export CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD=0
+
 # gcloud storage rsync --exclude skips the files that match, so these keep only the files named
 PACKAGES_ONLY='^(?!.*\.(deb|rpm|msi|exe|zip|pkg)$).*'
 CHECKSUMS_ONLY='^(?!.*\.sha256(\.gpg|\.asc)?$).*'
