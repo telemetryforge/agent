@@ -118,11 +118,6 @@ static int tls_init(struct flb_in_fluentdo *ctx)
         return -1;
     }
 
-    if (ins->tls_crl_file && flb_tls_set_crl_file(ctx->tls, ins->tls_crl_file) != 0) {
-        flb_plg_error(ins, "could not load tls.crl_file");
-        return -1;
-    }
-
     if (ins->tls_verify == FLB_TRUE) {
         /* A trusted certificate for another host is not good enough */
         flb_tls_set_verify_hostname(ctx->tls, FLB_TRUE);

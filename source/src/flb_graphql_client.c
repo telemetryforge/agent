@@ -155,13 +155,6 @@ static int set_upstream_proxy(struct flb_graphql_client *client)
     u->proxy_username = NULL;
     u->proxy_password = NULL;
 
-#ifdef FLB_HAVE_TLS
-    if (u->proxy_tls_context) {
-        flb_tls_destroy(u->proxy_tls_context);
-        u->proxy_tls_context = NULL;
-    }
-#endif
-
     u->tcp_host = flb_strdup(client->proxy_host);
     u->tcp_port = client->proxy_port;
     if (!u->tcp_host) {
