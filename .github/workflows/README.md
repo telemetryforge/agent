@@ -1200,8 +1200,7 @@ Example structure:
   },
   "container_platforms": [
     "amd64",
-    "arm64",
-    "s390x"
+    "arm64"
   ],
   "kind_versions": [
     "v1.31.12",
