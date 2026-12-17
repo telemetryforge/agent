@@ -282,6 +282,21 @@ static void test_sliding_window_old_records()
     flb_free(state.past_buckets);
 }
 
+/* Old records must not need the second set of buckets */
+static void test_sliding_window_old_record_without_past_buckets()
+{
+    struct sampling_state state = {0};
+
+    state.bucket_count = 10;
+    state.buckets = flb_calloc(state.bucket_count, sizeof(*state.buckets));
+    TEST_ASSERT(state.buckets != NULL);
+
+    TEST_CHECK(flb_sampling_sliding_window(&state, 60000, 10, 5) == FLB_TRUE);
+    TEST_CHECK(flb_sampling_sliding_window(&state, 6000, 10, 5) == FLB_TRUE);
+
+    flb_free(state.buckets);
+}
+
 static void test_sliding_window_edge_cases()
 {
     struct sampling_state state = {0};
@@ -338,6 +353,8 @@ TEST_LIST = {
     { "fixed_window_edge_cases", test_fixed_window_edge_cases },
     { "fixed_window_old_records", test_fixed_window_old_records },
     { "sliding_window_old_records", test_sliding_window_old_records },
+    { "sliding_window_old_record_without_past_buckets",
+      test_sliding_window_old_record_without_past_buckets },
     { "sliding_window_edge_cases", test_sliding_window_edge_cases },
     { "sliding_window_steady_rate", test_sliding_window_steady_rate },
     { 0 }

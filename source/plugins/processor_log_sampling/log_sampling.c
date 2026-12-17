@@ -138,7 +138,8 @@ FLB_EXPORT int flb_sampling_sliding_window(struct sampling_state *state,
     if (current_time > state->latest_time) {
         state->latest_time = current_time;
     }
-    else if (current_time <= state->latest_time - window_size) {
+    else if (state->past_buckets &&
+             current_time <= state->latest_time - window_size) {
         buckets = state->past_buckets;
     }
 
