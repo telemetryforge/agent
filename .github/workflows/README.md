@@ -544,7 +544,7 @@ get-metadata:
 - `version` - Version to build
 - `ref` - Git reference to checkout
 - `dockerhub-username` - Docker Hub username for pulls
-- `platforms` - JSON platform list (for example `['amd64']` in PR builds, full set elsewhere)
+- `platforms` - JSON platform list (for example `['amd64']` in PR builds). Empty builds every platform in `container_platforms` of `build-config.json`, and a platform that is not in that list is left out
 - `nightly-build-info` - Nightly build metadata string
 
 **Secrets:**
@@ -556,10 +556,11 @@ get-metadata:
 **Jobs:**
 
 1. **resolve-image-bases** - Resolves canonical UBI and Debian image base names via `call-get-image-base-names.yaml`
-2. **build-ubi-single-arch-container-images** - Matrix-calls single-arch builds for UBI across selected platforms
-3. **build-debian-single-arch-container-images** - Matrix-calls single-arch builds for Debian across selected platforms
-4. **build-ubi-container-image-manifest-and-sign** - Invokes reusable manifest+sign workflow for UBI image
-5. **build-debian-container-image-manifest-and-sign** - Invokes reusable manifest+sign workflow for Debian image
+2. **resolve-platforms** - Runs `scripts/get-container-platforms.sh` on the commit being built to pick the platforms
+3. **build-ubi-single-arch-container-images** - Matrix-calls single-arch builds for UBI across selected platforms
+4. **build-debian-single-arch-container-images** - Matrix-calls single-arch builds for Debian across selected platforms
+5. **build-ubi-container-image-manifest-and-sign** - Invokes reusable manifest+sign workflow for UBI image
+6. **build-debian-container-image-manifest-and-sign** - Invokes reusable manifest+sign workflow for Debian image
 
 **Outputs:**
 
@@ -1179,6 +1180,7 @@ Contains build configuration including:
 
 - `linux_targets` - Full list of Linux distributions for PR builds
 - `release.linux_targets` - Reduced list for main/release builds
+- `container_platforms` - Container image platforms the branch builds. The LTS branches keep their own copy, as the sync from `main` does not change this file: 25.10 has no `s390x`, as its `debian:bookworm-slim` base is not published for it. Without it, all of `amd64`, `arm64` and `s390x` are built
 - `kind_versions` - Kubernetes versions for testing
 
 Example structure:

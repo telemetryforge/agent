@@ -15,6 +15,7 @@ on:
       - build-config.json
       - cosign.pub
       - scripts/setup-code.sh
+      - scripts/get-container-platforms.sh
 
       # This workflow and its nested reusable workflow dependency chain
       - .github/workflows/pr-container-build.yaml

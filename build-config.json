@@ -22,6 +22,10 @@
     "ubuntu/24.04",
     "suse/15"
   ],
+  "container_platforms": [
+    "amd64",
+    "arm64"
+  ],
   "release": {
     "linux_targets": [
       "almalinux/8",
