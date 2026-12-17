@@ -276,6 +276,15 @@ foreach(test_data ${UNIT_TESTS_DATA})
   FLB_TEST_COPY_DATA(${test_data})
 endforeach()
 
+# Tests that replace library functions with -Wl,--wrap to inject failures.
+# The wrap only applies to calls resolved at link time, so these tests link
+# the static library. GNU ld and lld support it; other linkers skip them.
+set(FLB_TESTS_INTERNAL_WRAP "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(FLB_TESTS_INTERNAL_WRAP
+    flb-it-oauth2)
+endif()
+
 # Prepare list of unit tests function
 function(prepare_unit_tests TEST_PREFIX SOURCEFILES)
   foreach(source_file ${SOURCEFILES})
@@ -310,7 +319,11 @@ function(prepare_unit_tests TEST_PREFIX SOURCEFILES)
         target_link_libraries(${source_file_we} flb-sp)
       endif()
 
-      target_link_libraries(${source_file_we} ${FLB_TEST_LINK_LIBRARY} cfl-static)
+      if("${source_file_we}" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+        target_link_libraries(${source_file_we} fluent-bit-static cfl-static)
+      else()
+        target_link_libraries(${source_file_we} ${FLB_TEST_LINK_LIBRARY} cfl-static)
+      endif()
 
       if(FLB_AVRO_ENCODER)
         target_link_libraries(${source_file_we} avro-static jansson)
@@ -325,6 +338,14 @@ function(prepare_unit_tests TEST_PREFIX SOURCEFILES)
 endfunction(prepare_unit_tests)
 
 prepare_unit_tests(flb-it- "${UNIT_TESTS_FILES}")
+
+# Lock tracking and fault injection for flb_oauth2_create_from_config()
+if(TARGET flb-it-oauth2 AND "flb-it-oauth2" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-oauth2 PRIVATE FLB_TEST_OAUTH2_WRAP_LOCK)
+  target_link_options(flb-it-oauth2 PRIVATE
+    "LINKER:--wrap=flb_lock_init"
+    "LINKER:--wrap=flb_lock_destroy")
+endif()
 
 if(TARGET flb-it-engine_dispatch)
   target_include_directories(flb-it-engine_dispatch PRIVATE
