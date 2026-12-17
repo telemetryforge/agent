@@ -340,3 +340,351 @@ run_check() {
 	[ "$status" -eq 1 ]
 	[ -z "$output" ]
 }
+
+# Merge tests use upstream v1.0.0 with a few files, and a downstream main whose source/ is that release.
+
+# Commit the upstream working tree and tag it as a published release
+upstream_release() {
+	git -C "$UPSTREAM" add -A -f
+	git -C "$UPSTREAM" commit -q --allow-empty -m "$1"
+	git -C "$UPSTREAM" tag "$1"
+	echo '{"draft": false, "prerelease": false}' >"$BATS_TEST_TMPDIR/api/releases/tags/$1"
+}
+
+# Commit our working tree in origin and fetch it into the downstream clone
+commit_ours() {
+	git -C "$ORIGIN" add -A -f
+	git -C "$ORIGIN" commit -q --allow-empty -m "$1"
+	git -C "$DOWN" fetch -q
+}
+
+merge_fixture() {
+	new_upstream
+	mkdir -p "$UPSTREAM/src" "$UPSTREAM/plugins/in_x"
+	printf 'project(fluent-bit)\nset(FLB_VERSION_MAJOR  1)\nset(FLB_VERSION_MINOR\t0)\nset( FLB_VERSION_PATCH 0 )\nadd_subdirectory(src)\n' >"$UPSTREAM/CMakeLists.txt"
+	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n' >"$UPSTREAM/src/core.c"
+	printf 'in_x\n' >"$UPSTREAM/plugins/in_x/in_x.c"
+	printf 'readme\n' >"$UPSTREAM/README.md"
+	printf '*.log\n' >"$UPSTREAM/.gitignore"
+	upstream_release v1.0.0
+	new_downstream main:1.0:v1.0.0
+	ORIGIN=$BATS_TEST_TMPDIR/origin
+	git -C "$UPSTREAM" archive v1.0.0 | tar -x -C "$ORIGIN/source"
+	commit_ours "import v1.0.0"
+	git -C "$DOWN" config user.name Test
+	git -C "$DOWN" config user.email test@example.com
+	git -C "$DOWN" config commit.gpgsign false
+	OUT=$BATS_TEST_TMPDIR/out
+}
+
+run_merge() {
+	run --separate-stderr python3 "$SYNC" merge --repo "$DOWN" --upstream "$UPSTREAM" --branch main --output "$OUT" "$@"
+	echo "$output"
+	echo "$stderr"
+	if [ "$status" -eq 0 ]; then
+		COMMIT=$(jq -r .commit "$OUT/merge.json")
+	fi
+}
+
+# Print a file of the merge commit
+merged() {
+	git -C "$DOWN" cat-file -p "$COMMIT:$1"
+}
+
+has_path() {
+	git -C "$DOWN" cat-file -e "$COMMIT:$1" 2>/dev/null
+}
+
+@test "merge: clean change" {
+	merge_fixture
+	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n' >"$UPSTREAM/src/core.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/src/core.c | tail -1)" = 10 ]
+	[ "$(merged source/oss_version.txt)" = v1.0.1 ]
+	! has_path upstream-sync-todo.txt
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
+	[ "$(jq -r .from "$OUT/merge.json")" = v1.0.0 ]
+	[ "$(jq -r .to "$OUT/merge.json")" = v1.0.1 ]
+	[ "$(jq -r .parent "$OUT/merge.json")" = "$(git -C "$DOWN" rev-parse origin/main)" ]
+}
+
+@test "merge: keeps the agent version against the upstream version" {
+	merge_fixture
+	sed -i.bak -e 's/MAJOR  1/MAJOR 26/' -e 's/MINOR\t0/MINOR 4/' -e 's/PATCH 0 /PATCH 3/' "$ORIGIN/source/CMakeLists.txt"
+	rm "$ORIGIN/source/CMakeLists.txt.bak"
+	commit_ours "agent version"
+	sed -i.bak -e 's/PATCH 0 /PATCH 1 /' -e 's/add_subdirectory(src)/add_subdirectory(src)\nadd_subdirectory(plugins)/' "$UPSTREAM/CMakeLists.txt"
+	rm "$UPSTREAM/CMakeLists.txt.bak"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	merged source/CMakeLists.txt
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
+	merged source/CMakeLists.txt | grep -qx 'set(FLB_VERSION_MAJOR 26)'
+	merged source/CMakeLists.txt | grep -qx 'set(FLB_VERSION_MINOR 4)'
+	merged source/CMakeLists.txt | grep -qx 'set( FLB_VERSION_PATCH 3)'
+	merged source/CMakeLists.txt | grep -qx 'add_subdirectory(plugins)'
+}
+
+@test "merge: a file we deleted and upstream changed stays deleted" {
+	merge_fixture
+	rm "$ORIGIN/source/README.md"
+	commit_ours "drop readme"
+	echo more >>"$UPSTREAM/README.md"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	! has_path source/README.md
+	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '["source/README.md"]' ]
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
+}
+
+@test "merge: a file we deleted and upstream renamed stays deleted" {
+	merge_fixture
+	rm "$ORIGIN/source/src/core.c"
+	commit_ours "drop core"
+	git -C "$UPSTREAM" mv src/core.c src/core2.c
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	! has_path source/src/core.c
+	! has_path source/src/core2.c
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
+}
+
+@test "merge: a new file in a directory we deleted stays deleted" {
+	merge_fixture
+	rm -r "$ORIGIN/source/plugins/in_x"
+	commit_ours "drop in_x"
+	echo new >"$UPSTREAM/plugins/in_x/new.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	! has_path source/plugins/in_x/new.c
+	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '["source/plugins/in_x/new.c"]' ]
+}
+
+@test "merge: adds new files elsewhere, including ignored ones" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/plugins/in_y"
+	echo y >"$UPSTREAM/plugins/in_y/in_y.c"
+	echo log >"$UPSTREAM/src/keep.log"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/plugins/in_y/in_y.c)" = y ]
+	[ "$(merged source/src/keep.log)" = log ]
+}
+
+@test "merge: keeps our symlink against an upstream file" {
+	merge_fixture
+	ln -sf ../README.md "$ORIGIN/source/README.md"
+	commit_ours "readme link"
+	echo more >>"$UPSTREAM/README.md"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$DOWN" ls-tree "$COMMIT" source/README.md | cut -c1-6)" = 120000 ]
+	[ "$(merged source/README.md)" = ../README.md ]
+	[ "$(jq -c .kept_type "$OUT/merge.json")" = '["source/README.md"]' ]
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
+}
+
+@test "merge: leaves markers in a text conflict" {
+	merge_fixture
+	sed -i.bak 's/^5$/ours/' "$ORIGIN/source/src/core.c"
+	rm "$ORIGIN/source/src/core.c.bak"
+	commit_ours "ours"
+	sed -i.bak 's/^5$/theirs/' "$UPSTREAM/src/core.c"
+	rm "$UPSTREAM/src/core.c.bak"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	merged source/src/core.c | grep -qx '<<<<<<< main'
+	merged source/src/core.c | grep -qx '>>>>>>> v1.0.1'
+	merged source/src/core.c | grep -qx ours
+	merged source/src/core.c | grep -qx theirs
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/src/core.c","kind":"contents","markers":true}]' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'conflict: source/src/core.c (contents)' ]
+}
+
+@test "merge: keeps our file when we changed it and upstream deleted it" {
+	merge_fixture
+	echo ours >>"$ORIGIN/source/README.md"
+	commit_ours "ours"
+	git -C "$UPSTREAM" rm -q README.md
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/README.md | tail -1)" = ours ]
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/README.md","kind":"modify/delete","markers":false}]' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'conflict: source/README.md (modify/delete)' ]
+}
+
+@test "merge: keeps our bytes in a binary conflict" {
+	merge_fixture
+	printf 'base\0' >"$UPSTREAM/logo.bin"
+	git -C "$UPSTREAM" tag -d v1.0.0 >/dev/null
+	upstream_release v1.0.0
+	cp "$UPSTREAM/logo.bin" "$ORIGIN/source/logo.bin"
+	commit_ours "base logo"
+	printf 'ours\0' >"$ORIGIN/source/logo.bin"
+	commit_ours "our logo"
+	printf 'theirs\0' >"$UPSTREAM/logo.bin"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	cmp <(merged source/logo.bin) <(printf 'ours\0')
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/logo.bin","kind":"binary","markers":false}]' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'conflict: source/logo.bin (binary)' ]
+}
+
+@test "merge: keeps our file when upstream adds a directory in its place" {
+	merge_fixture
+	echo ours >"$ORIGIN/source/extra"
+	commit_ours "ours"
+	mkdir -p "$UPSTREAM/extra"
+	echo theirs >"$UPSTREAM/extra/file.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/extra)" = ours ]
+	[ -z "$(git -C "$DOWN" ls-tree -r --name-only "$COMMIT" source | grep '~')" ]
+	[ "$(jq -r '.conflicts[0].path' "$OUT/merge.json")" = source/extra ]
+	[ "$(jq -r '.conflicts[0].markers' "$OUT/merge.json")" = false ]
+}
+
+@test "merge: applies an upstream change to a file we renamed" {
+	merge_fixture
+	git -C "$ORIGIN" mv source/src/core.c source/src/agent_core.c
+	commit_ours "rename"
+	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n' >"$UPSTREAM/src/core.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/src/agent_core.c | tail -1)" = 10 ]
+	! has_path source/src/core.c
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
+	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '[]' ]
+}
+
+@test "merge: keeps a path with spaces and non-ASCII characters intact" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/dir with space"
+	echo old >"$UPSTREAM/dir with space/naïve.c"
+	git -C "$UPSTREAM" tag -d v1.0.0 >/dev/null
+	upstream_release v1.0.0
+	mkdir -p "$ORIGIN/source/dir with space"
+	cp "$UPSTREAM/dir with space/naïve.c" "$ORIGIN/source/dir with space/naïve.c"
+	commit_ours "import"
+	echo new >"$UPSTREAM/dir with space/naïve.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged 'source/dir with space/naïve.c')" = new ]
+	[ "$(git -C "$DOWN" -c core.quotePath=false ls-tree -r --name-only "$COMMIT" 'source/dir with space')" = 'source/dir with space/naïve.c' ]
+}
+
+@test "merge: keeps our executable bit and the upstream content" {
+	merge_fixture
+	chmod +x "$ORIGIN/source/src/core.c"
+	commit_ours "exec"
+	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n' >"$UPSTREAM/src/core.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$DOWN" ls-tree "$COMMIT" source/src/core.c | cut -c1-6)" = 100755 ]
+	[ "$(merged source/src/core.c | tail -1)" = 10 ]
+}
+
+@test "merge: commit details" {
+	merge_fixture
+	echo more >>"$UPSTREAM/README.md"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	local parents body
+	parents=$(git -C "$DOWN" rev-list --parents -n1 "$COMMIT" | cut -d' ' -f2-)
+	[ "$parents" = "$(git -C "$DOWN" rev-parse origin/main)" ]
+	body=$(git -C "$DOWN" log -1 --format=%B "$COMMIT")
+	[ "$(head -1 <<<"$body")" = 'feat: update to upstream v1.0.1' ]
+	[ "$(git -C "$DOWN" log -1 --format='%(trailers:key=Upstream-From,valueonly)' "$COMMIT")" = v1.0.0 ]
+	[ "$(git -C "$DOWN" log -1 --format='%(trailers:key=Upstream-To,valueonly)' "$COMMIT")" = v1.0.1 ]
+	[ "$(git -C "$DOWN" log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$COMMIT")" = 'Test <test@example.com>' ]
+	[ "$(git -C "$DOWN" log -1 --format='%an <%ae>' "$COMMIT")" = 'Test <test@example.com>' ]
+	! git -C "$DOWN" cat-file commit "$COMMIT" | grep -q '^gpgsig'
+
+	ssh-keygen -q -t ed25519 -N '' -f "$BATS_TEST_TMPDIR/key"
+	git -C "$DOWN" config gpg.format ssh
+	git -C "$DOWN" config user.signingkey "$BATS_TEST_TMPDIR/key.pub"
+	git -C "$DOWN" config commit.gpgsign true
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	git -C "$DOWN" cat-file commit "$COMMIT" | grep -q '^gpgsig'
+}
+
+@test "merge: a series change updates the tracking file" {
+	merge_fixture
+	cp "$DOWN/upstream-tracking.json" "$ORIGIN/upstream-tracking.json"
+	commit_ours "tracking"
+	echo more >>"$UPSTREAM/README.md"
+	upstream_release v1.1.0
+	run_merge --version v1.1.0
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"--series-change"* ]]
+	run_merge --version v1.1.0 --series-change
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-tracking.json | jq -r '.branches.main.series')" = 1.1 ]
+}
+
+@test "merge: a series change adds the tracking file when the branch has none" {
+	merge_fixture
+	echo more >>"$UPSTREAM/README.md"
+	upstream_release v1.1.0
+	run_merge --version v1.1.0 --series-change
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-tracking.json | jq -r '.branches.main.series')" = 1.1 ]
+}
+
+@test "merge: rejects --series-change within the series" {
+	merge_fixture
+	echo more >>"$UPSTREAM/README.md"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1 --series-change
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "* ]]
+	[ ! -e "$OUT/merge.json" ]
+}
+
+@test "merge: fails clearly when the baseline tag is missing upstream" {
+	merge_fixture
+	echo more >>"$UPSTREAM/README.md"
+	upstream_release v1.0.1
+	git -C "$UPSTREAM" tag -d v1.0.0 >/dev/null
+	run_merge --version v1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "*v1.0.0* ]]
+	[[ "$stderr" != *Traceback* ]]
+}
+
+@test "merge: leaves the caller's refs, index, working tree and HEAD alone" {
+	merge_fixture
+	sed -i.bak 's/^5$/ours/' "$ORIGIN/source/src/core.c"
+	rm "$ORIGIN/source/src/core.c.bak"
+	commit_ours "ours"
+	sed -i.bak 's/^5$/theirs/' "$UPSTREAM/src/core.c"
+	rm "$UPSTREAM/src/core.c.bak"
+	upstream_release v1.0.1
+	echo dirty >"$DOWN/dirty.txt"
+	local before after
+	before=$(git -C "$DOWN" status --porcelain; git -C "$DOWN" for-each-ref; git -C "$DOWN" rev-parse HEAD; ls "$(git -C "$DOWN" rev-parse --git-dir)")
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	after=$(git -C "$DOWN" status --porcelain; git -C "$DOWN" for-each-ref; git -C "$DOWN" rev-parse HEAD; ls "$(git -C "$DOWN" rev-parse --git-dir)")
+	[ "$before" = "$after" ]
+	# Every object of the commit is in the caller's object store
+	git -C "$DOWN" rev-list --objects "$COMMIT" >/dev/null
+	git -C "$DOWN" fsck --connectivity-only --no-dangling "$COMMIT"
+}
