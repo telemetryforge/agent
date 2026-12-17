@@ -39,6 +39,11 @@ OPTIONS = {
     "processor_map": {"processors": {"traces": [
         {"name": "sampling", "type": "probabilistic",
          "sampling_settings": {"sampling_percentage": 40}}]}},
+    "processor_map_and_list": {"processors": {"traces": [
+        {"name": "sampling", "type": "tail", "sampling_settings": {"decision_wait": "2s"},
+         "conditions": [{"type": "status_code", "status_codes": ["ERROR"]}]}]}},
+    "processor_without_settings": {"processors": {"traces": [
+        {"name": "sampling", "type": "tail"}]}},
     "filter_list_of_maps": llm_tag([{"tag": "a", "prompt": "b"}]),
 }
 
