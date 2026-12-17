@@ -26,6 +26,7 @@
 #include <fluent-bit/flb_upstream.h>
 #include <fluent-bit/flb_io.h>
 #include <fluent-bit/flb_utils.h>
+#include <fluent-bit/tls/flb_tls.h>
 
 /* Helper function to pack a string into msgpack */
 static void pack_str(msgpack_packer *mp_pck, const char *str)
@@ -133,6 +134,53 @@ static int parse_proxy(const char *proxy, char **proxy_host, int *proxy_port)
     return 0;
 }
 
+/*
+ * Point the upstream at the configured proxy. This option takes priority over
+ * HTTP_PROXY, which flb_upstream_create() might have applied already.
+ *
+ * For https:// the destination is set as the proxied host, so that a CONNECT
+ * tunnel is opened first and TLS is negotiated with the destination, not with
+ * the proxy. Plain http:// requests are sent to the proxy in absolute form.
+ */
+static int set_upstream_proxy(struct flb_graphql_client *client)
+{
+    struct flb_upstream *u = client->upstream;
+
+    flb_free(u->tcp_host);
+    flb_free(u->proxied_host);
+    flb_free(u->proxy_username);
+    flb_free(u->proxy_password);
+    u->proxied_host = NULL;
+    u->proxied_port = 0;
+    u->proxy_username = NULL;
+    u->proxy_password = NULL;
+
+#ifdef FLB_HAVE_TLS
+    if (u->proxy_tls_context) {
+        flb_tls_destroy(u->proxy_tls_context);
+        u->proxy_tls_context = NULL;
+    }
+#endif
+
+    u->tcp_host = flb_strdup(client->proxy_host);
+    u->tcp_port = client->proxy_port;
+    if (!u->tcp_host) {
+        flb_errno();
+        return -1;
+    }
+
+    if (client->use_tls) {
+        u->proxied_host = flb_strdup(client->host);
+        u->proxied_port = client->port;
+        if (!u->proxied_host) {
+            flb_errno();
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 /* Initialize GraphQL client */
 struct flb_graphql_client *flb_graphql_client_create(const char *endpoint,
                                                      const char *auth_token,
@@ -166,6 +214,14 @@ struct flb_graphql_client *flb_graphql_client_create(const char *endpoint,
         return NULL;
     }
 
+    /* The requests carry a token: never fall back to plain text */
+    if (client->use_tls && !tls) {
+        flb_error("[graphql] refusing to use %s without a TLS context", endpoint);
+        flb_free(path);
+        flb_graphql_client_destroy(client);
+        return NULL;
+    }
+
     /* Parse proxy if provided */
     if (proxy) {
         ret = parse_proxy(proxy, &client->proxy_host, &client->proxy_port);
@@ -190,19 +246,10 @@ struct flb_graphql_client *flb_graphql_client_create(const char *endpoint,
     }
 
     /* Create upstream connection */
-    if (proxy) {
-        flb_debug("[graphql] using proxy: %s:%d", client->proxy_host, client->proxy_port);
-        client->upstream = flb_upstream_create(config,
-                                               client->proxy_host,
-                                               client->proxy_port,
-                                               io_flags, tls);
-    }
-    else {
-        client->upstream = flb_upstream_create(config,
-                                               client->host,
-                                               client->port,
-                                               io_flags, tls);
-    }
+    client->upstream = flb_upstream_create(config,
+                                           client->host,
+                                           client->port,
+                                           io_flags, tls);
 
     if (!client->upstream) {
         flb_free(path);
@@ -216,6 +263,15 @@ struct flb_graphql_client *flb_graphql_client_create(const char *endpoint,
     }
 
     flb_free(path);
+
+    if (proxy) {
+        flb_debug("[graphql] using proxy: %s:%d", client->proxy_host, client->proxy_port);
+        if (set_upstream_proxy(client) != 0) {
+            flb_graphql_client_destroy(client);
+            return NULL;
+        }
+    }
+
     return client;
 }
 
@@ -369,10 +425,18 @@ static int execute_graphql_request(struct flb_graphql_client *client,
         return -1;
     }
 
+    if (client->use_tls && !conn->tls_session) {
+        flb_error("[graphql] refusing to send to %s over a connection without TLS",
+                  client->endpoint);
+        flb_upstream_conn_release(conn);
+        return -1;
+    }
+
+    /* With https:// the proxy only sees the tunnel, not the request */
     http = flb_http_client(conn, FLB_HTTP_POST, "/graphql",
                            query_body, strlen(query_body),
                            client->host, client->port,
-                           NULL, 0);
+                           client->use_tls ? NULL : client->proxy, 0);
 
     if (!http) {
         flb_upstream_conn_release(conn);
@@ -894,9 +958,10 @@ int flb_graphql_add_metrics(struct flb_graphql_client *client,
     return ret;
 }
 
-/* Update agent config and labels */
+/* Update agent version, config and labels */
 int flb_graphql_update_agent(struct flb_graphql_client *client,
                              const char *agent_id,
+                             const char *version,
                              const char *config,
                              const char *distro,
                              const char *package_type,
@@ -924,6 +989,9 @@ int flb_graphql_update_agent(struct flb_graphql_client *client,
                           "}");
 
     /* Count fields */
+    if (version) {
+        fields++;
+    }
     if (config) {
         fields++;
     }
@@ -949,6 +1017,11 @@ int flb_graphql_update_agent(struct flb_graphql_client *client,
 
     /* Agent ID */
     pack_kv(&mp_pck, "agentID", agent_id);
+
+    /* Version */
+    if (version) {
+        pack_kv(&mp_pck, "version", version);
+    }
 
     /* Config */
     if (config) {
