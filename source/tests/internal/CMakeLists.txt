@@ -243,6 +243,10 @@ if(FLB_IN_COLLECTD)
   list(APPEND UNIT_TESTS_FILES collectd.c)
 endif()
 
+if(FLB_PROCESSOR_SAMPLING)
+  list(APPEND UNIT_TESTS_FILES processor_sampling.c)
+endif()
+
 set(UNIT_TESTS_DATA
   data/fips/disabled.cnf
   data/tls/certificate.pem
