@@ -2,19 +2,21 @@
 
 # FluentDo Agent Installer
 #
-# Downloads and installs the FluentDo Agent from packages.fluent.do
-# You can also download direct from https://packages.fluent.do/index.html
+# Downloads and installs the FluentDo Agent from packages.telemetryforge.io
+# You can also download direct from https://packages.telemetryforge.io/index.html
 #
 # All packages follow the following URL format:
-# https://packages.fluent.do/<FLUENTDO_AGENT_VERSION>/output/<OS + ARCH>/<PACKAGE NAME>
+# https://packages.telemetryforge.io/<FLUENTDO_AGENT_VERSION>/output/<OS + ARCH>/<PACKAGE NAME>
 # e.g.
-# https://packages.fluent.do/25.10.1/output/package-debian-bookworm.arm64v8/fluentdo-agent_25.10.1_arm64.deb
-# https://packages.fluent.do/25.10.1/output/package-almalinux-8/fluentdo-agent-25.10.1-1.x86_64.rpm
+# https://packages.telemetryforge.io/25.10.1/output/package-debian-bookworm.arm64v8/fluentdo-agent_25.10.1_arm64.deb
+# https://packages.telemetryforge.io/25.10.1/output/package-almalinux-8/fluentdo-agent-25.10.1-1.x86_64.rpm
 
 set -e
 
 # The URL to get packages from
-FLUENTDO_AGENT_URL="${FLUENTDO_AGENT_URL:-https://packages.fluent.do}"
+FLUENTDO_AGENT_URL="${FLUENTDO_AGENT_URL:-https://packages.telemetryforge.io}"
+# This script only knows the package names of this series, later ones have their own script
+VERSION_SERIES="25.10"
 # Any logs from this script
 LOG_FILE="${LOG_FILE:-$PWD/fluentdo-agent-install.log}"
 # The output binary to test
@@ -321,52 +323,149 @@ detect_distro() {
 # Version Management
 # ============================================================================
 
-# Fetch available versions from packages.fluent.do
+# Fetch available versions from packages.telemetryforge.io
 fetch_available_versions() {
     log "Fetching available versions from $FLUENTDO_AGENT_URL..."
 
-    local versions_response
-    # Fetch the response
-    versions_response=$(curl -s -L "$FLUENTDO_AGENT_URL/" 2>/dev/null || echo "")
+    local all_versions=""
+    local marker=""
+    local is_truncated="true"
+    local page_count=0
 
-    if [ -z "$versions_response" ]; then
-        log_error "Failed to fetch versions from $FLUENTDO_AGENT_URL"
-        log_debug "curl returned empty response"
+    # Handle pagination for GCS bucket listings
+    while [ "$is_truncated" = "true" ]; do
+        page_count=$((page_count + 1))
+        local url="$FLUENTDO_AGENT_URL/?delimiter=/"
+
+        if [ -n "$marker" ]; then
+            # URL encode the marker for pagination
+            local encoded_marker
+			encoded_marker=${marker//\//%2F}
+            url="${url}&marker=${encoded_marker}"
+            log_debug "Fetching page $page_count with marker: $marker"
+        else
+            log_debug "Fetching page $page_count"
+        fi
+
+        local versions_response=""
+        local fetch_attempts=0
+        local max_fetch_attempts=5
+        local fetch_delay=10
+
+        while [ $fetch_attempts -lt $max_fetch_attempts ]; do
+            fetch_attempts=$((fetch_attempts + 1))
+            versions_response=$(curl --max-time 60 -s -L "$url" 2>/dev/null || echo "")
+
+            if [ -z "$versions_response" ]; then
+                log_debug "curl returned empty response (attempt $fetch_attempts/$max_fetch_attempts)"
+            elif echo "$versions_response" | grep -qi "just a moment"; then
+                # Cloudflare or similar CDN challenge page indicating not ready yet
+                log_debug "Received loading/challenge page (attempt $fetch_attempts/$max_fetch_attempts)"
+                versions_response=""
+            else
+                break
+            fi
+
+            if [ $fetch_attempts -lt $max_fetch_attempts ]; then
+                log_warning "Server not ready, retrying in ${fetch_delay}s (attempt $fetch_attempts/$max_fetch_attempts)..."
+                sleep "$fetch_delay"
+            fi
+        done
+
+        if [ -z "$versions_response" ]; then
+            log_error "Failed to fetch versions from $url after $max_fetch_attempts attempts"
+            return 1
+        fi
+
+        log_debug "Received response (${#versions_response} bytes)"
+
+        # Extract version directories from GCS XML response
+        # GCS returns XML with <CommonPrefixes><Prefix>VERSION/</Prefix></CommonPrefixes>
+        # We look for <Prefix> tags containing version-like patterns followed by /
+        local page_versions
+        page_versions=$(
+            echo "$versions_response" | \
+            grep -oE '<Prefix>[^<]+</Prefix>' | \
+            sed -E 's|<Prefix>([^<]+)</Prefix>|\1|' | \
+            sed 's|/$||' | \
+            grep -E "^${VERSION_SERIES//./\\.}\.[0-9]+\$" | \
+            sort -u
+        )
+
+        if [ -n "$page_versions" ]; then
+            if [ -z "$all_versions" ]; then
+                all_versions="$page_versions"
+            else
+                all_versions=$(printf "%s\n%s" "$all_versions" "$page_versions")
+            fi
+            local version_count
+            version_count=$(echo "$page_versions" | wc -l)
+            log_debug "Found $version_count version(s) in page $page_count"
+        else
+            log_debug "No versions found in page $page_count"
+        fi
+
+        # Check if response is truncated (more pages available)
+        if echo "$versions_response" | grep -q '<IsTruncated>true</IsTruncated>'; then
+            is_truncated="true"
+
+            # Extract the marker for next page
+            # Try NextMarker first, then fall back to last Prefix from CommonPrefixes
+            marker=$(echo "$versions_response" | grep -oE '<NextMarker>[^<]+</NextMarker>' | sed -E 's|<NextMarker>([^<]+)</NextMarker>|\1|' | tail -1)
+
+            if [ -z "$marker" ]; then
+                # If NextMarker not present, use the last Prefix as marker
+                marker=$(echo "$versions_response" | grep -oE '<Prefix>[^<]+</Prefix>' | sed -E 's|<Prefix>([^<]+)</Prefix>|\1|' | tail -1)
+            fi
+
+            if [ -z "$marker" ]; then
+                log_warning "Response is truncated but no marker found, stopping pagination"
+                is_truncated="false"
+            else
+                log_debug "Response is truncated, will fetch next page"
+            fi
+        else
+            is_truncated="false"
+            log_debug "Response not truncated, pagination complete"
+        fi
+
+        # Safety check: prevent infinite loops
+        if [ $page_count -gt 100 ]; then
+            log_warning "Reached maximum page limit (100), stopping pagination"
+            break
+        fi
+    done
+
+    if [ -z "$all_versions" ]; then
+        log_error "No $VERSION_SERIES versions found at $FLUENTDO_AGENT_URL"
+        if [ -n "$versions_response" ]; then
+            log_debug "Response preview (first 500 chars):"
+            log_debug "$(echo "$versions_response" | head -c 500)"
+        fi
         return 1
     fi
 
-    log_debug "Received response (${#versions_response} bytes)"
-
-    # Try multiple patterns to extract versions
+    # Sort versions by semantic versioning in descending order
+    # sort -V handles version numbers correctly (e.g., 2.10.0 > 2.9.0)
+    # Remove duplicates and sort in reverse semantic version order
     AVAILABLE_VERSIONS=$(
-        echo "$versions_response" | \
-        grep -oE '(href|data-version)="?([0-9]+\.[0-9]+\.[0-9]+)[^"]*"?' | \
-        sed -E 's/.*"?([0-9]+\.[0-9]+\.[0-9]+).*/\1/' | \
-        sort -V -r | \
-        uniq
+        echo "$all_versions" | \
+        sort -u | \
+        sort -V -r
     )
 
-    if [ -z "$AVAILABLE_VERSIONS" ]; then
-        log_debug "First pattern match failed, trying alternate pattern"
-        # Try alternate pattern: look for any version-like strings in links
-        AVAILABLE_VERSIONS=$(
-            echo "$versions_response" | \
-            grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | \
-            sort -V -r | \
-            uniq | \
-            head -10
-        )
-    fi
+    local total_count
+    total_count=$(echo "$AVAILABLE_VERSIONS" | wc -l)
+    log_debug "Found $total_count available version(s) total after deduplication and sorting"
 
-    if [ -z "$AVAILABLE_VERSIONS" ]; then
-        log_error "No versions found at $FLUENTDO_AGENT_URL"
-        log_debug "Response preview (first 500 chars):"
-        log_debug "$(echo "$versions_response" | head -c 500)"
-        return 1
+    # Show first few versions for confirmation
+    local preview
+    preview=$(echo "$AVAILABLE_VERSIONS" | head -5 | tr '\n' ' ')
+    if [ "$total_count" -gt 5 ]; then
+        log_success "Found $total_count versions (latest: $preview...)"
+    else
+        log_success "Found versions: $(echo "$AVAILABLE_VERSIONS" | tr '\n' ' ')"
     fi
-
-    log_debug "Found $(echo "$AVAILABLE_VERSIONS" | wc -l) available versions"
-    log_success "Found versions: $(echo "$AVAILABLE_VERSIONS" | tr '\n' ' ')"
 }
 
 # Get the latest version
@@ -836,7 +935,7 @@ main() {
 		log_success "Package downloaded successfully: $package_file"
 	fi
     echo ""
-    log "Documentation: https://fluent.do/docs/agent"
+    log "Documentation: https://docs.telemetryforge.io"
     echo ""
 }
 
@@ -872,7 +971,7 @@ Examples:
     $0 -i
 
     # Custom packages URL
-    $0 -u https://staging.fluent.do
+    $0 -u https://staging.telemetryforge.io
 
     # Install with debug output
     $0 --debug

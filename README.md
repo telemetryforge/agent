@@ -86,12 +86,12 @@ To specify a different configuration just mount it in as well and pass it on the
 
 ### Package Installation
 
-All packages are available for download at <https://packages.fluent.do>.
+All packages are available for download at <https://packages.telemetryforge.io>.
 
 Linux packages are available for download and installation or using a simple install script:
 
 ```bash
-curl -sSfL https://raw.githubusercontent.com/FluentDo/agent/refs/heads/main/install.sh | bash
+curl -sSfL https://raw.githubusercontent.com/telemetryforge/agent/refs/heads/release/25.10-lts/install.sh | bash
 ```
 
 For macOS a brew tap recipe is provided:
