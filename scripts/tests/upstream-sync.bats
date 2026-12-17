@@ -762,3 +762,268 @@ move_into_deleted_dir() {
 	git -C "$DOWN" rev-list --objects "$COMMIT" >/dev/null
 	git -C "$DOWN" fsck --connectivity-only --no-dangling "$COMMIT"
 }
+
+# Verify tests: merge a release into main, then work on a branch "sync" in the downstream clone.
+
+# Upstream v1.0.1 changes src/core.c and README.md, adds plugins/in_y/in_y.c and deletes .gitignore
+upstream_clean_release() {
+	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n' >"$UPSTREAM/src/core.c"
+	echo more >>"$UPSTREAM/README.md"
+	mkdir -p "$UPSTREAM/plugins/in_y"
+	echo y >"$UPSTREAM/plugins/in_y/in_y.c"
+	git -C "$UPSTREAM" rm -q .gitignore
+	upstream_release v1.0.1
+}
+
+# Our src/core.c and upstream's both change line 5: a text conflict with markers
+text_conflict() {
+	sed -i.bak 's/^5$/ours/' "$ORIGIN/source/src/core.c"
+	rm "$ORIGIN/source/src/core.c.bak"
+	commit_ours "ours"
+	sed -i.bak 's/^5$/theirs/' "$UPSTREAM/src/core.c"
+	rm "$UPSTREAM/src/core.c.bak"
+}
+
+# Merge v1.0.1 and check out the sync commit as branch "sync"
+sync_branch() {
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	git -C "$DOWN" config core.hooksPath /dev/null
+	git -C "$DOWN" checkout -q -B sync "$COMMIT"
+}
+
+# Commit everything in the downstream clone on the current branch
+commit_down() {
+	git -C "$DOWN" add -A -f
+	git -C "$DOWN" commit -q --allow-empty -m "$1"
+}
+
+run_verify() {
+	run --separate-stderr python3 "$SYNC" verify --repo "$DOWN" --upstream "$UPSTREAM" "$@"
+	echo "status: $status"
+	echo "stdout: $output"
+	echo "stderr: $stderr"
+}
+
+@test "verify: a clean sync passes without output and changes nothing" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	local before after
+	before=$(git -C "$DOWN" status --porcelain; git -C "$DOWN" for-each-ref; git -C "$DOWN" rev-parse HEAD; ls "$(git -C "$DOWN" rev-parse --git-dir)")
+	run_verify --head "$COMMIT"
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	[ -z "$stderr" ]
+	after=$(git -C "$DOWN" status --porcelain; git -C "$DOWN" for-each-ref; git -C "$DOWN" rev-parse HEAD; ls "$(git -C "$DOWN" rev-parse --git-dir)")
+	[ "$before" = "$after" ]
+	# HEAD is the default
+	run_verify
+	[ "$status" -eq 0 ]
+	[ -z "$stderr" ]
+}
+
+@test "verify: fails while the todo file exists" {
+	merge_fixture
+	echo ours >>"$ORIGIN/source/README.md"
+	commit_ours "ours"
+	git -C "$UPSTREAM" rm -q README.md
+	upstream_release v1.0.1
+	sync_branch
+	run_verify
+	[ "$status" -eq 1 ]
+	[ -z "$output" ]
+	[[ "$stderr" == *"ERROR: "*"upstream-sync-todo.txt"* ]]
+}
+
+@test "verify: fails naming a conflicted file that still has markers" {
+	merge_fixture
+	text_conflict
+	upstream_release v1.0.1
+	sync_branch
+	git -C "$DOWN" rm -q upstream-sync-todo.txt
+	commit_down "drop todo"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: "*"source/src/core.c"* ]]
+	[[ "$stderr" != *"upstream-sync-todo.txt"* ]]
+}
+
+@test "verify: marker-like lines in a file that did not conflict pass" {
+	merge_fixture
+	printf 'readme\n<<<<<<< example\nx\n=======\ny\n>>>>>>> example\n' >"$ORIGIN/source/doc.md"
+	printf 'a\n=======\nb\n' >"$ORIGIN/source/table.rst"
+	commit_ours "docs"
+	text_conflict
+	upstream_release v1.0.1
+	sync_branch
+	printf '1\n2\n3\n4\nours and theirs\n6\n7\n8\n9\n' >"$DOWN/source/src/core.c"
+	git -C "$DOWN" rm -q upstream-sync-todo.txt
+	commit_down "resolve"
+	run_verify
+	[ "$status" -eq 0 ]
+	[ -z "$stderr" ]
+}
+
+@test "verify: fails when oss_version.txt does not name the target" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	echo v1.0.0 >"$DOWN/source/oss_version.txt"
+	commit_down "wrong version"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: "*"source/oss_version.txt"*"v1.0.1"* ]]
+}
+
+@test "verify: fails when an unmodified file is put back to its old content" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	printf 'readme\n' >"$DOWN/source/README.md"
+	commit_down "revert readme"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: "*"source/README.md"* ]]
+	[ "$(grep -c 'source/README.md' <<<"$stderr")" -eq 1 ]
+}
+
+@test "verify: fails when a file deleted upstream is back" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	printf '*.log\n' >"$DOWN/source/.gitignore"
+	commit_down "restore gitignore"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: "*"source/.gitignore"* ]]
+}
+
+@test "verify: fails when a new upstream file is removed" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	git -C "$DOWN" rm -q source/plugins/in_y/in_y.c
+	commit_down "drop in_y"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: "*"source/plugins/in_y/in_y.c"* ]]
+	[ "$(grep -c 'source/plugins/in_y/in_y.c' <<<"$stderr")" -eq 1 ]
+}
+
+@test "verify: lists every error before failing" {
+	merge_fixture
+	text_conflict
+	upstream_release v1.0.1
+	sync_branch
+	echo v1.0.0 >"$DOWN/source/oss_version.txt"
+	commit_down "wrong version"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"upstream-sync-todo.txt"* ]]
+	[[ "$stderr" == *"source/src/core.c"* ]]
+	[[ "$stderr" == *"source/oss_version.txt"* ]]
+	[ "$(grep -c '^ERROR: ' <<<"$stderr")" -eq 3 ]
+}
+
+@test "verify: warns about a clean file edited after the merge" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	echo local >>"$DOWN/source/src/core.c"
+	commit_down "edit core"
+	run_verify
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	[[ "$stderr" == "WARNING: "*"source/src/core.c"* ]]
+	[[ "$stderr" != *ERROR* ]]
+}
+
+@test "verify: warns about a conflicted file identical to ours before the sync" {
+	merge_fixture
+	text_conflict
+	upstream_release v1.0.1
+	sync_branch
+	git -C "$DOWN" show origin/main:source/src/core.c >"$DOWN/source/src/core.c"
+	git -C "$DOWN" rm -q upstream-sync-todo.txt
+	commit_down "take ours"
+	run_verify
+	[ "$status" -eq 0 ]
+	[[ "$stderr" == "WARNING: "*"source/src/core.c"* ]]
+	[[ "$stderr" != *ERROR* ]]
+}
+
+@test "verify: passes once conflicts with and without markers are resolved" {
+	merge_fixture
+	echo ours >>"$ORIGIN/source/README.md"
+	text_conflict
+	git -C "$UPSTREAM" rm -q README.md
+	upstream_release v1.0.1
+	sync_branch
+	[ "$(jq -c '[.conflicts[] | [.path, .markers]]' "$OUT/merge.json")" = '[["source/README.md",false],["source/src/core.c",true]]' ]
+	printf '1\n2\n3\n4\nours and theirs\n6\n7\n8\n9\n' >"$DOWN/source/src/core.c"
+	git -C "$DOWN" rm -q upstream-sync-todo.txt
+	commit_down "resolve"
+	run_verify
+	[ "$status" -eq 0 ]
+	[[ "$stderr" != *ERROR* ]]
+	# A conflicted file renamed while resolving it is not an error
+	git -C "$DOWN" mv source/src/core.c source/src/core_renamed.c
+	commit_down "rename"
+	run_verify
+	[ "$status" -eq 0 ]
+	[[ "$stderr" != *ERROR* ]]
+}
+
+@test "verify: changes from the base branch merged into the sync branch afterwards pass" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	# The base branch edits a file upstream changed, deletes one upstream changed and adds one
+	sed -i.bak 's/^1$/base/' "$ORIGIN/source/src/core.c"
+	rm "$ORIGIN/source/src/core.c.bak"
+	git -C "$ORIGIN" rm -q source/README.md
+	echo base >"$ORIGIN/source/src/base.c"
+	commit_ours "base work"
+	git -C "$DOWN" merge -q --no-edit origin/main || true
+	# The delete/modify conflict is resolved by taking the deletion
+	git -C "$DOWN" rm -q source/README.md
+	git -C "$DOWN" commit -q --no-edit
+	[ "$(git -C "$DOWN" show HEAD:source/src/core.c | head -1)" = base ]
+	[ "$(git -C "$DOWN" show HEAD:source/src/core.c | tail -1)" = 10 ]
+	run_verify
+	[ "$status" -eq 0 ]
+	[ -z "$stderr" ]
+	# A later edit of our own on the sync branch is still reported
+	echo local >>"$DOWN/source/plugins/in_y/in_y.c"
+	commit_down "edit in_y"
+	run_verify
+	[ "$status" -eq 0 ]
+	[[ "$stderr" == "WARNING: "*"source/plugins/in_y/in_y.c"* ]]
+}
+
+@test "verify: fails when the history has no sync commit" {
+	merge_fixture
+	git -C "$DOWN" checkout -q -B other origin/main
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "*"no sync commit"* ]]
+	# A commit with the trailer but another title is not a sync commit
+	git -C "$DOWN" commit -q --allow-empty -m "chore: note" -m "Upstream-To: v1.0.1"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "*"no sync commit"* ]]
+}
+
+@test "verify: a shallow clone without the parent says to fetch the full history" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	local shallow=$BATS_TEST_TMPDIR/shallow
+	git clone -q --depth=1 --branch sync "file://$DOWN" "$shallow"
+	run --separate-stderr python3 "$SYNC" verify --repo "$shallow" --upstream "$UPSTREAM"
+	echo "$stderr"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "*"full history"* ]]
+	[[ "$stderr" != *Traceback* ]]
+}

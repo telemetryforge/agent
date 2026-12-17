@@ -4,6 +4,7 @@
 Subcommands:
   check   Report the release each branch should move to, and newer series.
   merge   Merge an upstream release into a branch as a new commit object.
+  verify  Check that the newest sync in a history is complete.
 """
 
 import argparse
@@ -673,6 +674,187 @@ def cmd_merge(args):
     print(commit)
 
 
+# ---------------------------------------------------------------------------
+# verify
+
+MARKER_RE = re.compile(rb"(?m)^(<<<<<<<|>>>>>>>)( |$)")
+
+
+def find_sync_commit(repo, head):
+    """Return (commit, from_tag or None, to_tag) of the newest sync commit in the first-parent history of head."""
+    out = caller_git(repo, [
+        "log", "--no-show-signature", "--first-parent", "-z", "--grep=^Upstream-To:",
+        "--format=%H%x1f%s%x1f%(trailers:key=Upstream-To,valueonly,separator=%x1e)"
+        "%x1f%(trailers:key=Upstream-From,valueonly,separator=%x1e)",
+        "--end-of-options", head,
+    ])
+    for record in out.decode("utf-8", "replace").split("\0"):
+        fields = record.strip("\n").split("\x1f")
+        if len(fields) != 4:
+            continue
+        commit, subject, to_tag, from_tag = (f.strip() for f in fields)
+        if parse_version(to_tag) and subject == f"feat: update to upstream {to_tag}":
+            return commit, (from_tag or None), to_tag
+    return None
+
+
+def sync_parent(repo, commit):
+    """Return the first parent of the sync commit, which must be present in the repository."""
+    raw = caller_git(repo, ["cat-file", "commit", commit])
+    parents = [line[len(b"parent "):].decode() for line in raw.split(b"\n\n", 1)[0].split(b"\n")
+               if line.startswith(b"parent ")]
+    if not parents:
+        raise SyncError(f"sync commit {commit} has no parent")
+    proc = git_call(["-C", repo], ["cat-file", "-e", f"{parents[0]}^{{commit}}"], ok=(0, 1, 128))
+    if proc.returncode != 0:
+        raise SyncError(
+            f"the parent {parents[0]} of sync commit {commit} is missing; "
+            "fetch the full history (git fetch --unshallow) and run verify again"
+        )
+    return parents[0]
+
+
+def base_tips(tmp, sync, head):
+    """Return the commits merged into the sync branch after the sync that do not contain it.
+
+    These are tips of the base branch (or of other branches) whose changes must not be
+    compared with the repeated merge.
+    """
+    descendants = set()
+    rows = []
+    out = tmp.git(["rev-list", "--ancestry-path", "--parents", f"{sync}..{head}"]).decode()
+    for line in out.splitlines():
+        commit, *parents = line.split()
+        descendants.add(commit)
+        rows.append(parents)
+    tips = []
+    for parents in rows:
+        for parent in parents:
+            if parent != sync and parent not in descendants and parent not in tips:
+                tips.append(parent)
+    return tips
+
+
+def base_changed_paths(tmp, parent, tips):
+    """Paths under source/ (relative to it) that the merged tips changed since parent."""
+    changed = set()
+    for tip in tips:
+        proc = tmp.git(["merge-base", parent, tip], ok=(0, 1))
+        start = proc.decode().strip()
+        if start:
+            out = tmp.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only",
+                           start, tip, "--", "source"])
+            paths = out.split(b"\0")
+        else:
+            out = tmp.git(["ls-tree", "-r", "-z", "--name-only", tip, "source"])
+            paths = out.split(b"\0")
+        changed.update(p[len(b"source/"):] for p in paths if p.startswith(b"source/"))
+    return changed
+
+
+def source_tree(tmp, commit):
+    entry = tmp.root_entry(commit, b"source")
+    if entry is None or entry[1] != b"tree":
+        raise SyncError(f"{commit} has no source/ directory")
+    return entry[2].decode()
+
+
+def verify_trees(tmp, merged, base, theirs, ours, head, head_root, to_tag, excused):
+    """Compare the head with the repeated merge. Returns (errors, warnings) as message lists."""
+    errors, warnings = [], []
+    result = tmp.ls_tree(merged["tree"])
+    conflicted = {c["path"] for c in merged["conflicts"]}
+
+    if head_root.get(TODO_FILE) is not None:
+        errors.append(f"{TODO_FILE.decode()} still exists; resolve its items and delete it")
+
+    for conflict in merged["conflicts"]:
+        entry = head.get(conflict["path"])
+        if conflict["markers"] and entry and is_file(entry[0]) and MARKER_RE.search(tmp.blob(entry[1])):
+            errors.append(f"{path_text(conflict['path'])} still contains conflict markers")
+
+    entry = head.get(OSS_VERSION)
+    version = tmp.blob(entry[1]).strip() if entry and is_file(entry[0]) else None
+    if version != to_tag.encode():
+        errors.append(f"{path_text(OSS_VERSION)} does not name {to_tag}")
+
+    def unmodified(path):
+        return path in base and path in ours and ours[path][1] == base[path][1]
+
+    for path in sorted(p for p in result if p not in conflicted and p != OSS_VERSION):
+        old, new, now = ours.get(path), result[path], head.get(path)
+        if old == new:
+            continue
+        # The base branch cannot bring back the old upstream content, so this is never excused
+        if unmodified(path) and new[1] != base[path][1] and now and now[1] == base[path][1]:
+            errors.append(f"{path_text(path)} still has its {merged['from']} content; "
+                          f"upstream changed it in {to_tag}")
+        elif path in excused:
+            continue
+        elif path not in base and path in theirs and old is None and now is None:
+            errors.append(f"{path_text(path)} is a new upstream file in {to_tag} but is missing")
+        elif now != new:
+            state = "is missing" if now is None else "differs from the merge result"
+            warnings.append(f"{path_text(path)} merged cleanly but {state}; "
+                            "a later commit may have dropped a change")
+
+    for path in sorted(p for p in base if unmodified(p) and p not in theirs and p not in result):
+        if path in head:
+            message = f"{path_text(path)} was deleted upstream in {to_tag} but is still present"
+            (warnings if path in excused else errors).append(message)
+
+    for conflict in merged["conflicts"]:
+        path = conflict["path"]
+        if path in excused or path not in ours or path not in head:
+            continue
+        if head[path] == ours[path]:
+            warnings.append(f"{path_text(path)} conflicted and is identical to our version before "
+                            "the sync; the upstream change may have been dropped")
+    return errors, warnings
+
+
+def cmd_verify(args):
+    proc = git_call(["-C", args.repo], ["rev-parse", "--verify", "--quiet", "--end-of-options",
+                                        f"{args.head}^{{commit}}"], ok=(0, 1))
+    if proc.returncode != 0:
+        raise SyncError(f"cannot find {args.head}")
+    head = proc.stdout.decode().strip()
+    found = find_sync_commit(args.repo, head)
+    if found is None:
+        message = f"no sync commit (feat: update to upstream V, with an Upstream-To trailer) in the history of {args.head}"
+        shallow = caller_git(args.repo, ["rev-parse", "--is-shallow-repository"]).strip()
+        if shallow == b"true":
+            message += "; the clone is shallow, fetch the full history (git fetch --unshallow)"
+        raise SyncError(message)
+    sync, from_tag, to_tag = found
+    parent = sync_parent(args.repo, sync)
+    if from_tag is None:
+        from_tag = read_baseline_at(args.repo, parent)
+    if parse_version(from_tag) is None:
+        raise SyncError(f"sync commit {sync}: Upstream-From '{from_tag}' is not a vX.Y.Z release")
+
+    with TempRepo(args.repo) as tmp:
+        fetch_tags(tmp, args.upstream, [from_tag, to_tag])
+        merged = merge_source(tmp, parent, "ours", from_tag, to_tag)
+        merged["from"] = from_tag
+        base = tmp.ls_tree(tmp.oid(f"{UPSTREAM_REFS}{from_tag}^{{tree}}"))
+        theirs = tmp.ls_tree(tmp.oid(f"{UPSTREAM_REFS}{to_tag}^{{tree}}"))
+        ours = tmp.ls_tree(source_tree(tmp, parent))
+        head_source = tmp.root_entry(head, b"source")
+        if head_source is None or head_source[1] != b"tree":
+            raise SyncError(f"{args.head} has no source/ directory")
+        head_files = tmp.ls_tree(head_source[2].decode())
+        head_root = tmp.ls_tree(f"{head}^{{tree}}", recursive=False)
+        excused = base_changed_paths(tmp, parent, base_tips(tmp, sync, head))
+        errors, warnings = verify_trees(tmp, merged, base, theirs, ours, head_files, head_root,
+                                        to_tag, excused)
+    for message in errors:
+        print(f"ERROR: {message}", file=sys.stderr)
+    for message in warnings:
+        print(f"WARNING: {message}", file=sys.stderr)
+    return 1 if errors else 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -701,17 +883,25 @@ def build_parser():
     merge.add_argument("--remote", default="origin")
     merge.add_argument("--output", required=True, help="directory for merge.json")
     merge.set_defaults(func=cmd_merge)
+
+    verify = sub.add_parser(
+        "verify",
+        help="check that the newest sync in the history of --head is complete; "
+        "prints ERROR: and WARNING: lines, exit status 1 on any error",
+    )
+    common(verify)
+    verify.add_argument("--head", default="HEAD", help="commit to verify (default: HEAD)")
+    verify.set_defaults(func=cmd_verify)
     return parser
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
-        args.func(args)
+        return args.func(args) or 0
     except SyncError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":
