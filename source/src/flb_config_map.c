@@ -601,6 +601,20 @@ static int is_empty_list(struct flb_kv *kv, struct flb_config_map *m)
            variant->data.as_array->entry_count == 0;
 }
 
+/* Processors also store plain YAML values as variants */
+static int is_list_or_map(struct flb_kv *kv)
+{
+    struct cfl_variant *variant;
+
+    if (!kv->val_is_variant) {
+        return FLB_FALSE;
+    }
+
+    variant = (struct cfl_variant *) kv->val;
+    return variant->type == CFL_VARIANT_ARRAY ||
+           variant->type == CFL_VARIANT_KVLIST;
+}
+
 /*
  * Returns FLB_TRUE or FLB_FALSE if a property aims to override the default value
  * of the map key 'm'.
@@ -779,7 +793,7 @@ int flb_config_map_set(struct flb_config *config, struct mk_list *properties, st
             flb_error("[config map] '%s' does not accept a list or a map", m->name);
             return -1;
         }
-        else if (!kv->val_is_variant && m->type == FLB_CONFIG_MAP_VARIANT) {
+        else if (m->type == FLB_CONFIG_MAP_VARIANT && !is_list_or_map(kv)) {
             flb_error("[config map] '%s' must be a list or a map", m->name);
             return -1;
         }
