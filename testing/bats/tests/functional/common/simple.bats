@@ -30,6 +30,12 @@ function teardown() {
     [[ "$output" =~ FluentDo\ Agent\ v$FLUENTDO_AGENT_VERSION ]]
 }
 
+@test "verify reporting the Git commit of the build" {
+    run "$FLUENT_BIT_BINARY" --version
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ Git\ commit:\ [0-9a-f]{40} ]]
+}
+
 @test "verify help" {
     run "$FLUENT_BIT_BINARY" --help
     [ "$status" -eq 0 ]

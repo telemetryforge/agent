@@ -349,6 +349,10 @@ FROM $BASE_BUILDER AS builder
 ARG FLB_NIGHTLY_BUILD
 ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
+# The commit being built, the Git history is not available here
+ARG FLB_GIT_HASH
+ENV FLB_GIT_HASH=$FLB_GIT_HASH
+
 # Docker context must be the base of the repo
 WORKDIR /tmp/fluent-bit/
 # The libgit2 of EL 7 and 8 is too old for the git_config plugin, so link a newer one statically
@@ -366,6 +370,7 @@ ARG CMAKE_INSTALL_SYSCONFDIR=/etc/
 RUN cmake -DCMAKE_INSTALL_PREFIX="$CMAKE_INSTALL_PREFIX" \
     -DCMAKE_INSTALL_SYSCONFDIR="$CMAKE_INSTALL_SYSCONFDIR" \
     -DFLB_NIGHTLY_BUILD="$FLB_NIGHTLY_BUILD" \
+    -DFLB_GIT_HASH="$FLB_GIT_HASH" \
     -DFLB_JEMALLOC_OPTIONS="$FLB_JEMALLOC_OPTIONS" \
     -DLIBSSH2_USE_STATIC_LIBS=On \
     -DFLB_KAFKA="$FLB_KAFKA" \
