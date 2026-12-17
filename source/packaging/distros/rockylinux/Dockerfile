@@ -137,16 +137,17 @@ ENV TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=$TELEMETRY_FORGE_AGENT_PACKAGE_TYPE
 ARG FLB_NIGHTLY_BUILD
 ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
+# Docker context must be the base of the repo
+WORKDIR /source/fluent-bit/
+# Only the script, so the libgit2 build stays cached while the source changes
+COPY packaging/build-static-git2.sh ./packaging/build-static-git2.sh
+RUN /bin/bash packaging/build-static-git2.sh
+ENV PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
+
 # The commit being built, the Git history is not available here
 ARG FLB_GIT_HASH
 ENV FLB_GIT_HASH=$FLB_GIT_HASH
-
-# Docker context must be the base of the repo
-WORKDIR /source/fluent-bit/
 COPY . ./
-
-RUN /bin/bash packaging/build-static-git2.sh
-ENV PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
 
 WORKDIR /source/fluent-bit/build/
 # CMake configuration variables
