@@ -15,6 +15,13 @@ on:
         required: false
         type: boolean
         default: false
+      tag:
+        description: >-
+          The release tag to take the version from, e.g. v26.12.4 or refs/tags/v26.12.4. Defaults to ref.
+          Releases pass the commit being released as ref, so that the OSS version and targets come from it even if the tag moves.
+        required: false
+        type: string
+        default: ""
       use-full-linux-targets:
         description: If true, use .linux_targets from build-config.json (for PR builds); if false, use .release.linux_targets (for staging/releases).
         required: false
@@ -89,9 +96,10 @@ jobs:
       - name: Determine version output
         id: set-version
         run: |
-          if [[ "${{ inputs.get-version-from-tag }}" == "true" ]]; then
+          if [[ "$GET_VERSION_FROM_TAG" == "true" ]]; then
             # For releases we use the tag
-            TAG_NAME=${INPUT_REF#refs/tags/}
+            TAG_NAME=${INPUT_TAG:-$INPUT_REF}
+            TAG_NAME=${TAG_NAME#refs/tags/}
             echo "Found tag: $TAG_NAME"
             # Strip first character (the 'v')
             VERSION=${TAG_NAME:1}
@@ -110,6 +118,8 @@ jobs:
         shell: bash
         env:
           INPUT_REF: ${{ inputs.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          GET_VERSION_FROM_TAG: ${{ inputs.get-version-from-tag }}
 
       - name: Determine Linux targets output
         id: set-linux-targets

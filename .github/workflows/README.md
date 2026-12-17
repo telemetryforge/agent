@@ -522,6 +522,7 @@ reduce runner disk usage while retaining debugging information.
 
 - `ref` - The commit, SHA, or branch to use in this repository. Default: `main`
 - `get-version-from-tag` - If true, extract version from git tag (for releases); if false, from Dockerfile (for PRs/staging). Default: `false`
+- `tag` - The release tag to take the version from, e.g. `refs/tags/v26.12.4`. Default: `ref`. Releases pass the commit being released as `ref`, so that the OSS version and targets come from that commit even if the tag moves
 - `use-full-linux-targets` - If true, use `.linux_targets` from build-config.json (for PR builds); if false, use `.release.linux_targets` (for staging/releases). Default: `true`
 
 **Jobs:**
@@ -578,12 +579,13 @@ get-metadata:
     use-full-linux-targets: false
 ```
 
-Release builds (release targets, version from git tag, so `ref` must be the tag):
+Release builds (release targets, version from the tag name, and the OSS version from the commit being released, which the docs PR uses):
 ```yaml
 get-metadata:
   uses: ./.github/workflows/call-get-metadata.yaml
   with:
-    ref: ${{ github.ref }}
+    ref: ${{ github.sha }}
+    tag: ${{ github.ref }}
     get-version-from-tag: true
     use-full-linux-targets: false
 ```

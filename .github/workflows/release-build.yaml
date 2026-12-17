@@ -24,7 +24,10 @@ jobs:
     with:
       get-version-from-tag: true
       use-full-linux-targets: false
-      ref: ${{ github.ref }}
+      # The OSS version, which the docs PR uses, and the targets come from the commit being released,
+      # not from wherever the tag points when this job runs. The version still comes from the tag name.
+      ref: ${{ github.sha }}
+      tag: ${{ github.ref }}
 
   build-image:
     uses: ./.github/workflows/call-build-containers.yaml
