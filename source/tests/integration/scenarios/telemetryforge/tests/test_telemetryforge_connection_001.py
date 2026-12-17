@@ -357,6 +357,27 @@ def test_unknown_version_is_refused(tmp_path, servers, certificates, setting):
     assert f"invalid {setting} 'TLSv1.4'" in log
 
 
+@pytest.mark.parametrize(
+    "versions, message",
+    [
+        ({"tls.min_version": "TLSv1.3", "tls.max_version": "TLSv1.2"},
+         "tls.min_version 'TLSv1.3' is newer than tls.max_version 'TLSv1.2'"),
+        # Below the default minimum of TLSv1.1
+        ({"tls.max_version": "TLSv1"},
+         "tls.min_version 'TLSv1.1' is newer than tls.max_version 'TLSv1'"),
+    ],
+)
+def test_empty_version_range_is_refused(tmp_path, servers, certificates, versions, message):
+    manager = servers(MockManager(*certificates["local"]))
+    config = write_config(tmp_path, f"https://127.0.0.1:{manager.port}/graphql",
+                          **{"tls.ca_file": certificates["ca"], **versions})
+
+    log = run_until_exit(config)
+
+    assert manager.requests == []
+    assert message in log
+
+
 def test_ciphers_are_applied(tmp_path, servers, certificates):
     manager = servers(MockManager(*certificates["local"]))
     config = write_config(tmp_path, f"https://127.0.0.1:{manager.port}/graphql",

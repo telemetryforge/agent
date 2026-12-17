@@ -316,7 +316,7 @@ Entry point: [`scenarios/telemetryforge/tests/test_telemetryforge_connection_001
 Covers:
 
 - `https://` `api_url` values use TLS, with certificate and host name verification
-- `tls.min_version`, `tls.max_version` and `tls.ciphers` reach the Fleet Manager connection; unknown versions are refused
+- `tls.min_version`, `tls.max_version` and `tls.ciphers` reach the Fleet Manager connection; unknown versions and empty ranges are refused
 - `proxy` use: CONNECT tunnel for `https://`, absolute-form requests for `http://`
 - agent version sent when restarting with a saved session
 

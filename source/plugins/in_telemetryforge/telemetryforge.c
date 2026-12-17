@@ -88,9 +88,10 @@ struct flb_in_telemetryforge {
 #ifdef FLB_HAVE_TLS
 /*
  * The TLS backend ignores a version it does not recognize and keeps its own
- * default, so a typo would weaken the minimum without any error.
+ * default, so a typo would weaken the minimum without any error. Return the
+ * rank of a version, oldest first, or -1 when it is not one we accept.
  */
-static int tls_version_is_valid(const char *version)
+static int tls_version_rank(const char *version)
 {
     static const char *const versions[] = {
         "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3", NULL
@@ -99,11 +100,49 @@ static int tls_version_is_valid(const char *version)
 
     for (i = 0; versions[i] != NULL; i++) {
         if (strcasecmp(version, versions[i]) == 0) {
-            return FLB_TRUE;
+            return i;
         }
     }
 
-    return FLB_FALSE;
+    return -1;
+}
+
+/* The defaults of the OpenSSL backend when a setting is left out */
+#define TLS_DEFAULT_MIN_RANK 1  /* TLSv1.1 */
+#define TLS_DEFAULT_MAX_RANK 3  /* TLSv1.3 */
+
+static int tls_versions_check(struct flb_input_instance *ins)
+{
+    int min = TLS_DEFAULT_MIN_RANK;
+    int max = TLS_DEFAULT_MAX_RANK;
+
+    if (ins->tls_min_version) {
+        min = tls_version_rank(ins->tls_min_version);
+        if (min < 0) {
+            flb_plg_error(ins, "invalid tls.min_version '%s': use TLSv1, TLSv1.1, "
+                          "TLSv1.2 or TLSv1.3", ins->tls_min_version);
+            return -1;
+        }
+    }
+
+    if (ins->tls_max_version) {
+        max = tls_version_rank(ins->tls_max_version);
+        if (max < 0) {
+            flb_plg_error(ins, "invalid tls.max_version '%s': use TLSv1, TLSv1.1, "
+                          "TLSv1.2 or TLSv1.3", ins->tls_max_version);
+            return -1;
+        }
+    }
+
+    /* Otherwise every version is disabled and no connection can be made */
+    if (min > max) {
+        flb_plg_error(ins, "tls.min_version '%s' is newer than tls.max_version '%s'",
+                      ins->tls_min_version ? ins->tls_min_version : "TLSv1.1",
+                      ins->tls_max_version ? ins->tls_max_version : "TLSv1.3");
+        return -1;
+    }
+
+    return 0;
 }
 #endif
 
@@ -117,15 +156,7 @@ static int tls_init(struct flb_in_telemetryforge *ctx)
     struct flb_input_instance *ins = ctx->ins;
 
 #ifdef FLB_HAVE_TLS
-    if (ins->tls_min_version && !tls_version_is_valid(ins->tls_min_version)) {
-        flb_plg_error(ins, "invalid tls.min_version '%s': use TLSv1, TLSv1.1, "
-                      "TLSv1.2 or TLSv1.3", ins->tls_min_version);
-        return -1;
-    }
-
-    if (ins->tls_max_version && !tls_version_is_valid(ins->tls_max_version)) {
-        flb_plg_error(ins, "invalid tls.max_version '%s': use TLSv1, TLSv1.1, "
-                      "TLSv1.2 or TLSv1.3", ins->tls_max_version);
+    if (tls_versions_check(ins) != 0) {
         return -1;
     }
 #endif
