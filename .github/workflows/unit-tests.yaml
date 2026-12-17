@@ -121,6 +121,8 @@ jobs:
 
             TELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest
             TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE
+            FLUENTDO_AGENT_DISTRO=ubuntu/latest
+            FLUENTDO_AGENT_PACKAGE_TYPE=PACKAGE
 
             ${{ matrix.config.options }}
           run-build: false
