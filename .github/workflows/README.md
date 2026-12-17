@@ -153,7 +153,7 @@ The main CI/CD pipeline is split across three workflow files based on trigger co
 
 - Issue comments on pull requests
 
-**Purpose:** Allows maintainers to trigger targeted builds from a PR comment using `/build` directives without waiting for full CI.
+**Purpose:** Allows people with write access to trigger targeted builds from a PR comment using `/build` directives without waiting for full CI.
 
 **Jobs:**
 

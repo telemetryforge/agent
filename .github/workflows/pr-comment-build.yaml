@@ -97,6 +97,17 @@ jobs:
               return;
             }
 
+            // The builds run code from the PR with secrets, so only people who could push it may start them
+            const username = context.payload.sender.login;
+            const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
+              ...context.repo,
+              username,
+            });
+            if (!['admin', 'write'].includes(access.permission)) {
+              core.setFailed(`${username} needs write access to this repository to use /build`);
+              return;
+            }
+
             const tail = firstLine.replace(/^\/build\b/i, '').trim();
             if (tail.length > 0) {
               const tokens = tail.split(/\s+/).filter(Boolean);
