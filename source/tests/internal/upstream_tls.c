@@ -1263,6 +1263,45 @@ static int crl_mock_set_crl_file(void *ctx_backend, const char *crl_file)
     return m->ret;
 }
 
+/*
+ * A DTLS client without a CA file or path uses the system store, like a TLS
+ * client. On Windows and macOS that store is refreshed on each new session.
+ */
+static void tls_client_system_certificates_check(int mode)
+{
+    int expected;
+    struct flb_tls *tls;
+
+#if defined(FLB_SYSTEM_WINDOWS) || defined(FLB_SYSTEM_MACOS)
+    expected = FLB_TRUE;
+#else
+    expected = FLB_FALSE;
+#endif
+
+    tls = flb_tls_create(mode, FLB_TRUE, 0, NULL, NULL, NULL,
+                         NULL, NULL, NULL);
+    if (!TEST_CHECK(tls != NULL)) {
+        return;
+    }
+
+    if (!TEST_CHECK(tls->system_certificates_loaded == expected)) {
+        TEST_MSG("mode %d: system_certificates_loaded=%d, expected %d",
+                 mode, tls->system_certificates_loaded, expected);
+    }
+
+    flb_tls_destroy(tls);
+}
+
+void test_tls_client_system_certificates(void)
+{
+    tls_client_system_certificates_check(FLB_TLS_CLIENT_MODE);
+}
+
+void test_tls_client_dgram_system_certificates(void)
+{
+    tls_client_system_certificates_check(FLB_TLS_CLIENT_MODE_DGRAM);
+}
+
 /* A NULL tls context must be rejected */
 void test_crl_set_null_tls(void)
 {
@@ -1348,6 +1387,9 @@ TEST_LIST = {
     {"proxy_connect_untrusted_ca_rejected", test_proxy_connect_untrusted_ca_rejected},
     {"proxy_connect_https_destination_nested_tls", test_proxy_connect_https_destination_nested_tls},
 #endif
+    {"tls_client_system_certificates", test_tls_client_system_certificates},
+    {"tls_client_dgram_system_certificates",
+     test_tls_client_dgram_system_certificates},
     {"crl_set_null_tls", test_crl_set_null_tls},
     {"crl_dispatch_success", test_crl_dispatch_success},
     {"crl_dispatch_error", test_crl_dispatch_error},
