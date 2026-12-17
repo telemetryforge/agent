@@ -601,7 +601,7 @@ get-metadata:
 - `version` - Version to build
 - `ref` - Git reference to checkout
 - `dockerhub-username` - Docker Hub username for pulls
-- `platforms` - JSON platform list (for example `['amd64']` in PR builds). Empty builds every platform in `container_platforms` of `build-config.json`, and a platform that is not in that list is left out
+- `platforms` - JSON platform list (for example `["amd64"]` in PR builds). Leave it blank to build every platform in `container_platforms` of `build-config.json`. A requested platform that is not in that list is left out, and the build fails if none is left, including for `[]`
 - `nightly-build-info` - Nightly build metadata string
 
 **Secrets:**
@@ -1262,6 +1262,11 @@ Example structure:
       "ubuntu/24.04.arm64v8"
     ]
   },
+  "container_platforms": [
+    "amd64",
+    "arm64",
+    "s390x"
+  ],
   "kind_versions": [
     "v1.31.12",
     "v1.32.8"
