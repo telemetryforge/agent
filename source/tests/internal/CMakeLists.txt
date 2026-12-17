@@ -282,6 +282,7 @@ endforeach()
 set(FLB_TESTS_INTERNAL_WRAP "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(FLB_TESTS_INTERNAL_WRAP
+    flb-it-mp
     flb-it-oauth2
     flb-it-processor_sampling
     flb-it-ring_buffer)
@@ -366,6 +367,15 @@ if(TARGET flb-it-processor_sampling AND
     "LINKER:--wrap=ctr_instrumentation_scope_create"
     "LINKER:--wrap=ctr_attributes_destroy"
     "LINKER:--wrap=flb_input_trace_append_skip_processor_stages")
+endif()
+
+# Fault injection for flb_mp_object_to_cfl()
+if(TARGET flb-it-mp AND "flb-it-mp" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-mp PRIVATE FLB_TEST_MP_WRAP_CFL)
+  target_link_options(flb-it-mp PRIVATE
+    "LINKER:--wrap=cfl_variant_create_from_kvlist"
+    "LINKER:--wrap=cfl_container_adopt_variant"
+    "LINKER:--wrap=cfl_kvlist_destroy")
 endif()
 
 if(TARGET flb-it-engine_dispatch)
