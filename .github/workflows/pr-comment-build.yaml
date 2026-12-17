@@ -231,8 +231,7 @@ jobs:
     permissions:
       # List the jobs of this run to link their logs
       actions: read
-      # Comment on the pull request
-      issues: write
+      # Comment on the pull request, which also covers the issue comments API for pull requests
       pull-requests: write
     steps:
       - name: Harden the runner
