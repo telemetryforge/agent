@@ -133,3 +133,22 @@ check_checksums() {
 	[ ! -s "$CALLS" ]
 	check_checksums 1
 }
+
+@test "checksums only replaces the checksums of published packages and leaves the packages as they are" {
+	add_package package-debian-bookworm/agent_1.0_amd64.deb
+	add_package package-almalinux-8.arm64v8/agent-1.0.aarch64.rpm
+	deb=$BASE_DIR/package-debian-bookworm/agent_1.0_amd64.deb
+	# A published package with the checksum and signatures of the package before it was signed
+	echo old >"$deb.sha256"
+	echo old >"$deb.sha256.gpg"
+	echo old >"$deb.sha256.asc"
+	rpm=$BASE_DIR/package-almalinux-8.arm64v8/agent-1.0.aarch64.rpm
+	before=$(cat "$deb" "$rpm" | sha256sum)
+	CHECKSUMS_ONLY=true sign
+	[ "$status" -eq 0 ]
+	[ "$(cat "$deb" "$rpm" | sha256sum)" == "$before" ]
+	! grep -qE '^(rpm|debsigs) ' "$CALLS"
+	grep -q -- '--clear-sign' "$CALLS"
+	check_checksums 2
+	[ "$(cat "$deb.sha256.asc")" == "$(cat "$deb.sha256")" ]
+}

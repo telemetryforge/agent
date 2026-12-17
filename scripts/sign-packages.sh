@@ -3,6 +3,8 @@ set -eu
 
 # Simple script to automatically sign all packages, then generate checksums for all packages and sign the checksums.
 # The packages are signed first because signing changes them, so checksums written before would not match.
+# With CHECKSUMS_ONLY=true the packages are left as they are and only their checksums are generated and signed,
+# which is how the checksums of packages that were already published are regenerated.
 
 # This does not work with a symlink to this script
 # SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
@@ -18,6 +20,7 @@ SCRIPT_DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
 
 GPG_KEY=${GPG_KEY:-}
 BASE_DIR=${BASE_DIR:-$SCRIPT_DIR/..}
+CHECKSUMS_ONLY=${CHECKSUMS_ONLY:-false}
 
 echo "INFO: Searching $BASE_DIR"
 
@@ -40,7 +43,11 @@ for_each_file() {
 	done < <(find "$dir" -type f -name "$pattern" -print0)
 }
 
-if [[ -n "$GPG_KEY" ]]; then
+if [[ "$CHECKSUMS_ONLY" == "true" ]]; then
+	echo "INFO: CHECKSUMS_ONLY is set so the packages are not signed"
+	# Old checksums and their signatures are replaced, and gpg will not overwrite a signature
+	find "$BASE_DIR" -type f \( -name "*.sha256" -o -name "*.sha256.gpg" -o -name "*.sha256.asc" \) -print -delete
+elif [[ -n "$GPG_KEY" ]]; then
 	require rpm
 	require debsigs
 	require gpg
@@ -76,6 +83,7 @@ while IFS= read -r -d '' package; do
 done < <(find "$BASE_DIR" \( -name "*.exe" -o -name "*.zip" -o -name "*.msi" -o -name "*.pkg" -o -name "*.rpm" -o -name "*.deb" \) -type f -print0)
 
 if [[ -n "$GPG_KEY" ]]; then
+	require gpg
 	echo "INFO: Signing checksums"
 	for_each_file "$BASE_DIR" "*.sha256" gpg --default-key "$GPG_KEY" --sign
 	for_each_file "$BASE_DIR" "*.sha256" gpg --default-key "$GPG_KEY" --clear-sign

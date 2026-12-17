@@ -25,6 +25,7 @@ This directory contains the GitHub Actions workflows and reusable actions for th
     - [Auto Release](#auto-release)
     - [Update Docs Workflow Pin](#update-docs-workflow-pin)
     - [Update Version on Release](#update-version-on-release)
+    - [Regenerate Release Checksums](#regenerate-release-checksums)
     - [LTS Branch Updates](#lts-branch-updates)
   - [Reusable Workflows](#reusable-workflows)
     - [Get Build Metadata](#get-build-metadata)
@@ -463,6 +464,27 @@ reduce runner disk usage while retaining debugging information.
 
 - LTS tags (`v25.10.x`, `v26.4.x`): Increments patch version
 - Mainline: works out the tag of the next release, a week ahead, with `scripts/get-next-release-tag.sh` (`vYY.M.W`), the same scheme as `cron-auto-release.yaml`
+
+### Regenerate Release Checksums
+
+**File:** [`.github/workflows/release-regenerate-checksums.yaml`](./release-regenerate-checksums.yaml)
+
+**Triggers:**
+
+- Manual workflow dispatch only, with the versions to regenerate (e.g. `26.12.3 26.11.5`)
+
+**Purpose:** Replaces the checksums of published releases with ones that match their packages. Releases before #443 was fixed wrote the checksums before the packages were signed, so they do not match.
+
+**Jobs:**
+
+1. **regenerate-checksums** - Runs `scripts/regenerate-release-checksums.sh` for each version
+
+**Key Features:**
+
+- Downloads only the packages of each release from the release bucket and never changes them
+- Generates, signs and checks the checksums with `scripts/sign-packages.sh` (`CHECKSUMS_ONLY=true`), then uploads only the `.sha256`, `.sha256.gpg` and `.sha256.asc` files
+- Keeps the old checksum files in `VERSION/checksums-before-regeneration/`, only on the first run
+- `dry-run` (the default) reports which published checksums are wrong, needs no signing key and uploads nothing
 
 ### LTS Branch Updates
 

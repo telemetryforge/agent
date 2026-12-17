@@ -9,7 +9,7 @@ Every workflow file must use the appropriate prefix based on when it runs:
 | Prefix | Rule | Examples |
 |---|---|---|
 | `pr-` | Workflow triggers **on pull requests** (`pull_request` event), and may also have a manual `workflow_dispatch` trigger (`pr-lint.yaml`, `pr-lint-packages.yaml`) | `pr-container-build.yaml`, `pr-package-build.yaml`, `pr-lint.yaml`, `pr-lint-packages.yaml`, `pr-dependency-review.yml` |
-| `release-` | Workflow triggers **on version tag pushes** (`v*` tags), and may also have a manual `workflow_dispatch` trigger (`release-update-version.yaml`) | `release-build.yaml`, `release-update-version.yaml` |
+| `release-` | Workflow triggers **on version tag pushes** (`v*` tags), and may also have a manual `workflow_dispatch` trigger (`release-update-version.yaml`), or only a manual trigger for release maintenance (`release-regenerate-checksums.yaml`) | `release-build.yaml`, `release-update-version.yaml`, `release-regenerate-checksums.yaml` |
 | `cron-` | Workflow is primarily **scheduled automation/maintenance** | `cron-auto-release.yaml`, `cron-lts-update-branches.yaml`, `cron-update-docs-workflow-pin.yaml` |
 | `call-` | **Reusable workflow** called by other workflows via `uses:` | `call-build-containers.yaml`, `call-test-packages.yaml` |
 | _(no prefix)_ | **General purpose**: mixed triggers (PR + branch + tag), scheduled, or manual | `build.yaml`, `unit-tests.yaml` |
@@ -29,6 +29,7 @@ The main build pipeline is split into four files based on trigger context:
 | `pr-package-build.yaml` | `pull_request` | PR validation for package build and package tests (label-gated) |
 | `build.yaml` | `push` to `main`/`release/**`, `workflow_dispatch` | Builds and tests multi-arch images and packages, then signs the packages and uploads them to GCS staging, on every branch commit |
 | `release-build.yaml` | `push` tags `v*` | Full release: GitHub release, SBOMs, image promotion, docs update |
+| `release-regenerate-checksums.yaml` | `workflow_dispatch` | Replaces the wrong checksums of published releases (#443) with signed ones that match their packages, keeping the old files |
 
 `pr-container-build.yaml` intentionally uses a narrow `paths` filter so unrelated file changes (including unrelated workflow edits) do not trigger container CI.
 The current filter scope includes core runtime/build inputs such as `source/**`, `testing/**`, `config/**`, `patches/**`, `Dockerfile.*`, `build-config.json`, `licenses/**`, and workflow dependencies.
