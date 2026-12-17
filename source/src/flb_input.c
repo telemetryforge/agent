@@ -2069,7 +2069,13 @@ int flb_input_init_all(struct flb_config *config)
             return -1;
         }
 
-        if (ins->tls_min_version != NULL || ins->tls_max_version != NULL) {
+#ifdef FLB_HAVE_TLS
+        /*
+         * ins->tls only exists when TLS is on. A plugin that creates its own
+         * context, such as in_telemetryforge, applies these settings itself.
+         */
+        if (ins->tls != NULL &&
+            (ins->tls_min_version != NULL || ins->tls_max_version != NULL)) {
             ret = flb_tls_set_minmax_proto(ins->tls, ins->tls_min_version, ins->tls_max_version);
             if (ret != 0) {
                 flb_error("[input %s] error setting up minmax protocol version of TLS",
@@ -2079,7 +2085,7 @@ int flb_input_init_all(struct flb_config *config)
             }
         }
 
-        if (ins->tls_ciphers != NULL) {
+        if (ins->tls != NULL && ins->tls_ciphers != NULL) {
             ret = flb_tls_set_ciphers(ins->tls, ins->tls_ciphers);
             if (ret != 0) {
                 flb_error("[input %s] error setting up TLS ciphers up to TLSv1.2",
@@ -2088,6 +2094,7 @@ int flb_input_init_all(struct flb_config *config)
                 return -1;
             }
         }
+#endif
     }
 
     return 0;
