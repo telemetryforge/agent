@@ -49,6 +49,31 @@ runProcessorConfig() {
     runProcessorConfig processor-dedup.yaml "proc-smoke"
 }
 
+@test "processor: dedup drops duplicates and remembers them after a restart" {
+    local config="$BATS_TEST_DIRNAME/resources/processor-dedup-ignore.yaml"
+    export DEDUP_INPUT_FILE="$BATS_TEST_TMPDIR/input.log"
+    export DEDUP_STORAGE_PATH="$BATS_TEST_TMPDIR/storage"
+
+    # The records only differ in ignored fields, until the last one
+    cat > "$DEDUP_INPUT_FILE" <<'EOF'
+{"msg":"same","seq":1,"trace_id":"a","kubernetes":{"pod_id":"x"}}
+{"msg":"same","seq":2,"trace_id":"b","kubernetes":{"pod_id":"y"}}
+{"msg":"same","seq":3,"trace_id":"c","kubernetes":{"pod_id":"z"}}
+{"msg":"first-run-done"}
+EOF
+    startFluentBit -c "$config"
+    waitForOutput "first-run-done" 30
+    run grep -c '"msg":"same"' "$FB_LOG"
+    assert_output "1"
+    stopFluentBit
+
+    echo '{"msg":"second-run-done"}' >> "$DEDUP_INPUT_FILE"
+    startFluentBit -c "$config"
+    waitForOutput "second-run-done" 30
+    run grep -cE '"msg":"(same|first-run-done)"' "$FB_LOG"
+    assert_output "0"
+}
+
 @test "processor: opentelemetry_envelope wraps log records" {
     runProcessorConfig processor-opentelemetry-envelope.yaml "proc-smoke"
 }

@@ -84,7 +84,7 @@ static int should_ignore_field(const char *field_name, size_t field_len,
     mk_list_foreach(head, &ctx->ignore_field_regexes) {
         regex_entry = mk_list_entry(head, struct dedup_regex, _head);
         if (flb_regex_match(regex_entry->regex,
-                           (unsigned char *)field_name, field_len)) {
+                           (unsigned char *)field_name, field_len) > 0) {
             return FLB_TRUE;
         }
     }
@@ -92,92 +92,148 @@ static int should_ignore_field(const char *field_name, size_t field_len,
     return FLB_FALSE;
 }
 
+/* Markers hashed around a nested map. 0xc1 is never used by msgpack. */
+static const char nested_map_begin[] = {(char) 0xc1, 0x01};
+static const char nested_map_end[]   = {(char) 0xc1, 0x02};
+
+static void hash_update_object(cfl_hash_state_t *state, msgpack_object obj)
+{
+    msgpack_sbuffer sbuf;
+    msgpack_packer pck;
+
+    msgpack_sbuffer_init(&sbuf);
+    msgpack_packer_init(&pck, &sbuf, msgpack_sbuffer_write);
+    msgpack_pack_object(&pck, obj);
+    cfl_hash_64bits_update(state, sbuf.data, sbuf.size);
+    msgpack_sbuffer_destroy(&sbuf);
+}
+
+/*
+ * Hash the entries of a map, skipping the ignored fields. 'path' holds the
+ * dotted name of the map itself (empty for the record), so nested fields are
+ * matched by their full name, e.g: kubernetes.pod_id. Maps inside arrays have no
+ * name and are always hashed as a whole.
+ */
+static int hash_map_filtered(cfl_hash_state_t *state, msgpack_object map,
+                             flb_sds_t *path,
+                             struct flb_record_dedup_context *ctx)
+{
+    int ret;
+    uint32_t i;
+    size_t map_len;
+    size_t key_len;
+    const char *key;
+    msgpack_object_kv *kv;
+
+    map_len = flb_sds_len(*path);
+
+    for (i = 0; i < map.via.map.size; i++) {
+        kv = &map.via.map.ptr[i];
+
+        if (kv->key.type == MSGPACK_OBJECT_STR) {
+            key = kv->key.via.str.ptr;
+            key_len = kv->key.via.str.size;
+        }
+        else if (kv->key.type == MSGPACK_OBJECT_BIN) {
+            key = kv->key.via.bin.ptr;
+            key_len = kv->key.via.bin.size;
+        }
+        else {
+            /* A key that is not a string cannot be ignored */
+            hash_update_object(state, kv->key);
+            hash_update_object(state, kv->val);
+            continue;
+        }
+
+        if ((map_len > 0 && flb_sds_cat_safe(path, ".", 1) != 0) ||
+            flb_sds_cat_safe(path, key, key_len) != 0) {
+            return -1;
+        }
+
+        if (!should_ignore_field(*path, flb_sds_len(*path), ctx)) {
+            hash_update_object(state, kv->key);
+
+            if (kv->val.type == MSGPACK_OBJECT_MAP) {
+                cfl_hash_64bits_update(state, nested_map_begin,
+                                       sizeof(nested_map_begin));
+                ret = hash_map_filtered(state, kv->val, path, ctx);
+                if (ret != 0) {
+                    return -1;
+                }
+                cfl_hash_64bits_update(state, nested_map_end,
+                                       sizeof(nested_map_end));
+            }
+            else {
+                hash_update_object(state, kv->val);
+            }
+        }
+
+        /* Drop the field name to continue with its siblings */
+        flb_sds_len_set(*path, map_len);
+        (*path)[map_len] = '\0';
+    }
+
+    return 0;
+}
+
 /* Hash msgpack data with field filtering using CFL hash */
 static uint64_t hash_msgpack_data_filtered(const void *data, size_t size,
                                           struct flb_record_dedup_context *ctx)
 {
+    int ret;
+    flb_sds_t path;
     msgpack_unpacked result;
-    msgpack_object map;
-    msgpack_object_kv *kv;
     cfl_hash_state_t state;
     cfl_hash_64bits_t hash;
-    int i;
-    char *key_str;
-    size_t key_len;
-    msgpack_sbuffer sbuf;
-    msgpack_packer pck;
 
     /* If no filtering needed, hash the raw data */
-    if (mk_list_is_empty(&ctx->ignore_fields) &&
-        mk_list_is_empty(&ctx->ignore_field_regexes)) {
+    if (mk_list_is_empty(&ctx->ignore_fields) == 0 &&
+        mk_list_is_empty(&ctx->ignore_field_regexes) == 0) {
         return cfl_hash_64bits(data, size);
     }
 
-    /* Parse the msgpack data */
+    /* Anything that cannot be filtered is hashed as raw data */
+    hash = cfl_hash_64bits(data, size);
+
     msgpack_unpacked_init(&result);
-    if (msgpack_unpack_next(&result, data, size, NULL) != MSGPACK_UNPACK_SUCCESS) {
-        msgpack_unpacked_destroy(&result);
-        /* Fallback to raw hash if parsing fails */
-        return cfl_hash_64bits(data, size);
-    }
-
-    /* We expect a map object */
-    if (result.data.type != MSGPACK_OBJECT_MAP) {
-        msgpack_unpacked_destroy(&result);
-        /* Fallback to raw hash if not a map */
-        return cfl_hash_64bits(data, size);
-    }
-
-    map = result.data;
-
-    /* Initialize CFL hash state */
-    cfl_hash_64bits_reset(&state);
-
-    /* Process each field and update hash state */
-    for (i = 0; i < map.via.map.size; i++) {
-        kv = &map.via.map.ptr[i];
-
-        /* Get field name */
-        if (kv->key.type == MSGPACK_OBJECT_STR) {
-            key_str = (char *)kv->key.via.str.ptr;
-            key_len = kv->key.via.str.size;
-        }
-        else if (kv->key.type == MSGPACK_OBJECT_BIN) {
-            key_str = (char *)kv->key.via.bin.ptr;
-            key_len = kv->key.via.bin.size;
-        }
-        else {
-            /* Non-string key, pack and include it */
-            msgpack_sbuffer_init(&sbuf);
-            msgpack_packer_init(&pck, &sbuf, msgpack_sbuffer_write);
-            msgpack_pack_object(&pck, kv->key);
-            msgpack_pack_object(&pck, kv->val);
-            cfl_hash_64bits_update(&state, sbuf.data, sbuf.size);
-            msgpack_sbuffer_destroy(&sbuf);
-            continue;
-        }
-
-        /* Check if field should be ignored */
-        if (!should_ignore_field(key_str, key_len, ctx)) {
-            /* Pack key-value pair and update hash */
-            msgpack_sbuffer_init(&sbuf);
-            msgpack_packer_init(&pck, &sbuf, msgpack_sbuffer_write);
-            msgpack_pack_object(&pck, kv->key);
-            msgpack_pack_object(&pck, kv->val);
-            cfl_hash_64bits_update(&state, sbuf.data, sbuf.size);
-            msgpack_sbuffer_destroy(&sbuf);
+    if (msgpack_unpack_next(&result, data, size, NULL) == MSGPACK_UNPACK_SUCCESS &&
+        result.data.type == MSGPACK_OBJECT_MAP) {
+        path = flb_sds_create_size(128);
+        if (path) {
+            cfl_hash_64bits_reset(&state);
+            ret = hash_map_filtered(&state, result.data, &path, ctx);
+            if (ret == 0) {
+                hash = cfl_hash_64bits_digest(&state);
+            }
+            flb_sds_destroy(path);
         }
     }
-
-    /* Get final hash */
-    hash = cfl_hash_64bits_digest(&state);
-
-    /* Cleanup */
     msgpack_unpacked_destroy(&result);
 
     return hash;
 }
 
+
+static void release_ignore_lists(struct flb_record_dedup_context *ctx)
+{
+    struct mk_list *tmp;
+    struct mk_list *head;
+    struct dedup_regex *regex_entry;
+
+    flb_kv_release(&ctx->ignore_fields);
+
+    mk_list_foreach_safe(head, tmp, &ctx->ignore_field_regexes) {
+        regex_entry = mk_list_entry(head, struct dedup_regex, _head);
+        mk_list_del(&regex_entry->_head);
+        if (regex_entry->regex) {
+            flb_regex_destroy(regex_entry->regex);
+        }
+        if (regex_entry->pattern) {
+            flb_free(regex_entry->pattern);
+        }
+        flb_free(regex_entry);
+    }
+}
 
 struct flb_record_dedup_context *flb_record_dedup_context_create(const char *path,
                                                                  struct flb_record_dedup_options *opts)
@@ -325,6 +381,7 @@ struct flb_record_dedup_context *flb_record_dedup_context_create(const char *pat
         rocksdb_options_destroy(ctx->options);
         rocksdb_readoptions_destroy(ctx->read_options);
         rocksdb_writeoptions_destroy(ctx->write_options);
+        release_ignore_lists(ctx);
         flb_free(ctx->path);
         flb_free(ctx);
         return NULL;
@@ -348,8 +405,8 @@ void flb_record_dedup_destroy(struct flb_record_dedup_context *ctx)
         rocksdb_close(ctx->db);
     }
 
-    /* Remove the database directory and all its contents */
-    if (ctx->path && ctx->options) {
+    /* Remove a temporary database directory and all its contents */
+    if (!ctx->opts.persistent && ctx->path && ctx->options) {
         rocksdb_destroy_db(ctx->options, ctx->path, &err);
         if (err != NULL) {
             flb_error("[dedup] failed to destroy database: %s", err);
@@ -381,26 +438,7 @@ void flb_record_dedup_destroy(struct flb_record_dedup_context *ctx)
         flb_free(ctx->path);
     }
 
-    /* Clean up ignore fields */
-    flb_kv_release(&ctx->ignore_fields);
-
-    /* Clean up regex patterns */
-    struct mk_list *tmp;
-    struct mk_list *head;
-    struct dedup_regex *regex_entry;
-
-    mk_list_foreach_safe(head, tmp, &ctx->ignore_field_regexes) {
-        regex_entry = mk_list_entry(head, struct dedup_regex, _head);
-        mk_list_del(&regex_entry->_head);
-        if (regex_entry->regex) {
-            flb_regex_destroy(regex_entry->regex);
-        }
-        if (regex_entry->pattern) {
-            flb_free(regex_entry->pattern);
-        }
-        flb_free(regex_entry);
-    }
-
+    release_ignore_lists(ctx);
     flb_free(ctx);
 }
 

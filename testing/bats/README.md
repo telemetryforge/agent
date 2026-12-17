@@ -77,6 +77,8 @@ with the binary under test (`FLUENT_BIT_BINARY`):
   per plugin. Records/metrics flow end to end where a plugin can run locally
   (including single-instance loopback pipelines for network plugins);
   plugins needing external services validate configuration via `--dry-run`.
+  The dedup processor also has a test for duplicates, ignored fields and
+  state kept across a restart.
 - `upgrade-5.1.5.bats`: targeted regressions for functionality touched by
   the upstream v4.2.8 to v5.1.5 sync, tagged `upgrade` in addition to
   `plugins`.

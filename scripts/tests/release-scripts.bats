@@ -132,6 +132,32 @@ check_packages() {
 	[ "$(cat scripts/setup-code.sh source/code.c | sort -u)" = lts ]
 }
 
+@test "the version is updated with the current and the old names" {
+	for name in TELEMETRY_FORGE FLUENTDO; do
+		root="$BATS_TEST_TMPDIR/$name"
+		mkdir -p "$root/scripts" "$root/testing/bats"
+		version="${name}_AGENT_VERSION"
+		printf '#!/bin/bash\nexport %s=${%s:-1.2.3}\n' "$version" "$version" >"$root/scripts/setup-code.sh"
+		chmod +x "$root/scripts/setup-code.sh"
+		printf 'FROM registry.access.redhat.com/ubi9:9.8 AS base-builder\nARG %s=1.2.3\nARG %s_AGENT_DISTRO=ubi/9.5\n' "$version" "$name" >"$root/Dockerfile.ubi"
+		printf 'FROM debian:trixie-slim AS base-builder\nARG %s=1.2.3\nARG %s_AGENT_DISTRO=debian/old\n' "$version" "$name" >"$root/Dockerfile.debian"
+		printf 'RELEASE_VERSION=${%s:-1.2.3}\n' "$version" >"$root/install.sh"
+		for file in run-bats.sh run-package-functional-tests.sh; do
+			printf 'export %s=${%s:-1.2.3}\n' "$version" "$version" >"$root/testing/bats/$file"
+		done
+
+		REPO_ROOT="$root" NEW_TELEMETRY_FORGE_AGENT_VERSION=v4.5.6 run "$SCRIPTS/update-version.sh"
+		echo "$output"
+		[ "$status" -eq 0 ]
+		run grep -rnE '1\.2\.3|ubi/9\.5|debian/old' "$root"
+		echo "$output"
+		[ "$status" -eq 1 ]
+		[ "$(grep -rhoF 4.5.6 "$root" | wc -l)" -eq 6 ]
+		grep -qx "ARG ${name}_AGENT_DISTRO=ubi/9.8" "$root/Dockerfile.ubi"
+		grep -qx "ARG ${name}_AGENT_DISTRO=debian/trixie" "$root/Dockerfile.debian"
+	done
+}
+
 @test "workflows do not negate inputs as text" {
 	# github.event.inputs holds text, so !'false' is false and the option cannot be turned off
 	run grep -rnE '![[:space:]]*github\.event\.inputs\.' "$SCRIPTS/../.github/workflows" --include='*.y*ml'

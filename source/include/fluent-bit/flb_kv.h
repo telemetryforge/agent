@@ -28,6 +28,7 @@ struct flb_kv {
   flb_sds_t key;
   flb_sds_t val;
   struct mk_list _head;
+  int val_is_variant;   /* val is a borrowed struct cfl_variant *: never free it */
 };
 
 void flb_kv_init(struct mk_list *list);
@@ -36,6 +37,8 @@ struct flb_kv *flb_kv_item_create_len(struct mk_list *list,
                                       char *v_buf, size_t v_len);
 struct flb_kv *flb_kv_item_create(struct mk_list *list,
                                   char *k_buf, char *v_buf);
+struct flb_kv *flb_kv_item_create_variant(struct mk_list *list,
+                                          char *k_buf, void *variant);
 struct flb_kv *flb_kv_item_set(struct mk_list *list,
                                char *k_buf, char *v_buf);
 void flb_kv_item_destroy(struct flb_kv *kv);

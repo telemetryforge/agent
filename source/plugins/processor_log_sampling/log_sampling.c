@@ -52,15 +52,35 @@ FLB_EXPORT int flb_sampling_fixed_window(struct sampling_state *state,
                                          int window_size,
                                          int max_logs_per_window)
 {
+    int *count = &state->current_window_count;
+
     /* Check if we need to start a new window */
     if (current_time >= state->window_start + window_size) {
+        /* Late records still count towards the window that ends here */
+        state->past_window_start = state->window_start;
+        state->past_window_count = state->current_window_count;
+
         state->window_start = (current_time / window_size) * window_size;
         state->current_window_count = 0;
     }
-    
+    else if (current_time < state->window_start) {
+        /*
+         * The window follows the time of the records, which can be in the past
+         * when reading a backlog. Count those separately, so they do not reset
+         * the limit for new records when both are mixed. Only one older window
+         * is tracked, so mixing several of them can exceed the limit.
+         */
+        if (current_time < state->past_window_start ||
+            current_time >= state->past_window_start + window_size) {
+            state->past_window_start = (current_time / window_size) * window_size;
+            state->past_window_count = 0;
+        }
+        count = &state->past_window_count;
+    }
+
     /* Sample if under limit */
-    if (state->current_window_count < max_logs_per_window) {
-        state->current_window_count++;
+    if (*count < max_logs_per_window) {
+        (*count)++;
         return FLB_TRUE;
     }
     
@@ -76,14 +96,29 @@ static int should_sample_fixed_window(struct log_sampling_ctx *ctx, struct flb_t
                                        ctx->window_size, ctx->max_logs_per_window);
     
     if (result == FLB_TRUE) {
-        flb_plg_trace(ctx->ins, "fixed window: sampled log %d/%d in window",
-                      ctx->state.current_window_count, ctx->max_logs_per_window);
+        flb_plg_trace(ctx->ins, "fixed window: sampled log");
     } else {
-        flb_plg_trace(ctx->ins, "fixed window: dropped log, window full (%d/%d)",
-                      ctx->state.current_window_count, ctx->max_logs_per_window);
+        flb_plg_trace(ctx->ins, "fixed window: dropped log, window full (max %d)",
+                      ctx->max_logs_per_window);
     }
     
     return result;
+}
+
+static int count_in_window(struct sampling_bucket *buckets, int bucket_count,
+                           time_t current_time, int window_size)
+{
+    int i;
+    int total = 0;
+
+    for (i = 0; i < bucket_count; i++) {
+        if (buckets[i].timestamp > current_time - window_size &&
+            buckets[i].timestamp < current_time + window_size) {
+            total += buckets[i].count;
+        }
+    }
+
+    return total;
 }
 
 FLB_EXPORT int flb_sampling_sliding_window(struct sampling_state *state,
@@ -92,26 +127,43 @@ FLB_EXPORT int flb_sampling_sliding_window(struct sampling_state *state,
                                            int max_logs_per_window)
 {
     int bucket_index = current_time % state->bucket_count;
-    time_t cutoff_time = current_time - window_size;
-    int total_in_window = 0;
-    int i;
-    
-    /* Clear old buckets */
-    for (i = 0; i < state->bucket_count; i++) {
-        if (state->buckets[i].timestamp < cutoff_time) {
-            state->buckets[i].count = 0;
-            state->buckets[i].timestamp = 0;
-        }
-        total_in_window += state->buckets[i].count;
+    int total_in_window;
+    struct sampling_bucket *buckets = state->buckets;
+
+    /*
+     * Records a window or more behind the latest one, such as a backlog, have
+     * their own buckets. Both can be mixed without resetting each other, but
+     * mixing several older windows can exceed the limit as they share buckets.
+     */
+    if (current_time > state->latest_time) {
+        state->latest_time = current_time;
     }
-    
+    else if (state->past_buckets &&
+             current_time <= state->latest_time - window_size) {
+        buckets = state->past_buckets;
+    }
+
+    /*
+     * Count the logs less than a window away from this one. Newer logs count as
+     * well, so logs that are slightly out of order share one limit.
+     */
+    total_in_window = count_in_window(state->buckets, state->bucket_count,
+                                      current_time, window_size);
+    if (state->past_buckets) {
+        total_in_window += count_in_window(state->past_buckets, state->bucket_count,
+                                           current_time, window_size);
+    }
+
     /* Sample if under limit */
     if (total_in_window < max_logs_per_window) {
-        state->buckets[bucket_index].timestamp = current_time;
-        state->buckets[bucket_index].count++;
+        if (buckets[bucket_index].timestamp != current_time) {
+            buckets[bucket_index].timestamp = current_time;
+            buckets[bucket_index].count = 0;
+        }
+        buckets[bucket_index].count++;
         return FLB_TRUE;
     }
-    
+
     return FLB_FALSE;
 }
 
@@ -124,9 +176,7 @@ static int should_sample_sliding_window(struct log_sampling_ctx *ctx, struct flb
                                          ctx->window_size, ctx->max_logs_per_window);
     
     if (result == FLB_TRUE) {
-        int bucket_index = current_time % ctx->state.bucket_count;
-        flb_plg_trace(ctx->ins, "sliding window: sampled log, bucket[%d] count=%d",
-                      bucket_index, ctx->state.buckets[bucket_index].count);
+        flb_plg_trace(ctx->ins, "sliding window: sampled log");
     } else {
         flb_plg_trace(ctx->ins, "sliding window: dropped log, window full");
     }
@@ -187,7 +237,6 @@ static int cb_log_sampling_init(struct flb_processor_instance *ins,
                                 struct flb_config *config)
 {
     struct log_sampling_ctx *ctx;
-    const char *window_type_str;
     int ret;
     
     ctx = flb_calloc(1, sizeof(struct log_sampling_ctx));
@@ -205,34 +254,47 @@ static int cb_log_sampling_init(struct flb_processor_instance *ins,
         return FLB_PROCESSOR_FAILURE;
     }
     
-    /* Parse window type */
-    window_type_str = flb_processor_instance_get_property("window_type", ins);
-    if (window_type_str) {
-        ctx->window_type = parse_window_type(window_type_str);
-        if (ctx->window_type == -1) {
-            flb_plg_error(ins, "invalid window_type: %s", window_type_str);
-            flb_free(ctx);
-            return FLB_PROCESSOR_FAILURE;
-        }
+    ret = parse_window_type(ctx->window_type_name);
+    if (ret == -1) {
+        flb_plg_error(ins, "invalid window_type: %s", ctx->window_type_name);
+        flb_free(ctx);
+        return FLB_PROCESSOR_FAILURE;
     }
-    else {
-        ctx->window_type = LOG_SAMPLING_WINDOW_FIXED;
+    ctx->window_type = ret;
+
+    /* Both are used as divisors */
+    if (ctx->window_size <= 0) {
+        flb_plg_error(ins, "invalid window_size: %d", ctx->window_size);
+        flb_free(ctx);
+        return FLB_PROCESSOR_FAILURE;
     }
-    
+    if (ctx->decay_interval <= 0) {
+        flb_plg_error(ins, "invalid decay_interval: %d", ctx->decay_interval);
+        flb_free(ctx);
+        return FLB_PROCESSOR_FAILURE;
+    }
+
     /* Initialize window state */
     if (ctx->window_type == LOG_SAMPLING_WINDOW_SLIDING) {
         ctx->state.bucket_count = ctx->window_size;
         ctx->state.buckets = flb_calloc(ctx->state.bucket_count, 
                                        sizeof(*ctx->state.buckets));
-        if (!ctx->state.buckets) {
+        ctx->state.past_buckets = flb_calloc(ctx->state.bucket_count,
+                                            sizeof(*ctx->state.past_buckets));
+        if (!ctx->state.buckets || !ctx->state.past_buckets) {
             flb_errno();
+            flb_free(ctx->state.buckets);
+            flb_free(ctx->state.past_buckets);
             flb_free(ctx);
             return FLB_PROCESSOR_FAILURE;
         }
         flb_plg_info(ins, "initialized sliding window with %d buckets", ctx->state.bucket_count);
     }
     
-    ctx->state.window_start = time(NULL);
+    /* The decay starts now, but the first record opens the fixed window */
+    if (ctx->window_type == LOG_SAMPLING_WINDOW_EXPONENTIAL) {
+        ctx->state.window_start = time(NULL);
+    }
     
     ins->context = ctx;
     
@@ -327,6 +389,9 @@ static int cb_log_sampling_exit(struct flb_processor_instance *ins, void *data)
     if (ctx->state.buckets) {
         flb_free(ctx->state.buckets);
     }
+    if (ctx->state.past_buckets) {
+        flb_free(ctx->state.past_buckets);
+    }
     
     flb_free(ctx);
     
@@ -336,7 +401,7 @@ static int cb_log_sampling_exit(struct flb_processor_instance *ins, void *data)
 static struct flb_config_map config_map[] = {
     {
         FLB_CONFIG_MAP_STR, "window_type", LOG_SAMPLING_WINDOW_TYPE_FIXED,
-        0, FLB_TRUE, offsetof(struct log_sampling_ctx, window_type),
+        0, FLB_TRUE, offsetof(struct log_sampling_ctx, window_type_name),
         "Window type: fixed, sliding, or exponential"
     },
     {
@@ -347,7 +412,8 @@ static struct flb_config_map config_map[] = {
     {
         FLB_CONFIG_MAP_INT, "max_logs_per_window", "1000",
         0, FLB_TRUE, offsetof(struct log_sampling_ctx, max_logs_per_window),
-        "Maximum logs to keep per window"
+        "Maximum logs to keep per window. Older logs, such as a backlog, have their "
+        "own limit. It can be exceeded if logs of several older windows are mixed"
     },
     {
         FLB_CONFIG_MAP_DOUBLE, "decay_base_rate", "0.1",

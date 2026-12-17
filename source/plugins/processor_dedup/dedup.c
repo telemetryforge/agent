@@ -19,6 +19,9 @@
 
 #include <fluent-bit/flb_processor_plugin.h>
 #include <fluent-bit/flb_processor.h>
+#include <fluent-bit/flb_input.h>
+#include <fluent-bit/flb_output.h>
+#include <fluent-bit/flb_plugin.h>
 #include <fluent-bit/flb_mem.h>
 #include <fluent-bit/flb_time.h>
 #include <fluent-bit/flb_utils.h>
@@ -31,6 +34,9 @@
 #include <fluent-bit/flb_config_map.h>
 #include <msgpack.h>
 #include <cfl/cfl_time.h>
+#include <cfl/cfl_hash.h>
+#include <ctype.h>
+#include <inttypes.h>
 
 #include "dedup.h"
 
@@ -86,6 +92,94 @@ static void cb_dedup_compact(struct flb_config *config, void *data)
     }
 }
 
+/* Copy the values of a multiple-entry option into a key-value list */
+static int copy_option_values(struct mk_list *values, struct mk_list *list)
+{
+    struct mk_list *head;
+    struct flb_config_map_val *entry;
+
+    if (!values) {
+        return 0;
+    }
+
+    flb_config_map_foreach(head, entry, values) {
+        if (!flb_kv_item_create(list, entry->val.str, NULL)) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+/*
+ * Build a database path that is the same on every start. Processor names are not
+ * unique, so use the input or output the processor is attached to, plus its
+ * position among the dedup processors there.
+ */
+static int persistent_path(struct flb_processor_instance *ins,
+                           const char *storage_path, char *buf, size_t size)
+{
+    int ret;
+    int index = 0;
+    size_t i;
+    size_t len;
+    const char *type;
+    const char *name;
+    char safe_name[65];
+    struct mk_list *head;
+    struct flb_processor *proc;
+    struct flb_processor_unit *unit;
+
+    if (!ins->pu || !ins->pu->parent) {
+        return -1;
+    }
+    proc = ins->pu->parent;
+    if (!proc->data) {
+        return -1;
+    }
+
+    if (proc->source_plugin_type == FLB_PLUGIN_INPUT) {
+        type = "input";
+        name = flb_input_name(proc->data);
+    }
+    else if (proc->source_plugin_type == FLB_PLUGIN_OUTPUT) {
+        type = "output";
+        name = flb_output_name(proc->data);
+    }
+    else {
+        return -1;
+    }
+
+    mk_list_foreach(head, &proc->logs) {
+        unit = mk_list_entry(head, struct flb_processor_unit, _head);
+        if (unit == ins->pu) {
+            break;
+        }
+        if (strcasecmp(unit->name, ins->pu->name) == 0) {
+            index++;
+        }
+    }
+
+    /* An alias can hold any character: the hash keeps the replaced names unique */
+    len = strlen(name);
+    for (i = 0; i < len && i < sizeof(safe_name) - 1; i++) {
+        safe_name[i] = name[i];
+        if (!isalnum((unsigned char) name[i]) && strchr("._-", name[i]) == NULL) {
+            safe_name[i] = '_';
+        }
+    }
+    safe_name[i] = '\0';
+
+    ret = snprintf(buf, size, "%s/dedup/%s-%s-%016" PRIx64 "-%i",
+                   storage_path, type, safe_name,
+                   (uint64_t) cfl_hash_64bits(name, len), index);
+    if (ret < 0 || (size_t) ret >= size) {
+        return -1;
+    }
+
+    return 0;
+}
+
 static int cb_init(struct flb_processor_instance *ins,
                    void *source_plugin_instance,
                    int source_plugin_type,
@@ -95,8 +189,8 @@ static int cb_init(struct flb_processor_instance *ins,
     char dedup_path[2048];
     struct dedup_ctx *ctx;
     struct flb_record_dedup_options dedup_opts;
-    struct mk_list *head;
-    struct flb_kv *new_kv;
+    struct mk_list ignore_fields;
+    struct mk_list ignore_patterns;
 
     ctx = flb_calloc(1, sizeof(struct dedup_ctx));
     if (!ctx) {
@@ -120,52 +214,17 @@ static int cb_init(struct flb_processor_instance *ins,
         return -1;
     }
 
-    /* Build deduplication path */
-    if (config->storage_path) {
-        snprintf(dedup_path, sizeof(dedup_path) - 1, "%s/dedup/processor.%p",
-                 config->storage_path, ins);
-    }
-    else {
-        snprintf(dedup_path, sizeof(dedup_path) - 1, "/tmp/flb-storage/dedup/processor.%p",
-                 ins);
-    }
+    /* The options only need to outlive the context creation, which copies them */
+    mk_list_init(&ignore_fields);
+    mk_list_init(&ignore_patterns);
 
-    /* Create parent directories if they don't exist */
-    if (flb_utils_mkdir(dedup_path, 0755) != 0) {
-        flb_plg_error(ins, "failed to create dedup directory: %s", dedup_path);
+    if (copy_option_values(ctx->ignore_fields, &ignore_fields) != 0 ||
+        copy_option_values(ctx->ignore_field_patterns, &ignore_patterns) != 0) {
+        flb_plg_error(ins, "failed to load the fields to ignore");
+        flb_kv_release(&ignore_fields);
+        flb_kv_release(&ignore_patterns);
         flb_free(ctx);
         return -1;
-    }
-
-    /* Process ignore_fields and ignore_field_patterns if provided */
-    struct mk_list processed_ignore_fields;
-    struct mk_list processed_ignore_patterns;
-    mk_list_init(&processed_ignore_fields);
-    mk_list_init(&processed_ignore_patterns);
-
-    /* Remove our properties from the instance properties list to avoid double-free */
-    struct mk_list *tmp_head;
-    struct flb_kv *prop_kv;
-    mk_list_foreach_safe(head, tmp_head, &ins->properties) {
-        prop_kv = mk_list_entry(head, struct flb_kv, _head);
-        if ((strcasecmp(prop_kv->key, "ignore_fields") == 0 ||
-             strcasecmp(prop_kv->key, "ignore_regexes") == 0) && prop_kv->val) {
-            /* Create our own copy */
-            if (strcasecmp(prop_kv->key, "ignore_fields") == 0) {
-                new_kv = flb_kv_item_create(&processed_ignore_fields, prop_kv->val, NULL);
-                if (!new_kv) {
-                    flb_plg_error(ins, "failed to add ignore field: %s", prop_kv->val);
-                }
-            } else {
-                new_kv = flb_kv_item_create(&processed_ignore_patterns, prop_kv->val, NULL);
-                if (!new_kv) {
-                    flb_plg_error(ins, "failed to add ignore regex: %s", prop_kv->val);
-                }
-            }
-            /* Remove from properties list */
-            mk_list_del(&prop_kv->_head);
-            /* We can't free it - it was allocated by YAML parser */
-        }
     }
 
     /* Initialize dedup options */
@@ -174,29 +233,41 @@ static int cb_init(struct flb_processor_instance *ins,
     dedup_opts.cache_size = ctx->cache_size;
     dedup_opts.write_buffer_size = ctx->write_buffer_size;
     dedup_opts.compact_interval = ctx->compact_interval;
-    dedup_opts.ignore_fields = &processed_ignore_fields;
-    dedup_opts.ignore_field_patterns = &processed_ignore_patterns;
+    dedup_opts.ignore_fields = &ignore_fields;
+    dedup_opts.ignore_field_patterns = &ignore_patterns;
 
-    /* Create deduplication context */
-    ctx->dedup = flb_record_dedup_context_create(dedup_path, &dedup_opts);
+    /* Create deduplication context: state is only kept when storage.path is set */
+    if (config->storage_path) {
+        ret = persistent_path(ins, config->storage_path,
+                              dedup_path, sizeof(dedup_path));
+        if (ret == 0) {
+            dedup_opts.persistent = FLB_TRUE;
+            ctx->dedup = flb_record_dedup_context_create(dedup_path, &dedup_opts);
+        }
+        if (!ctx->dedup) {
+            flb_plg_warn(ins, "cannot use the saved state, is another agent using "
+                         "the same storage.path? State will not survive a restart");
+        }
+    }
+
+    if (!ctx->dedup) {
+        snprintf(dedup_path, sizeof(dedup_path), "%s/dedup/processor.%p",
+                 config->storage_path ? config->storage_path : "/tmp/flb-storage",
+                 (void *) ins);
+        dedup_opts.persistent = FLB_FALSE;
+        ctx->dedup = flb_record_dedup_context_create(dedup_path, &dedup_opts);
+    }
+
     if (!ctx->dedup) {
         flb_plg_error(ins, "failed to initialize deduplication");
-        flb_kv_release(&processed_ignore_fields);
-        flb_kv_release(&processed_ignore_patterns);
+        flb_kv_release(&ignore_fields);
+        flb_kv_release(&ignore_patterns);
         flb_free(ctx);
         return -1;
     }
 
-    /* Create CMetrics context */
-    ctx->cmt = cmt_create();
-    if (!ctx->cmt) {
-        flb_plg_error(ins, "failed to create cmetrics context");
-        flb_record_dedup_destroy(ctx->dedup);
-        flb_kv_release(&processed_ignore_fields);
-        flb_kv_release(&processed_ignore_patterns);
-        flb_free(ctx);
-        return -1;
-    }
+    /* Metrics are registered in the context owned by the processor instance */
+    ctx->cmt = ins->cmt;
 
     /* Create counters */
     ctx->cmt_records_processed = cmt_counter_create(ctx->cmt,
@@ -241,14 +312,11 @@ static int cb_init(struct flb_processor_instance *ins,
     }
 
     /* Clean up our processed lists */
-    flb_kv_release(&processed_ignore_fields);
-    flb_kv_release(&processed_ignore_patterns);
+    flb_kv_release(&ignore_fields);
+    flb_kv_release(&ignore_patterns);
 
     /* Set context */
     flb_processor_instance_set_context(ins, ctx);
-
-    /* Set metrics context in instance */
-    ins->cmt = ctx->cmt;
 
     /* Update RocksDB metrics after initialization */
     update_rocksdb_metrics(ctx);
@@ -380,12 +448,14 @@ static struct flb_config_map config_map[] = {
     {
         FLB_CONFIG_MAP_STR, "ignore_fields", NULL,
         FLB_CONFIG_MAP_MULT, FLB_TRUE, offsetof(struct dedup_ctx, ignore_fields),
-        "Field names to ignore when calculating record hash"
+        "Field names to ignore when calculating record hash. Use the dotted "
+        "name for nested fields, e.g: kubernetes.pod_id"
     },
     {
         FLB_CONFIG_MAP_STR, "ignore_regexes", NULL,
         FLB_CONFIG_MAP_MULT, FLB_TRUE, offsetof(struct dedup_ctx, ignore_field_patterns),
-        "Regex patterns for field names to ignore when calculating record hash"
+        "Regex patterns for field names to ignore when calculating record hash. "
+        "Nested fields are matched by their full dotted name"
     },
 
     /* EOF */

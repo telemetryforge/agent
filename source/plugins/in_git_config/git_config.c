@@ -20,6 +20,7 @@
 #include <fluent-bit/flb_input_plugin.h>
 #include <fluent-bit/flb_config.h>
 #include <fluent-bit/flb_error.h>
+#include <fluent-bit/flb_file.h>
 #include <fluent-bit/flb_log.h>
 #include <fluent-bit/flb_git.h>
 #include <fluent-bit/flb_sds.h>
@@ -121,6 +122,20 @@ static flb_sds_t config_deref(struct flb_in_git_config *ctx, const char *ref_nam
     return config_path;
 }
 
+/* The agent ignores reloads for a short time after it refused one: wait longer than that */
+#define REFUSED_RELOAD_WAIT 3
+
+/* Move a complete file over another one, which stays as it was on failure */
+static int replace_file(const char *from, const char *to)
+{
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING |
+                       MOVEFILE_WRITE_THROUGH) ? FLB_TRUE : FLB_FALSE;
+#else
+    return rename(from, to) == 0 ? FLB_TRUE : FLB_FALSE;
+#endif
+}
+
 /**
  * Atomically set a reference file to point to a config path
  * Returns FLB_TRUE on success, FLB_FALSE on error
@@ -170,17 +185,7 @@ static int config_set_ref(struct flb_in_git_config *ctx, const char *ref_name, c
 
     fclose(fp);
 
-    /* Atomic rename */
-#ifdef _WIN32
-    if (MoveFileExA(temp_filename, ref_filename, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
-        ret = FLB_TRUE;
-    }
-#else
-    if (rename(temp_filename, ref_filename) == 0) {
-        ret = FLB_TRUE;
-    }
-#endif
-
+    ret = replace_file(temp_filename, ref_filename);
     if (ret != FLB_TRUE) {
         flb_plg_error(ctx->ins, "failed to rename temp ref to final: %s -> %s", temp_filename, ref_filename);
         remove(temp_filename);
@@ -280,8 +285,14 @@ static flb_sds_t extract_customs_section(const char *config_path)
 
         /* If in customs section */
         if (in_customs) {
-            /* Check if we left the section */
-            if (indent <= customs_indent && *ptr != '\n' && *ptr != '\0') {
+            /*
+             * Check if we left the section. The items of a list can have the
+             * same indentation as its key, and comments can have any.
+             */
+            if (indent <= customs_indent &&
+                *ptr != '\n' && *ptr != '\r' && *ptr != '\0' && *ptr != '#' &&
+                !(indent == customs_indent && ptr[0] == '-' &&
+                  strchr(" \r\n", ptr[1]) != NULL)) {
                 break;
             }
 
@@ -309,8 +320,10 @@ static flb_sds_t extract_customs_section(const char *config_path)
 static int create_header_file(struct flb_in_git_config *ctx, const char *local_config_path)
 {
     flb_sds_t header_path = NULL;
+    flb_sds_t temp_path = NULL;
     flb_sds_t customs_section = NULL;
     FILE *fp;
+    int written;
     int ret = FLB_FALSE;
 
     /* Extract customs section */
@@ -327,24 +340,33 @@ static int create_header_file(struct flb_in_git_config *ctx, const char *local_c
         return FLB_FALSE;
     }
 
-    /* Write header file */
-    fp = fopen(header_path, "w");
+    temp_path = flb_sds_create_size(flb_sds_len(header_path) + 5);
+    if (!temp_path || !flb_sds_printf(&temp_path, "%s.tmp", header_path)) {
+        goto cleanup;
+    }
+
+    /* Write to a temp file, so that a failure keeps the previous header */
+    fp = fopen(temp_path, "w");
     if (!fp) {
-        flb_plg_error(ctx->ins, "failed to create header file: %s", header_path);
+        flb_plg_error(ctx->ins, "failed to create header file: %s", temp_path);
         goto cleanup;
     }
 
-    if (fwrite(customs_section, 1, flb_sds_len(customs_section), fp) != flb_sds_len(customs_section)) {
+    written = fwrite(customs_section, 1, flb_sds_len(customs_section), fp) ==
+              flb_sds_len(customs_section);
+    if (fclose(fp) != 0 || !written || !replace_file(temp_path, header_path)) {
         flb_plg_error(ctx->ins, "failed to write header file: %s", header_path);
-        fclose(fp);
+        remove(temp_path);
         goto cleanup;
     }
 
-    fclose(fp);
     flb_plg_info(ctx->ins, "created header file: %s", header_path);
     ret = FLB_TRUE;
 
 cleanup:
+    if (temp_path) {
+        flb_sds_destroy(temp_path);
+    }
     flb_sds_destroy(header_path);
     flb_sds_destroy(customs_section);
     return ret;
@@ -551,57 +573,47 @@ cleanup:
 }
 
 /**
- * Rollback to old config (revert failed reload)
- * This moves old -> cur, deletes new config files and ref
+ * Give up on the new config, because the agent could not load it
+ * This moves old -> cur, if there is one, and new -> failed. The failed ref is
+ * only used to not load the same commit again.
  */
 static int config_rollback(struct flb_in_git_config *ctx)
 {
-    flb_sds_t old_config_path = NULL;
-    flb_sds_t new_config_path = NULL;
-    flb_sds_t new_ref_file = NULL;
-    flb_sds_t old_ref_file = NULL;
-    int ret = FLB_FALSE;
+    const char *moves[][2] = {{"old", "cur"}, {"new", "failed"}};
+    flb_sds_t config_path;
+    flb_sds_t ref_file;
+    int i;
 
-    /* Delete new config */
-    new_config_path = config_deref(ctx, "new");
-    if (new_config_path) {
-        flb_plg_info(ctx->ins, "deleting failed new config: %s", new_config_path);
-        remove(new_config_path);
-        flb_sds_destroy(new_config_path);
+    /* Restore the old config first, in case this is interrupted */
+    for (i = 0; i < 2; i++) {
+        config_path = config_deref(ctx, moves[i][0]);
+        if (!config_path) {
+            continue;
+        }
+
+        if (config_set_ref(ctx, moves[i][1], config_path) != FLB_TRUE) {
+            flb_sds_destroy(config_path);
+            return FLB_FALSE;
+        }
+
+        ref_file = config_ref_filename(ctx, moves[i][0]);
+        if (ref_file) {
+            remove(ref_file);
+            flb_sds_destroy(ref_file);
+        }
+
+        if (i == 0) {
+            flb_plg_info(ctx->ins, "rolled back to config: %s", config_path);
+        }
+        else {
+            flb_plg_error(ctx->ins, "could not load config %s, waiting for another commit",
+                          config_path);
+            remove(config_path);
+        }
+        flb_sds_destroy(config_path);
     }
 
-    /* Get old config */
-    old_config_path = config_deref(ctx, "old");
-    if (!old_config_path) {
-        flb_plg_error(ctx->ins, "no old config to rollback to");
-        return FLB_FALSE;
-    }
-
-    /* Set current to old */
-    if (config_set_ref(ctx, "cur", old_config_path) != FLB_TRUE) {
-        flb_plg_error(ctx->ins, "failed to set current config ref");
-        goto cleanup;
-    }
-
-    /* Delete ref files */
-    new_ref_file = config_ref_filename(ctx, "new");
-    if (new_ref_file) {
-        remove(new_ref_file);
-        flb_sds_destroy(new_ref_file);
-    }
-
-    old_ref_file = config_ref_filename(ctx, "old");
-    if (old_ref_file) {
-        remove(old_ref_file);
-        flb_sds_destroy(old_ref_file);
-    }
-
-    flb_plg_info(ctx->ins, "rolled back to config: %s", old_config_path);
-    ret = FLB_TRUE;
-
-cleanup:
-    if (old_config_path) flb_sds_destroy(old_config_path);
-    return ret;
+    return FLB_TRUE;
 }
 
 /**
@@ -712,17 +724,16 @@ static flb_sds_t extract_sha_from_config_path(const char *config_path)
 }
 
 /**
- * Get current SHA by reading cur.ref and extracting SHA from path
+ * Get the SHA of a reference by extracting it from the path
  */
-static flb_sds_t get_current_sha(struct flb_in_git_config *ctx)
+static flb_sds_t get_ref_sha(struct flb_in_git_config *ctx, const char *ref_name)
 {
     flb_sds_t cur_config_path;
     flb_sds_t sha;
 
-    /* Read cur.ref */
-    cur_config_path = config_deref(ctx, "cur");
+    cur_config_path = config_deref(ctx, ref_name);
     if (!cur_config_path) {
-        return NULL; /* No current config */
+        return NULL;
     }
 
     /* Extract SHA from path */
@@ -733,15 +744,41 @@ static flb_sds_t get_current_sha(struct flb_in_git_config *ctx)
 }
 
 /**
+ * Find the credentials in a repository URL: scheme://credentials@host/path
+ * Returns their length, or 0 if there are none
+ */
+static size_t find_url_credentials(const char *url, const char **credentials)
+{
+    const char *start;
+    const char *end;
+    const char *ptr;
+
+    start = strstr(url, "://");
+    if (!start) {
+        return 0;
+    }
+    start += 3;
+
+    /* A password can contain '@', so use the last one before the path */
+    end = start + strcspn(start, "/?#");
+    for (ptr = end; ptr > start; ptr--) {
+        if (ptr[-1] == '@') {
+            *credentials = start;
+            return ptr - 1 - start;
+        }
+    }
+
+    return 0;
+}
+
+/**
  * Sanitize repository URL by masking credentials
  */
 static flb_sds_t sanitize_repo_url(const char *url)
 {
     flb_sds_t sanitized;
-    char *at_sign;
-    char *proto_end;
-    size_t proto_len;
-    size_t cred_len;
+    const char *credentials;
+    size_t len;
 
     if (!url) {
         return NULL;
@@ -752,19 +789,39 @@ static flb_sds_t sanitize_repo_url(const char *url)
         return NULL;
     }
 
-    at_sign = strstr(sanitized, "@");
-    proto_end = strstr(sanitized, "://");
-
-    if (at_sign && proto_end && at_sign > proto_end) {
-        proto_len = (proto_end - sanitized) + 3;
-        cred_len = at_sign - sanitized - proto_len;
-        if (cred_len > 0) {
-            memset(sanitized + proto_len, '*', cred_len);
-        }
+    len = find_url_credentials(url, &credentials);
+    if (len > 0) {
+        memset(sanitized + (credentials - url), '*', len);
     }
 
     return sanitized;
 }
+
+#ifdef FLB_HAVE_METRICS
+/**
+ * Report the commit in use. The repository label must not expose credentials
+ */
+static void update_info_metric(struct flb_in_git_config *ctx)
+{
+    flb_sds_t sha;
+    flb_sds_t repo;
+    char sha_short[8];
+
+    sha = get_ref_sha(ctx, "cur");
+    if (!sha) {
+        return;
+    }
+
+    repo = sanitize_repo_url(ctx->repo);
+    if (repo) {
+        snprintf(sha_short, sizeof(sha_short), "%.7s", sha);
+        cmt_gauge_set(ctx->cmt_info, cfl_time_now(), 1.0, 2,
+                      (char *[]) {sha_short, repo});
+        flb_sds_destroy(repo);
+    }
+    flb_sds_destroy(sha);
+}
+#endif
 
 /**
  * Thread function to perform reload
@@ -806,6 +863,17 @@ static void *do_reload(void *data)
 }
 
 /**
+ * Go back to the config path in use before a reload that did not happen
+ */
+static void cancel_reload(struct flb_in_git_config *ctx, struct flb_config *config)
+{
+    flb_sds_destroy(config->conf_path_file);
+    config->conf_path_file = ctx->previous_conf_path;
+    ctx->previous_conf_path = NULL;
+    ctx->reload_requested = FLB_FALSE;
+}
+
+/**
  * Execute configuration reload
  */
 static int execute_reload(struct flb_in_git_config *ctx, flb_sds_t cfg_path)
@@ -843,15 +911,15 @@ static int execute_reload(struct flb_in_git_config *ctx, flb_sds_t cfg_path)
     flb->config->enable_hot_reload = FLB_TRUE;
     flb->config->hot_reload_succeeded = FLB_FALSE;
 
-    if (flb->config->conf_path_file) {
-        flb_sds_destroy(flb->config->conf_path_file);
-    }
-    flb->config->conf_path_file = reload->cfg_path;
+    /*
+     * The reload clears this flag if it refuses the new config. Otherwise it
+     * ends this context, so the flag is still set whenever that is not the case.
+     */
+    flb->config->hot_reloading = FLB_TRUE;
+    ctx->reload_requested = FLB_TRUE;
 
-    /* Pause collector during reload */
-    if (ctx->coll_fd > 0) {
-        flb_input_collector_pause(ctx->coll_fd, ctx->ins);
-    }
+    ctx->previous_conf_path = flb->config->conf_path_file;
+    flb->config->conf_path_file = reload->cfg_path;
 
 #ifdef _WIN32
     thread = CreateThread(NULL, 0, do_reload, reload, 0, NULL);
@@ -884,11 +952,8 @@ static int execute_reload(struct flb_in_git_config *ctx, flb_sds_t cfg_path)
     return 0;
 
 thread_error:
-    if (ctx->coll_fd > 0) {
-        flb_input_collector_resume(ctx->coll_fd, ctx->ins);
-    }
-
-    flb_sds_destroy(reload->cfg_path);
+    flb->config->hot_reloading = FLB_FALSE;
+    cancel_reload(ctx, flb->config);
     flb_free(reload);
     return -1;
 }
@@ -901,6 +966,7 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
 {
     struct flb_in_git_config *ctx = in_context;
     flb_sds_t remote_sha = NULL;
+    flb_sds_t failed_sha;
     flb_sds_t config_content = NULL;
     flb_sds_t sha_config_path = NULL;
     flb_sds_t sanitized_repo = NULL;
@@ -909,13 +975,27 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
 #ifdef FLB_HAVE_METRICS
     char *name;
     uint64_t ts;
-    char sha_short[8];
 #endif
 
 #ifdef FLB_HAVE_METRICS
     name = (char *) flb_input_name(ctx->ins);
     ts = cfl_time_now();
 #endif
+
+    if (ctx->reload_requested) {
+        if (config->hot_reloading == FLB_TRUE) {
+            return 0;
+        }
+        /* The reload was refused, so the agent still runs the previous config */
+        cancel_reload(ctx, config);
+        if (config_ref_exists(ctx, "new")) {
+            config_rollback(ctx);
+        }
+        ctx->resume_time = time(NULL) + REFUSED_RELOAD_WAIT;
+    }
+    if (time(NULL) < ctx->resume_time) {
+        return 0;
+    }
 
     /* If we have a pending reload from startup, trigger it now */
     if (ctx->pending_reload_config) {
@@ -931,6 +1011,9 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
 
     /* Commit previous config if reload succeeded */
     commit_if_reloaded(ctx);
+#ifdef FLB_HAVE_METRICS
+    update_info_metric(ctx);
+#endif
 
     sanitized_repo = sanitize_repo_url(ctx->repo);
     flb_plg_debug(ctx->ins, "polling repository %s (ref: %s)",
@@ -955,7 +1038,7 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
 #endif
 
     /* Get current SHA from cur.ref */
-    flb_sds_t current_sha = get_current_sha(ctx);
+    flb_sds_t current_sha = get_ref_sha(ctx, "cur");
 
     flb_plg_debug(ctx->ins, "remote SHA: %.7s, current SHA: %s",
                   remote_sha, current_sha ? current_sha : "(none)");
@@ -969,6 +1052,23 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
             flb_sds_destroy(sanitized_repo);
         }
         return 0;
+    }
+
+    failed_sha = get_ref_sha(ctx, "failed");
+    if (failed_sha && flb_sds_cmp(failed_sha, remote_sha, flb_sds_len(remote_sha)) == 0) {
+        flb_plg_debug(ctx->ins, "commit %.7s could not be loaded before, skipping it", remote_sha);
+        flb_sds_destroy(failed_sha);
+        if (current_sha) {
+            flb_sds_destroy(current_sha);
+        }
+        flb_sds_destroy(remote_sha);
+        if (sanitized_repo) {
+            flb_sds_destroy(sanitized_repo);
+        }
+        return 0;
+    }
+    if (failed_sha) {
+        flb_sds_destroy(failed_sha);
     }
 
     flb_plg_info(ctx->ins, "new commit detected: %.7s (previous: %s)",
@@ -1055,12 +1155,6 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
 
 #ifdef FLB_HAVE_METRICS
     cmt_gauge_set(ctx->cmt_last_reload_timestamp, ts, (double)(ts / 1000000000), 1, (char *[]) {name});
-    flb_sds_t metric_sha = get_current_sha(ctx);
-    if (metric_sha) {
-        snprintf(sha_short, sizeof(sha_short), "%.7s", metric_sha);
-        cmt_gauge_set(ctx->cmt_info, ts, 1.0, 2, (char *[]) {sha_short, ctx->repo});
-        flb_sds_destroy(metric_sha);
-    }
 #endif
 
     flb_sds_destroy(sha_config_path);
@@ -1068,6 +1162,23 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
     if (sanitized_repo) {
         flb_sds_destroy(sanitized_repo);
     }
+    return 0;
+}
+
+/**
+ * Collector callback - commit the config soon after the reload. Until then a
+ * restart of the agent looks the same as a config that made it exit.
+ */
+static int cb_git_config_commit(struct flb_input_instance *ins,
+                                struct flb_config *config, void *in_context)
+{
+    struct flb_in_git_config *ctx = in_context;
+
+    commit_if_reloaded(ctx);
+    if (!config_ref_exists(ctx, "new")) {
+        flb_input_collector_pause(ctx->commit_coll_fd, ins);
+    }
+
     return 0;
 }
 
@@ -1103,6 +1214,122 @@ static int is_git_config(struct flb_in_git_config *ctx, struct flb_config *confi
 }
 
 /**
+ * Describe where the saved state comes from, leaving out credentials so that
+ * they are not stored and can be rotated without fetching again
+ */
+static flb_sds_t get_config_source(struct flb_in_git_config *ctx)
+{
+    flb_sds_t source;
+    const char *credentials;
+    const char *rest = ctx->repo;
+    size_t len;
+    int prefix = 0;
+
+    len = find_url_credentials(ctx->repo, &credentials);
+    if (len > 0) {
+        prefix = credentials - ctx->repo;
+        rest = credentials + len + 1;
+    }
+
+    source = flb_sds_create_size(PATH_MAX);
+    if (!source) {
+        return NULL;
+    }
+
+    if (flb_sds_printf(&source, "repo: %.*s%s\nref: %s\npath: %s\n",
+                       prefix, ctx->repo, rest, ctx->ref, ctx->path) == NULL) {
+        flb_sds_destroy(source);
+        return NULL;
+    }
+
+    return source;
+}
+
+/**
+ * Forget the saved configs and references
+ */
+static void reset_saved_state(struct flb_in_git_config *ctx)
+{
+    const char *refs[] = {"cur", "new", "old", "failed", NULL};
+    flb_sds_t path;
+    int i;
+
+    for (i = 0; refs[i] != NULL; i++) {
+        path = config_deref(ctx, refs[i]);
+        if (path) {
+            remove(path);
+            flb_sds_destroy(path);
+        }
+
+        path = config_ref_filename(ctx, refs[i]);
+        if (path) {
+            remove(path);
+            flb_sds_destroy(path);
+        }
+    }
+}
+
+/**
+ * Discard the saved state if it was created for another repo, ref or path.
+ * State without a recorded source comes from an older version and is discarded
+ * too, as there is no way to know what it was created for.
+ */
+static int check_saved_source(struct flb_in_git_config *ctx)
+{
+    flb_sds_t source;
+    flb_sds_t filename;
+    flb_sds_t saved = NULL;
+    FILE *fp;
+    int ret = -1;
+
+    source = get_config_source(ctx);
+    if (!source) {
+        return -1;
+    }
+
+    filename = flb_sds_create_size(PATH_MAX);
+    if (!filename ||
+        flb_sds_printf(&filename, "%s%csource", ctx->configs_path, FLB_DIRCHAR) == NULL) {
+        goto cleanup;
+    }
+
+    saved = flb_file_read(filename);
+    if (saved && flb_sds_cmp(saved, source, flb_sds_len(source)) == 0) {
+        ret = 0;
+        goto cleanup;
+    }
+
+    if (config_ref_exists(ctx, "cur") || config_ref_exists(ctx, "new") ||
+        config_ref_exists(ctx, "old")) {
+        flb_plg_info(ctx->ins, "repo, ref or path changed, discarding the saved config");
+    }
+    reset_saved_state(ctx);
+
+    /* Record the source last: if this is interrupted the next start repeats it */
+    fp = fopen(filename, "wb");
+    if (!fp) {
+        flb_errno();
+        goto cleanup;
+    }
+    if (fwrite(source, 1, flb_sds_len(source), fp) == flb_sds_len(source)) {
+        ret = 0;
+    }
+    if (fclose(fp) != 0) {
+        ret = -1;
+    }
+
+cleanup:
+    if (saved) {
+        flb_sds_destroy(saved);
+    }
+    if (filename) {
+        flb_sds_destroy(filename);
+    }
+    flb_sds_destroy(source);
+    return ret;
+}
+
+/**
  * Check if we need to load existing config from cur.ref on startup
  * Returns the config path to load, or NULL if none found
  */
@@ -1122,14 +1349,15 @@ static flb_sds_t check_existing_config(struct flb_in_git_config *ctx)
         return NULL;
     }
 
-    /* Find current config (priority: cur > new > old) */
+    /*
+     * A config is committed once the agent runs it, so one that is still new
+     * made the agent exit. Loading it again would do the same on every start.
+     */
+    if (config_ref_exists(ctx, "new")) {
+        config_rollback(ctx);
+    }
+
     config_path = config_deref(ctx, "cur");
-    if (!config_path) {
-        config_path = config_deref(ctx, "new");
-    }
-    if (!config_path) {
-        config_path = config_deref(ctx, "old");
-    }
 
     if (config_path) {
         flb_plg_info(ctx->ins, "found existing git config to load on startup: %s", config_path);
@@ -1148,10 +1376,7 @@ static int cb_git_config_init(struct flb_input_instance *ins,
 {
     struct flb_in_git_config *ctx;
     int ret;
-#ifdef FLB_HAVE_METRICS
-    char sha_short[8];
-    uint64_t ts;
-#endif
+    int from_git;
 
     ctx = flb_calloc(1, sizeof(struct flb_in_git_config));
     if (!ctx) {
@@ -1281,8 +1506,19 @@ static int cb_git_config_init(struct flb_input_instance *ins,
         return -1;
     }
 
+    /*
+     * After a hot reload the agent runs the config from the repository, which
+     * was already checked when the startup config was loaded.
+     */
+    from_git = is_git_config(ctx, config);
+    if (!from_git && check_saved_source(ctx) != 0) {
+        flb_plg_warn(ins, "could not record the config source in %s, "
+                     "the config will be fetched again on the next start",
+                     ctx->configs_path);
+    }
+
     /* Check current SHA from cur.ref */
-    flb_sds_t current_sha = get_current_sha(ctx);
+    flb_sds_t current_sha = get_ref_sha(ctx, "cur");
     if (current_sha) {
         flb_plg_info(ins, "loaded previous SHA from cur.ref: %.7s", current_sha);
         flb_sds_destroy(current_sha);
@@ -1296,8 +1532,10 @@ static int cb_git_config_init(struct flb_input_instance *ins,
     /* Check if we have an existing config from previous run */
     ctx->pending_reload_config = check_existing_config(ctx);
 
-    /* Create header file from startup config (preserves all customs)
-     * Only if it doesn't already exist from a previous run
+    /*
+     * Create header file from startup config (preserves all customs). Update it
+     * on every start, so changes to the startup config are not undone by the
+     * reload. A config from the repository has no customs to copy.
      */
     flb_sds_t header_path = get_header_path(ctx);
     if (header_path) {
@@ -1306,7 +1544,7 @@ static int cb_git_config_init(struct flb_input_instance *ins,
 #else
         int header_exists = (access(header_path, F_OK) == 0);
 #endif
-        if (!header_exists) {
+        if (!header_exists || !from_git) {
             if (!config || !config->conf_path_file) {
                 flb_plg_error(ins, "no startup config path available for header creation");
                 flb_sds_destroy(header_path);
@@ -1326,7 +1564,10 @@ static int cb_git_config_init(struct flb_input_instance *ins,
 
             flb_plg_info(ins, "creating header file from startup config: %s", config->conf_path_file);
             ret = create_header_file(ctx, config->conf_path_file);
-            if (ret != FLB_TRUE) {
+            if (ret != FLB_TRUE && header_exists) {
+                flb_plg_warn(ins, "keeping the existing header file: %s", header_path);
+            }
+            else if (ret != FLB_TRUE) {
                 flb_plg_error(ins, "failed to create header file (customs section required in startup config)");
                 flb_sds_destroy(header_path);
                 if (ctx->git_ctx) {
@@ -1380,13 +1621,7 @@ static int cb_git_config_init(struct flb_input_instance *ins,
                                      "Git config plugin info",
                                      2, (char *[]) {"sha", "repo"});
 
-    flb_sds_t metric_sha = get_current_sha(ctx);
-    if (metric_sha) {
-        ts = cfl_time_now();
-        snprintf(sha_short, sizeof(sha_short), "%.7s", metric_sha);
-        cmt_gauge_set(ctx->cmt_info, ts, 1.0, 2, (char *[]) {sha_short, ctx->repo});
-        flb_sds_destroy(metric_sha);
-    }
+    update_info_metric(ctx);
 #endif
 
     /* Create collector */
@@ -1399,6 +1634,15 @@ static int cb_git_config_init(struct flb_input_instance *ins,
         flb_git_ctx_destroy(ctx->git_ctx);
         flb_free(ctx);
         return -1;
+    }
+
+    if (from_git && config_ref_exists(ctx, "new")) {
+        ctx->commit_coll_fd = flb_input_set_collector_time(ins,
+                                                           cb_git_config_commit,
+                                                           1, 0, config);
+        if (ctx->commit_coll_fd == -1) {
+            flb_plg_warn(ins, "the config will be committed at the next poll");
+        }
     }
 
     flb_plg_info(ins, "git_config plugin started, polling every %d seconds", ctx->poll_interval);
@@ -1417,8 +1661,15 @@ static int cb_git_config_exit(void *data, struct flb_config *config)
         return 0;
     }
 
+    /* The agent can be stopped before the first poll after a reload */
+    commit_if_reloaded(ctx);
+
     if (ctx->pending_reload_config) {
         flb_sds_destroy(ctx->pending_reload_config);
+    }
+
+    if (ctx->previous_conf_path) {
+        flb_sds_destroy(ctx->previous_conf_path);
     }
 
     if (ctx->git_repo_path) {

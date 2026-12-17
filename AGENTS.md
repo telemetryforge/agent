@@ -83,10 +83,10 @@ in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
   waits for expected callback results and synchronized counters over fixed
   sleeps, arbitrary timeout increases or disabling tests. Preserve assertions.
 - Always build any change that could affect Windows natively in an isolated local
-  Windows VM, with the workflow's Visual Studio version, vcpkg triplet and
-  features, before reporting it as verified. Use the VM defined in
-  [dev/windows](dev/windows/README.md), which also lists how it can differ from
-  the CI runner. This covers shared sources, headers, CMake files and
+  Windows VM, with the workflow's vcpkg triplet and features, before reporting it
+  as verified. Use the VM defined in [dev/windows](dev/windows/README.md), and
+  report a different Visual Studio version: that page lists how the VM can differ
+  from the CI runner. This covers shared sources, headers, CMake files and
   upstream syncs, not only Windows-specific code. If no VM is usable, say so and
   ask; do not leave it to CI silently. A focused test build is not proof
   of a production Release build: verify default IPO, package generation and

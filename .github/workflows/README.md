@@ -17,6 +17,7 @@ This directory contains the GitHub Actions workflows and reusable actions for th
     - [Branch Build and Test](#branch-build-and-test)
     - [Release](#release)
     - [Unit Tests](#unit-tests)
+    - [Integration Tests](#integration-tests)
     - [Lint PRs](#lint-prs)
     - [Lint Package PRs](#lint-package-prs)
     - [Dependency Review](#dependency-review)
@@ -152,7 +153,7 @@ The main CI/CD pipeline is split across three workflow files based on trigger co
 
 - Issue comments on pull requests
 
-**Purpose:** Allows maintainers to trigger targeted builds from a PR comment using `/build` directives without waiting for full CI.
+**Purpose:** Allows people with write access to trigger targeted builds from a PR comment using `/build` directives without waiting for full CI.
 
 **Jobs:**
 
@@ -259,6 +260,29 @@ reduce runner disk usage while retaining debugging information.
 
 - Coverage reports (HTML, XML, JSON)
 - Test results
+
+### Integration Tests
+
+**File:** [`.github/workflows/pr-integration-tests.yaml`](./pr-integration-tests.yaml)
+
+**Triggers:**
+
+- Pull requests to `main` and `release/**` (except `release/*-lts`) when `source/**`, the workflow file or its script changes
+
+**Purpose:** Runs a selection of the pytest suite in `source/tests/integration`, which comes from upstream, against a build of the agent.
+
+**Jobs:**
+
+1. **integration-tests** - Builds the agent and runs each group of tests twice, the second time with strict Valgrind:
+   - HTTP inputs: the selection that upstream runs in `input-http-pause-tests.yaml`
+   - Plugins: the test harness, the Kubernetes filter, the plugins that only exist in this repository, and other behaviour we have fixed here
+
+**Key Features:**
+
+- Upstream does not run the whole suite in CI and neither does this workflow: some scenarios need plugins that we do not build or are not reliable
+- Add tests for our own plugins under `source/tests/integration/scenarios` and list the scenario in `scripts/run-integration-tests.sh`
+- Agent and Valgrind logs are uploaded when a test fails
+- Run the same tests locally with `./scripts/run-integration-tests.sh`, and set `FLUENT_BIT_BINARY` to use an existing build
 
 ### Lint PRs
 

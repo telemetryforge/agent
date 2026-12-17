@@ -2053,15 +2053,53 @@ static inline int prop_key_check(const char *key, const char *kv, int k_len)
     return -1;
 }
 
+/* Check if a property can be set more than once using plain string values */
+static int property_is_multiple(struct flb_config_map *map, const char *name)
+{
+    while (map && map->name) {
+        if (strcasecmp(map->name, name) == 0) {
+            return (map->flags & FLB_CONFIG_MAP_MULT) != 0 &&
+                   map->type != FLB_CONFIG_MAP_VARIANT;
+        }
+        map++;
+    }
+
+    return FLB_FALSE;
+}
+
 int flb_processor_instance_set_property(struct flb_processor_instance *ins,
                                         const char *k, struct cfl_variant *v)
 {
     int len;
     int ret;
+    size_t i;
+    struct cfl_variant *entry;
     struct flb_kv *kv;
     cfl_sds_t tmp = NULL;
 
     len = strlen(k);
+
+    /*
+     * Options that can be set multiple times also accept a YAML list: register
+     * each element as if the option had been set once per value.
+     */
+    if (v->type == CFL_VARIANT_ARRAY &&
+        property_is_multiple(ins->p->config_map, k) == FLB_TRUE) {
+        for (i = 0; i < v->data.as_array->entry_count; i++) {
+            entry = v->data.as_array->entries[i];
+            if (entry->type != CFL_VARIANT_STRING) {
+                flb_error("[processor] %s: '%s' must be a list of strings",
+                          ins->name, k);
+                return -1;
+            }
+
+            ret = flb_processor_instance_set_property(ins, k, entry);
+            if (ret == -1) {
+                return -1;
+            }
+        }
+        return 0;
+    }
 
     /* Special handling for condition property */
     if (prop_key_check("condition", k, len) == 0) {
@@ -2110,7 +2148,12 @@ int flb_processor_instance_set_property(struct flb_processor_instance *ins,
          * Create the property, we don't pass the value since we will
          * map it directly to avoid an extra memory allocation.
          */
-        kv = flb_kv_item_create(&ins->properties, (char *) k, NULL);
+        if (v->type == CFL_VARIANT_STRING) {
+            kv = flb_kv_item_create(&ins->properties, (char *) k, NULL);
+        }
+        else {
+            kv = flb_kv_item_create_variant(&ins->properties, (char *) k, v);
+        }
 
         if (!kv) {
             if (tmp) {
@@ -2122,12 +2165,6 @@ int flb_processor_instance_set_property(struct flb_processor_instance *ins,
 
         if (v->type == CFL_VARIANT_STRING) {
             kv->val = tmp;
-        }
-        else {
-            /* Hacky workaround: We store the variant address in a char * just to pass
-             * the variant reference to the plugin. After this happens,
-             * kv->val must be set to NULL (done in flb_config_map.c) */
-            kv->val = (void *)v;
         }
     }
 

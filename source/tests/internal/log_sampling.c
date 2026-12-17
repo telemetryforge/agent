@@ -203,6 +203,100 @@ static void test_fixed_window_edge_cases()
     TEST_CHECK(state.current_window_count == 1);
 }
 
+static int count_fixed(struct sampling_state *state, time_t timestamp, int logs)
+{
+    int i;
+    int sampled = 0;
+
+    for (i = 0; i < logs; i++) {
+        sampled += flb_sampling_fixed_window(state, timestamp, 60, 5);
+    }
+
+    return sampled;
+}
+
+static void test_fixed_window_old_records()
+{
+    struct sampling_state state = {0};
+    time_t now = 60000;
+    int i;
+
+    TEST_CHECK(count_fixed(&state, now, 10) == 5);
+
+    /* Each window of a backlog has its own limit */
+    TEST_CHECK(count_fixed(&state, 6000, 10) == 5);
+    TEST_CHECK(count_fixed(&state, 6059, 10) == 0);
+    TEST_CHECK(count_fixed(&state, 6060, 10) == 5);
+
+    /* Reading a backlog does not reset the limit for new records */
+    for (i = 0; i < 10; i++) {
+        count_fixed(&state, 12000 + i, 1);
+        TEST_CHECK(count_fixed(&state, now, 1) == 0);
+    }
+
+    /* A late record counts towards the window it belongs to */
+    TEST_CHECK(count_fixed(&state, now + 60, 1) == 1);
+    TEST_CHECK(count_fixed(&state, now + 59, 1) == 0);
+    TEST_CHECK(count_fixed(&state, now + 60, 10) == 4);
+}
+
+static void test_sliding_window_old_records()
+{
+    struct sampling_state state = {0};
+    int i;
+
+    state.bucket_count = 10;
+    state.buckets = flb_calloc(state.bucket_count, sizeof(*state.buckets));
+    state.past_buckets = flb_calloc(state.bucket_count, sizeof(*state.buckets));
+    TEST_CHECK(state.buckets != NULL && state.past_buckets != NULL);
+
+    for (i = 0; i < 5; i++) {
+        TEST_CHECK(flb_sampling_sliding_window(&state, 60000, 10, 5) == FLB_TRUE);
+    }
+
+    /* Slightly out of order: still limited by the records around it */
+    TEST_CHECK(flb_sampling_sliding_window(&state, 59995, 10, 5) == FLB_FALSE);
+
+    /* A backlog has its own limit */
+    for (i = 0; i < 10; i++) {
+        TEST_CHECK(flb_sampling_sliding_window(&state, 6000, 10, 5) == (i < 5));
+    }
+
+    /* Reading it does not reset the limit for new records */
+    for (i = 0; i < 5; i++) {
+        TEST_CHECK(flb_sampling_sliding_window(&state, 12000 + i, 10, 5) == FLB_TRUE);
+        TEST_CHECK(flb_sampling_sliding_window(&state, 60000 + i, 10, 5) == FLB_FALSE);
+    }
+
+    /* Logs on both sides of the limit between the two share one limit */
+    for (i = 0; i < 3; i++) {
+        TEST_CHECK(flb_sampling_sliding_window(&state, 70000, 10, 5) == FLB_TRUE);
+        TEST_CHECK(flb_sampling_sliding_window(&state, 69991, 10, 5) == (i < 2));
+    }
+    for (i = 0; i < 10; i++) {
+        /* Two of the logs above are less than a window away */
+        TEST_CHECK(flb_sampling_sliding_window(&state, 69990, 10, 5) == (i < 3));
+    }
+
+    flb_free(state.buckets);
+    flb_free(state.past_buckets);
+}
+
+/* Old records must not need the second set of buckets */
+static void test_sliding_window_old_record_without_past_buckets()
+{
+    struct sampling_state state = {0};
+
+    state.bucket_count = 10;
+    state.buckets = flb_calloc(state.bucket_count, sizeof(*state.buckets));
+    TEST_ASSERT(state.buckets != NULL);
+
+    TEST_CHECK(flb_sampling_sliding_window(&state, 60000, 10, 5) == FLB_TRUE);
+    TEST_CHECK(flb_sampling_sliding_window(&state, 6000, 10, 5) == FLB_TRUE);
+
+    flb_free(state.buckets);
+}
+
 static void test_sliding_window_edge_cases()
 {
     struct sampling_state state = {0};
@@ -231,11 +325,37 @@ static void test_sliding_window_edge_cases()
     flb_free(state.buckets);
 }
 
+static void test_sliding_window_steady_rate()
+{
+    struct sampling_state state = {0};
+    int window_size = 5;
+    time_t start = 1000;
+    int i;
+
+    state.bucket_count = window_size;
+    state.buckets = flb_calloc(state.bucket_count, sizeof(*state.buckets));
+    TEST_CHECK(state.buckets != NULL);
+
+    /* One log per second never exceeds five logs in five seconds */
+    for (i = 0; i < window_size * 4; i++) {
+        TEST_CHECK(flb_sampling_sliding_window(&state, start + i, window_size,
+                                               window_size) == FLB_TRUE);
+        TEST_MSG("log dropped after %d seconds", i);
+    }
+
+    flb_free(state.buckets);
+}
+
 TEST_LIST = {
     { "fixed_window_basic", test_fixed_window_basic },
     { "sliding_window_basic", test_sliding_window_basic },
     { "exponential_decay_basic", test_exponential_decay_basic },
     { "fixed_window_edge_cases", test_fixed_window_edge_cases },
+    { "fixed_window_old_records", test_fixed_window_old_records },
+    { "sliding_window_old_records", test_sliding_window_old_records },
+    { "sliding_window_old_record_without_past_buckets",
+      test_sliding_window_old_record_without_past_buckets },
     { "sliding_window_edge_cases", test_sliding_window_edge_cases },
+    { "sliding_window_steady_rate", test_sliding_window_steady_rate },
     { 0 }
 };

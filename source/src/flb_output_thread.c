@@ -59,6 +59,21 @@ static void cb_thread_sched_timer(struct flb_config *ctx, void *data)
     flb_upstream_conn_timeouts(&ins->upstreams);
 }
 
+/*
+ * The grace period is over when a worker is told to stop, so do not wait for
+ * servers that do not answer. The chunks are handled as any failed delivery.
+ */
+static void abort_requests(struct flb_out_thread_instance *th_ins, int thread_id)
+{
+    int count;
+
+    count = flb_upstream_conn_abort_busy(&th_ins->upstreams);
+    if (count > 0) {
+        flb_plg_warn(th_ins->ins, "thread worker #%i aborted %i request(s) still "
+                     "in progress after the grace period", thread_id, count);
+    }
+}
+
 static inline int handle_output_event(struct flb_config *config,
                                       int ch_parent, flb_pipefd_t fd)
 {
@@ -274,6 +289,11 @@ static void output_thread(void *data)
                  * thread or threaded by some output plugin.
                  */
                 flb_sched_event_handler(sched->config, event);
+
+                /* Requests that could not be aborted before, or were just made */
+                if (stopping == FLB_TRUE) {
+                    abort_requests(th_ins, thread_id);
+                }
             }
             else if (event->type & FLB_ENGINE_EV_SCHED_CORO) {
                 /*
@@ -300,6 +320,7 @@ static void output_thread(void *data)
                     stopping = FLB_TRUE;
                     flb_plg_info(th_ins->ins, "thread worker #%i stopping...",
                                  thread_id);
+                    abort_requests(th_ins, thread_id);
                     continue;
                 }
                 else {

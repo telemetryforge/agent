@@ -1414,10 +1414,9 @@ static int configure_plugins_type(struct flb_config *config, struct flb_cf *cf, 
                         /* Array of objects/kvlists - this is a VARIANT property */
                         /* Add to ins->properties as a variant pointer for config map to find */
                         struct flb_filter_instance *f_ins = (struct flb_filter_instance *)ins;
-                        struct flb_kv *kv_prop = flb_kv_item_create(&f_ins->properties, kv->key, NULL);
+                        struct flb_kv *kv_prop = flb_kv_item_create_variant(&f_ins->properties,
+                                                                            kv->key, kv->val);
                         if (kv_prop) {
-                            /* Store the variant pointer as the "value" */
-                            kv_prop->val = (char *)kv->val;
                             ret = 0;
                         } else {
                             ret = -1;

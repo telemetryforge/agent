@@ -44,9 +44,13 @@ struct flb_in_git_config {
 
     /* State tracking */
     flb_sds_t pending_reload_config;  /* Config to reload on first collect */
+    time_t resume_time;               /* Do not poll before this time */
+    int reload_requested;             /* Set until the reload ends this context or is refused */
+    flb_sds_t previous_conf_path;     /* Config in use when the reload was requested */
 
     /* Collector */
     int coll_fd;
+    int commit_coll_fd;
 
     /* Metrics */
     struct cmt_gauge *cmt_last_poll_timestamp;
