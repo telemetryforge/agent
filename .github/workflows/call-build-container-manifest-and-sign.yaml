@@ -61,7 +61,7 @@ jobs:
         run: |
           sanitised_image_base=$(echo "${{ inputs.image-base }}" | tr '/:' '__')
           echo "sanitised_image_base=${sanitised_image_base}"
-          echo "sanitised_image_base=${sanitised_image_base}" >> $GITHUB_OUTPUT
+          echo "sanitised_image_base=${sanitised_image_base}" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Download digests for all architectures of ${{ steps.output-name.outputs.sanitised_image_base }}
@@ -83,9 +83,18 @@ jobs:
 
       - name: Create production manifest
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ inputs.image-base }}@sha256:%s ' *)
+          set -euo pipefail
+          : "${DOCKER_METADATA_OUTPUT_JSON:?}" "${IMAGE_BASE:?}"
+          tag_args=$(jq -er '.tags[] | ("-t", .)' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          mapfile -t tags <<< "$tag_args"
+          images=()
+          for digest in *; do
+            images+=("$IMAGE_BASE@sha256:$digest")
+          done
+          docker buildx imagetools create "${tags[@]}" "${images[@]}"
         shell: bash
+        env:
+          IMAGE_BASE: ${{ inputs.image-base }}
         working-directory: digests/
 
       - name: Inspect image
@@ -106,6 +115,8 @@ jobs:
       - build-container-images-manifest
     env:
       IMAGE: ${{ inputs.image-base }}:${{ needs.build-container-images-manifest.outputs.version }}
+      # A step condition cannot see the step's own env, so it checks this instead
+      HAS_COSIGN_KEY: ${{ secrets.cosign_private_key != '' }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -123,8 +134,9 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign image with a key if defined
-        if: ${{ env.COSIGN_PRIVATE_KEY }}
-        # Ensure we move on to OIDC signing as well
+        id: sign-key
+        if: ${{ env.HAS_COSIGN_KEY == 'true' }}
+        # Ensure we move on to OIDC signing as well, the last step fails the job afterwards
         continue-on-error: true
         run: |
           cosign sign --yes --recursive --key env://COSIGN_PRIVATE_KEY "$IMAGE"
@@ -139,7 +151,19 @@ jobs:
         # sigstore community Rekor transparency log.
         #
         # We use recursive signing on the manifest to cover all the images.
+        id: sign-oidc
         continue-on-error: true
         run: |
           cosign sign --yes --recursive "$IMAGE"
         shell: bash
+
+      - name: Fail if signing failed
+        # Both signing steps run before this so that one failure does not hide the other
+        if: ${{ steps.sign-key.outcome == 'failure' || steps.sign-oidc.outcome == 'failure' }}
+        run: |
+          echo "::error::Signing $IMAGE failed (key: $KEY_OUTCOME, OIDC: $OIDC_OUTCOME)"
+          exit 1
+        shell: bash
+        env:
+          KEY_OUTCOME: ${{ steps.sign-key.outcome }}
+          OIDC_OUTCOME: ${{ steps.sign-oidc.outcome }}

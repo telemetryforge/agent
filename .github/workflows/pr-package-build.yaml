@@ -102,6 +102,8 @@ jobs:
     name: PR - Package tests complete
     if: always()
     needs:
+      # Not in allowed-skips: when it fails every other job is skipped
+      - get-meta
       - build-linux
       - build-windows
       - build-macos

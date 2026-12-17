@@ -100,7 +100,7 @@ in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 
 ### Checking upstream before writing fixes
 
-Before writing any patch — test fixes, source bug fixes, or build changes —
+Before writing any patch (test fixes, source bug fixes, or build changes),
 check whether upstream has already resolved the issue:
 
 1. Fetch the upstream remote: `git fetch upstream master --no-tags -q`

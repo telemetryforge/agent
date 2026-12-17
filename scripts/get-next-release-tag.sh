@@ -4,37 +4,68 @@
 #
 # Required environment variables:
 #   BRANCH - Branch to release: "main" uses vYY.M.W, others the next number after the last tag
-#   SHA - The commit to release
-#   TAG_PREFIX - Glob for the existing tags of a branch that is not main, e.g. "v26.4*"
+#   SHA - The commit to release, or "none" to only work out the tag, e.g. for the next version
+#   TAG_PREFIX - Series of the tags of a branch that is not main, e.g. "v26.4" or "v26.4*"
 #
 # Optional environment variables:
 #   ALLOW_REPEAT - Set to "true" to release a commit again, e.g. to refresh the base images
-#   RELEASE_DATE - Use this date instead of today, e.g. 2026-12-21
+#   RELEASE_DATE - Use this date instead of today, e.g. 2026-12-21 or "+7 days"
 set -euo pipefail
 
 BRANCH=${BRANCH:?"ERROR: BRANCH environment variable is required"}
 SHA=${SHA:?"ERROR: SHA environment variable is required"}
 ALLOW_REPEAT=${ALLOW_REPEAT:-false}
-RELEASE_DATE=${RELEASE_DATE:-$(date +%F)}
+RELEASE_DATE=$(date -d "${RELEASE_DATE:-today}" +%F)
+
+# Print the release tags (vX.Y.Z) of the given tag list arguments, oldest first.
+# The pattern of git only narrows the list: "v25.10.*" also matches "v25.10.1-rc1".
+release_tags() {
+	local series_regex=$1
+	shift
+	git tag --list --sort=version:refname "$@" | grep -E "^${series_regex}\.[0-9]+$" || true
+}
 
 if [[ "$BRANCH" == "main" ]]; then
-	TAG_PREFIX='v*'
+	SERIES_REGEX='v[0-9]+\.[0-9]+'
+	TAG_PATTERN='v*'
+	# An LTS release can tag the commit that main is at too. The series of the LTS branches
+	# are not main releases any more, so do not count their tags.
+	LTS_SERIES=$(git for-each-ref --format='%(refname:lstrip=-1)' 'refs/heads/release/*-lts' 'refs/remotes/*/release/*-lts' |
+		sed -n 's/^\([0-9]*\.[0-9]*\)-lts$/v\1/p' | paste -sd' ')
 else
 	TAG_PREFIX=${TAG_PREFIX:?"ERROR: TAG_PREFIX environment variable is required"}
-fi
-
-RELEASED_AS=$(git tag --points-at "$SHA" --list "$TAG_PREFIX" --sort=version:refname | paste -sd' ')
-if [[ -n "$RELEASED_AS" ]]; then
-	MESSAGE="Commit $SHA of $BRANCH was already released as: $RELEASED_AS. No newer commit has passed its tests."
-	if [[ "$BRANCH" == "main" && "$ALLOW_REPEAT" != "true" ]]; then
-		echo "::error::$MESSAGE Fix the build, or run this by hand with allow-repeat to release it again."
+	# Accept "v26.4", "v26.4." and "v26.4*" for the series v26.4, but not "v26.40"
+	SERIES=${TAG_PREFIX%\*}
+	SERIES=${SERIES%.}
+	if [[ ! "$SERIES" =~ ^v[0-9]+\.[0-9]+$ ]]; then
+		echo "ERROR: TAG_PREFIX must name a series like v26.4, not '$TAG_PREFIX'" >&2
 		exit 1
 	fi
-	echo "::warning::$MESSAGE"
+	SERIES_REGEX=${SERIES//./\\.}
+	TAG_PATTERN="$SERIES.*"
+	LTS_SERIES=""
+fi
+
+if [[ "$SHA" != "none" ]]; then
+	RELEASED_AS=""
+	for TAG in $(release_tags "$SERIES_REGEX" --points-at "$SHA" "$TAG_PATTERN"); do
+		if [[ " $LTS_SERIES " != *" ${TAG%.*} "* ]]; then
+			RELEASED_AS="${RELEASED_AS:+$RELEASED_AS }$TAG"
+		fi
+	done
+	if [[ -n "$RELEASED_AS" ]]; then
+		MESSAGE="Commit $SHA of $BRANCH was already released as: $RELEASED_AS. No newer commit has passed its tests."
+		if [[ "$BRANCH" == "main" && "$ALLOW_REPEAT" != "true" ]]; then
+			echo "::error::$MESSAGE Fix the build, or run this by hand with allow-repeat to release it again."
+			exit 1
+		fi
+		echo "::warning::$MESSAGE"
+	fi
 fi
 
 if [[ "$BRANCH" == "main" ]]; then
-	# Format: vYY.M.W, for the Monday of this week as a scheduled run can start a day late
+	# Format: vYY.M.W, for the Monday of this week as a scheduled run can start a day late.
+	# W is the week of the month of that Monday, so a month with five Mondays has a fifth release.
 	DAYS_SINCE_MONDAY=$(($(date -d "$RELEASE_DATE" +%u) - 1))
 	MONDAY=$(date -d "$RELEASE_DATE - $DAYS_SINCE_MONDAY days" +%F)
 	SERIES=$(date -d "$MONDAY" +v%y.%-m)
@@ -44,12 +75,12 @@ if [[ "$BRANCH" == "main" ]]; then
 		NUMBER=$((NUMBER + 1))
 	done
 else
-	LAST_TAG=$(git tag --list "$TAG_PREFIX" --sort=-version:refname | head -n 1)
+	# tail reads all of its input, unlike head which can make git fail with SIGPIPE
+	LAST_TAG=$(release_tags "$SERIES_REGEX" "$TAG_PATTERN" | tail -n 1)
 	if [[ ! "$LAST_TAG" =~ ^(v[0-9]+\.[0-9]+)\.([0-9]+)$ ]]; then
 		echo "ERROR: no usable last tag for '$TAG_PREFIX': '$LAST_TAG'" >&2
 		exit 1
 	fi
-	SERIES=${BASH_REMATCH[1]}
 	NUMBER=$((BASH_REMATCH[2] + 1))
 fi
 

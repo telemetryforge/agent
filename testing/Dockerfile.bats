@@ -19,6 +19,8 @@ RUN if ! command -v git &>/dev/null; then \
             microdnf install -y git; \
         elif command -v dnf &>/dev/null; then \
             dnf install -y git; \
+        elif command -v tdnf &>/dev/null; then \
+            tdnf install -y git; \
         elif command -v apk &>/dev/null; then \
             apk add --no-cache git; \
         elif command -v zypper &>/dev/null; then \

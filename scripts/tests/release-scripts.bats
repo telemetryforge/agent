@@ -5,7 +5,7 @@ setup() {
 	SCRIPTS=$(cd "$BATS_TEST_DIRNAME/.." && pwd)
 	REPO=$BATS_TEST_TMPDIR/repo
 	git init -q "$REPO"
-	cd "$REPO"
+	cd "$REPO" || exit
 	git config user.name Test
 	git config user.email test@example.com
 	git config commit.gpgsign false
@@ -59,6 +59,46 @@ next_tag() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"::warning::"* ]]
 	[[ "$output" == *" is v26.4.11" ]]
+}
+
+@test "an LTS series does not take the tags of a longer one" {
+	git tag v25.10.31
+	git tag v25.100.1
+	git tag v25.10.32-rc1
+	BRANCH=release/25.10-lts TAG_PREFIX='v25.10*' next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v25.10.32" ]]
+}
+
+@test "the next LTS tag is found among many tags" {
+	# More tags than fit into a pipe, so a reader that stops early makes git fail with SIGPIPE
+	sha=$(git rev-parse HEAD)
+	for number in $(seq 1 20000); do
+		echo "$sha refs/tags/v26.4.$number"
+	done >.git/packed-refs
+	git commit -q --allow-empty -m second
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.4.20001" ]]
+}
+
+@test "an LTS tag on the same commit does not block a release of main" {
+	git branch release/26.4-lts
+	git tag v26.4.12
+	next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.12.3" ]]
+}
+
+@test "the version after a release of main is the next Monday, which can be the fifth of a month" {
+	git tag v26.11.4
+	SHA=none RELEASE_DATE="2026-11-23 +7 days" run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.11.5" ]]
+	# The workflow that sets that version must use the same scheme as the releases
+	run grep -c 'scripts/get-next-release-tag.sh' "$SCRIPTS/../.github/workflows/release-update-version.yaml"
+	[ "$output" -ge 1 ]
 }
 
 # Create a package whose agent contains the given text

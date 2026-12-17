@@ -15,6 +15,8 @@ on:
       - build-config.json
       - cosign.pub
       - scripts/setup-code.sh
+      # The images include the licenses
+      - licenses/**
 
       # This workflow and its nested reusable workflow dependency chain
       - .github/workflows/pr-container-build.yaml
@@ -99,6 +101,8 @@ jobs:
     # We use this to always run even if a previous job fails or is skipped (which we check for)
     if: always()
     needs:
+      # A failed metadata job skips every other job, so it must be checked too
+      - get-meta
       - build-image
       - test-containers
       # Add additional jobs here as required that must complete

@@ -135,6 +135,8 @@ jobs:
       - build-linux
       - build-windows
       - build-macos
+    # Upload the packages that were built even if another package build failed, but not after a cancel
+    if: ${{ !cancelled() && needs.get-meta.result == 'success' && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -148,6 +150,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
 
       - name: Authenticate with GCP
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -156,8 +160,7 @@ jobs:
           service_account: "terraform-infra@infrastructure-464010.iam.gserviceaccount.com"
 
       - name: Sign packages
-        # Ignore any failures so we upload anything we do have
-        continue-on-error: true
+        # A signing failure stops the upload so that no unsigned package reaches staging
         uses: ./.github/actions/sign-packages
 
       - name: Upload packages to Google Cloud Storage
@@ -175,6 +178,8 @@ jobs:
     # We use this to always run even if a previous job fails or is skipped (which we check for)
     if: always()
     needs:
+      # A failed metadata job skips every other job, so it must be checked too
+      - get-meta
       - build-linux
       - build-windows
       - build-macos
