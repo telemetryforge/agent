@@ -29,6 +29,8 @@ if (-not ((Test-Path $vswhere) -and (& $vswhere -products * -requires $msvc -pro
 }
 
 if (-not (Test-Path C:\vcpkg\vcpkg.exe)) {
+    # A run that failed half way leaves an incomplete clone
+    if (Test-Path C:\vcpkg) { Remove-Item -Recurse -Force C:\vcpkg }
     & 'C:\Program Files\Git\cmd\git.exe' clone -q https://github.com/microsoft/vcpkg C:\vcpkg
     if ($LASTEXITCODE -ne 0) { throw 'Cloning vcpkg failed' }
     cmd /c 'C:\vcpkg\bootstrap-vcpkg.bat -disableMetrics'

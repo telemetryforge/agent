@@ -92,6 +92,8 @@ Vagrant.configure("2") do |config|
   config.vm.provision "test", type: "shell", run: "never", inline: [
     script("environment.ps1"),
     JOB_ENV,
+    # As in the workflow: LTS branches do not have this test
+    "if (-not (Test-Path C:/agent/source/tests/runtime/in_winevtlog.c)) { Write-Host 'No event log test on this branch'; exit 0 }",
     ci_step("Test Windows event log input")
   ].join("\n")
 end

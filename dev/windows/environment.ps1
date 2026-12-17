@@ -8,7 +8,9 @@ $env:PATH = 'C:\WinFlexBison;C:\ProgramData\chocolatey\bin;C:\Program Files\Git\
 $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'MSVC not found: run "vagrant provision --provision-with tools"' }
-cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" x64 >nul && set" | ForEach-Object {
+$vcvars = cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" x64 >nul && set"
+if ($LASTEXITCODE -ne 0) { throw "vcvarsall.bat failed with exit code $LASTEXITCODE" }
+$vcvars | ForEach-Object {
     $name, $value = $_ -split '=', 2
     if ($name -and $value) { Set-Item -Path "env:$name" -Value $value }
 }
