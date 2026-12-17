@@ -122,7 +122,7 @@ static flb_sds_t config_deref(struct flb_in_git_config *ctx, const char *ref_nam
     return config_path;
 }
 
-/* The agent ignores reloads for up to two seconds after it refused one */
+/* The agent ignores reloads for a short time after it refused one: wait longer than that */
 #define REFUSED_RELOAD_WAIT 3
 
 /* Move a complete file over another one, which stays as it was on failure */
