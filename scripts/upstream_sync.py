@@ -6,12 +6,14 @@ Subcommands:
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_UPSTREAM = "https://github.com/fluent/fluent-bit.git"
@@ -48,9 +50,17 @@ def load_tracking(repo):
     path = os.path.join(repo, "upstream-tracking.json")
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)["branches"]
-    except (OSError, ValueError, KeyError) as exc:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
         raise SyncError(f"cannot read {path}: {exc}")
+    branches = data.get("branches") if isinstance(data, dict) else None
+    if not isinstance(branches, dict):
+        raise SyncError(f"{path} must be an object with a 'branches' object")
+    for name, entry in branches.items():
+        series = entry.get("series") if isinstance(entry, dict) else None
+        if not isinstance(series, str) or not SERIES_RE.match(series):
+            raise SyncError(f"{path}: branch {name} needs a 'series' of the form major.minor")
+    return branches
 
 
 def read_baseline(repo, remote, branch):
@@ -94,7 +104,8 @@ def is_published(tag, api):
     url = f"{api.rstrip('/')}/releases/tags/{tag}"
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
     token = os.environ.get("GH_TOKEN")
-    if token and url.startswith("http"):
+    parsed = urllib.parse.urlparse(url)
+    if token and parsed.scheme == "https" and parsed.hostname == "api.github.com":
         request.add_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(request, timeout=30) as resp:
@@ -107,8 +118,10 @@ def is_published(tag, api):
         if isinstance(exc.reason, FileNotFoundError):
             return False
         raise SyncError(f"release lookup for {tag} failed: {exc.reason}")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise SyncError(f"release lookup for {tag} failed: {exc}")
+    if not isinstance(data, dict):
+        raise SyncError(f"release lookup for {tag} returned unexpected data")
     return not data.get("draft") and not data.get("prerelease")
 
 
@@ -128,6 +141,13 @@ def check_branch(branch, series_text, baseline_text, releases, api, version_arg)
     if baseline[:2] != series:
         raise SyncError(
             f"{branch}: baseline {baseline_text} is not in the chosen series {series_text}"
+        )
+
+    # A 404 only means "not published" if the API works, so the baseline must resolve first
+    if not is_published(baseline_text, api):
+        raise SyncError(
+            f"{branch}: baseline {baseline_text} is not a published release at {api}; "
+            "check UPSTREAM_API and the baseline"
         )
 
     series_change = False

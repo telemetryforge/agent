@@ -48,6 +48,9 @@ new_downstream() {
 		rest=${spec#*:}
 		series=${rest%%:*}
 		baseline=${rest#*:}
+		mkdir -p "$BATS_TEST_TMPDIR/api/releases/tags"
+		[ -e "$BATS_TEST_TMPDIR/api/releases/tags/$baseline" ] ||
+			echo '{"draft": false, "prerelease": false}' >"$BATS_TEST_TMPDIR/api/releases/tags/$baseline"
 		git -C "$origin" checkout -q -B "$branch" main
 		mkdir -p "$origin/source"
 		echo "$baseline" >"$origin/source/oss_version.txt"
@@ -60,6 +63,46 @@ new_downstream() {
 	git clone -q "$origin" "$down"
 	cp "$BATS_TEST_TMPDIR/tracking.json" "$down/upstream-tracking.json"
 	DOWN=$down
+}
+
+teardown() {
+	[ -z "${SERVER_PID:-}" ] || kill "$SERVER_PID" 2>/dev/null || true
+}
+
+# Start a local HTTP API that logs each Authorization header to $BATS_TEST_TMPDIR/auth.log.
+# MODE is "ok" (every release is published) or an HTTP status to answer with. Sets UPSTREAM_API.
+start_api() {
+	cat >"$BATS_TEST_TMPDIR/server.py" <<'PY'
+import http.server, sys
+mode, log, portfile = sys.argv[1:4]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(log, "a") as f:
+            f.write(str(self.headers.get("Authorization")) + "\n")
+        if mode == "ok":
+            body = b'{"draft": false, "prerelease": false}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(int(mode))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+    def log_message(self, *a):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+	python3 "$BATS_TEST_TMPDIR/server.py" "$1" "$BATS_TEST_TMPDIR/auth.log" "$BATS_TEST_TMPDIR/port" &
+	SERVER_PID=$!
+	local i
+	for i in $(seq 1 50); do
+		[ -s "$BATS_TEST_TMPDIR/port" ] && break
+		sleep 0.1
+	done
+	export UPSTREAM_API=http://127.0.0.1:$(cat "$BATS_TEST_TMPDIR/port")
 }
 
 # Run check against the local repositories, keeping stdout and stderr apart
@@ -218,6 +261,80 @@ run_check() {
 	new_upstream v5.1.5 v5.1.6
 	echo 'not json' >"$BATS_TEST_TMPDIR/api/releases/tags/v5.1.6"
 	new_downstream main:5.1:v5.1.5
+	run_check
+	echo "$stderr"
+	[ "$status" -eq 1 ]
+	[ -z "$output" ]
+}
+
+@test "fails when the release API cannot be found" {
+	new_upstream v5.1.5 v5.1.6
+	new_downstream main:5.1:v5.1.5
+	rm -rf "$BATS_TEST_TMPDIR/api"
+	run_check
+	echo "$stderr"
+	[ "$status" -eq 1 ]
+	[ -z "$output" ]
+	[[ "$stderr" == *"ERROR:"*"v5.1.5"*"$UPSTREAM_API"* ]]
+}
+
+@test "fails when the baseline is not a published release" {
+	new_upstream v5.1.5 v5.1.6
+	new_downstream main:5.1:v5.1.5
+	mark_prerelease v5.1.5
+	run_check
+	[ "$status" -eq 1 ]
+	[ -z "$output" ]
+}
+
+@test "reports a malformed tracking file as an error" {
+	new_upstream v5.1.5
+	new_downstream main:5.1:v5.1.5
+	local body
+	for body in '[]' '{"branches": []}' '{"branches": {"main": {}}}' '{"branches": {"main": {"series": "5"}}}' '{"branches": {"main": {"series": 5.1}}}' 'not json'; do
+		echo "$body" >"$DOWN/upstream-tracking.json"
+		run_check
+		echo "$body: $stderr"
+		[ "$status" -eq 1 ]
+		[ -z "$output" ]
+		[[ "$stderr" == "ERROR: "* ]]
+		[[ "$stderr" != *Traceback* ]]
+	done
+}
+
+@test "reports a non-object release API body as an error" {
+	new_upstream v5.1.5 v5.1.6
+	new_downstream main:5.1:v5.1.5
+	echo '[1, 2]' >"$BATS_TEST_TMPDIR/api/releases/tags/v5.1.6"
+	run_check
+	echo "$stderr"
+	[ "$status" -eq 1 ]
+	[ -z "$output" ]
+	[[ "$stderr" == "ERROR: "* ]]
+}
+
+@test "does not send GH_TOKEN to an API that is not api.github.com over https" {
+	new_upstream v5.1.5 v5.1.6
+	new_downstream main:5.1:v5.1.5
+	start_api ok
+	GH_TOKEN=secret run_check
+	echo "$stderr"
+	[ "$status" -eq 0 ]
+	[ -s "$BATS_TEST_TMPDIR/auth.log" ]
+	! grep -qv '^None$' "$BATS_TEST_TMPDIR/auth.log"
+}
+
+@test "fails when the release API answers 403 or 500" {
+	new_upstream v5.1.5 v5.1.6
+	new_downstream main:5.1:v5.1.5
+	start_api 403
+	run_check
+	echo "$stderr"
+	[ "$status" -eq 1 ]
+	[ -z "$output" ]
+	kill "$SERVER_PID"
+	rm -f "$BATS_TEST_TMPDIR/port"
+	start_api 500
 	run_check
 	echo "$stderr"
 	[ "$status" -eq 1 ]
