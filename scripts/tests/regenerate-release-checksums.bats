@@ -8,7 +8,7 @@ setup() {
 	export GCS_BUCKET=releases
 	export GPG_KEY=test-key
 	export DRY_RUN=false
-	unset WORK_DIR FAIL_UPLOAD
+	unset WORK_DIR FAIL_UPLOAD SLICED_DOWNLOAD_FAILS CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD
 	mkdir -p "$STUBS" "$BUCKETS"
 
 	# gcloud storage ls URL, and gcloud storage rsync --recursive [--no-clobber] [--exclude=REGEX] SRC DST,
@@ -37,6 +37,9 @@ setup() {
 			src=$(path "${args[0]}")
 			dst=$(path "${args[1]}")
 			[[ "${args[1]}" == gs://* && -n "${FAIL_UPLOAD:-}" ]] && exit 1
+			# Like gcloud with a gzip-encoded object, a sliced download fails
+			[[ "${args[0]}" == gs://* && -n "${SLICED_DOWNLOAD_FAILS:-}" &&
+				"${CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD:-}" != 0 ]] && exit 1
 			[[ -d "$src" ]] || exit 1
 			cd "$src" && find . -type f | sed 's#^\./##' | python3 -c '
 		import re, sys
@@ -138,6 +141,13 @@ checksums_match() {
 	[ "$status" -eq 0 ]
 	[ "$(cat "$kept/package-debian-bookworm/agent_26.12.3_amd64.deb.sha256")" == earlier ]
 	[ "$(cat "$kept/package-almalinux-9/agent-26.12.3.x86_64.rpm.sha256")" == "$rpm_checksum" ]
+}
+
+@test "packages are downloaded whole, as a sliced download of a gzip-encoded package fails" {
+	publish 26.12.3
+	SLICED_DOWNLOAD_FAILS=1 run "$SCRIPTS/regenerate-release-checksums.sh" 26.12.3
+	[ "$status" -eq 0 ]
+	checksums_match 26.12.3
 }
 
 @test "a dry run reports the wrong checksums and uploads nothing" {
