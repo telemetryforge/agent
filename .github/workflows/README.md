@@ -481,9 +481,10 @@ reduce runner disk usage while retaining debugging information.
 
 **Key Features:**
 
-- Downloads only the packages of each release from the release bucket and never changes them
+- Runs only from `main`, one run at a time
+- Downloads the packages of each release from the release bucket and never changes them, and also downloads the published checksum files to report and back up the wrong ones
 - Generates, signs and checks the checksums with `scripts/sign-packages.sh` (`CHECKSUMS_ONLY=true`), then uploads only the `.sha256`, `.sha256.gpg` and `.sha256.asc` files
-- Keeps the old checksum files in `VERSION/checksums-before-regeneration/`, only on the first run
+- Keeps the old checksum files in `VERSION/checksums-before-regeneration/` and never overwrites them there, so a later run only adds the ones an earlier run missed
 - `dry-run` (the default) reports which published checksums are wrong, needs no signing key and uploads nothing
 
 ### LTS Branch Updates

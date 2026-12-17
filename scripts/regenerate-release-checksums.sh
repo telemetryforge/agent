@@ -4,7 +4,8 @@ set -euo pipefail
 # Regenerate and sign the checksums of releases that are already published.
 # Releases before #443 was fixed wrote the checksums before signing the packages, so they do not match.
 # Only the .sha256, .sha256.gpg and .sha256.asc files are replaced, the packages are not changed.
-# The old checksum files of a release are kept in gs://BUCKET/VERSION/checksums-before-regeneration/ first.
+# The old checksum files of a release are kept in gs://BUCKET/VERSION/checksums-before-regeneration/ first,
+# and files already kept there are never overwritten.
 #
 # Usage: regenerate-release-checksums.sh VERSION...
 #   e.g. regenerate-release-checksums.sh 26.12.3 26.11.5
@@ -44,13 +45,12 @@ if [[ -z "${WORK_DIR:-}" ]]; then
 	trap 'rm -rf "$WORK_DIR"' EXIT
 fi
 
-# Keep the published checksums, but only the first time, so a second run keeps the ones from before the first
+# Keep the published checksums without overwriting any already kept, so a second run keeps the ones from
+# before the first, and still adds those that a failed first run did not keep
 back_up() {
 	local from=$1 to=$2
-	if gcloud storage ls "$to/" >/dev/null 2>&1; then
-		echo "The old checksums are already kept in $to"
-	elif [[ -n "$(find "$from" -type f -print -quit)" ]]; then
-		gcloud storage rsync --recursive "$from" "$to"
+	if [[ -n "$(find "$from" -type f -print -quit)" ]]; then
+		gcloud storage rsync --recursive --no-clobber "$from" "$to"
 	fi
 }
 

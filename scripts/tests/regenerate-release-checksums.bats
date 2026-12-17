@@ -11,7 +11,8 @@ setup() {
 	unset WORK_DIR FAIL_UPLOAD
 	mkdir -p "$STUBS" "$BUCKETS"
 
-	# gcloud storage ls URL, and gcloud storage rsync --recursive [--exclude=REGEX] SRC DST, on folders under $BUCKETS
+	# gcloud storage ls URL, and gcloud storage rsync --recursive [--no-clobber] [--exclude=REGEX] SRC DST,
+	# on folders under $BUCKETS
 	cat >"$STUBS/gcloud" <<-'EOF'
 		#!/bin/bash
 		path() { [[ "$1" == gs://* ]] && echo "$BUCKETS/${1#gs://}" || echo "$1"; }
@@ -23,11 +24,13 @@ setup() {
 		rsync)
 			shift 2
 			exclude='^$'
+			no_clobber=false
 			args=()
 			for arg in "$@"; do
 				case "$arg" in
 				--exclude=*) exclude=${arg#--exclude=} ;;
 				--recursive) ;;
+				--no-clobber) no_clobber=true ;;
 				*) args+=("$arg") ;;
 				esac
 			done
@@ -43,6 +46,7 @@ setup() {
 		    if not x.match(name):
 		        print(name)
 		' "$exclude" | while IFS= read -r file; do
+				$no_clobber && [[ -e "$dst/$file" ]] && continue
 				mkdir -p "$dst/$(dirname "$file")"
 				cp "$src/$file" "$dst/$file"
 			done
@@ -121,6 +125,19 @@ checksums_match() {
 	[ -f "$kept.asc" ]
 	# Only checksum files are kept
 	[ -z "$(find "$BUCKETS/releases/26.12.3/checksums-before-regeneration" -type f ! -name '*.sha256*')" ]
+}
+
+@test "a backup that an earlier run left incomplete is completed without overwriting what it has" {
+	publish 26.12.3
+	output=$BUCKETS/releases/26.12.3/output
+	kept=$BUCKETS/releases/26.12.3/checksums-before-regeneration
+	mkdir -p "$kept/package-debian-bookworm"
+	echo earlier >"$kept/package-debian-bookworm/agent_26.12.3_amd64.deb.sha256"
+	rpm_checksum=$(cat "$output/package-almalinux-9/agent-26.12.3.x86_64.rpm.sha256")
+	run "$SCRIPTS/regenerate-release-checksums.sh" 26.12.3
+	[ "$status" -eq 0 ]
+	[ "$(cat "$kept/package-debian-bookworm/agent_26.12.3_amd64.deb.sha256")" == earlier ]
+	[ "$(cat "$kept/package-almalinux-9/agent-26.12.3.x86_64.rpm.sha256")" == "$rpm_checksum" ]
 }
 
 @test "a dry run reports the wrong checksums and uploads nothing" {

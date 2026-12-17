@@ -22,9 +22,16 @@ env:
 permissions:
   contents: read
 
+# Two runs must not interleave the backup and upload of the checksums
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   regenerate-checksums:
     name: Regenerate release checksums
+    # The signing key and bucket access are only for the reviewed code of main
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read

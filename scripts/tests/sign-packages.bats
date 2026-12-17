@@ -158,6 +158,22 @@ check_checksums() {
 	check_checksums 1
 }
 
+@test "CHECKSUMS_ONLY must be true or false so that a typo cannot sign published packages" {
+	add_package package-debian-bookworm/agent_1.0_amd64.deb
+	CHECKSUMS_ONLY=yes sign
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"CHECKSUMS_ONLY must be true or false"* ]]
+	[ ! -s "$CALLS" ]
+}
+
+@test "checksums only without a key warns that the checksums are not signed" {
+	add_package package-debian-bookworm/agent_1.0_amd64.deb
+	CHECKSUMS_ONLY=true GPG_KEY='' sign
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"the checksums will not be signed"* ]]
+	check_checksums 1
+}
+
 @test "checksums only replaces the checksums of published packages and leaves the packages as they are" {
 	add_package package-debian-bookworm/agent_1.0_amd64.deb
 	add_package package-almalinux-8.arm64v8/agent-1.0.aarch64.rpm

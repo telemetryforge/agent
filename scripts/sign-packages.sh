@@ -66,8 +66,17 @@ if [[ ! -d "$BASE_DIR" ]]; then
 	exit 1
 fi
 
+# Anything else would sign the packages again, which must not happen to published packages
+if [[ "$CHECKSUMS_ONLY" != "true" && "$CHECKSUMS_ONLY" != "false" ]]; then
+	echo "ERROR: CHECKSUMS_ONLY must be true or false, not $CHECKSUMS_ONLY" >&2
+	exit 1
+fi
+
 if [[ "$CHECKSUMS_ONLY" == "true" ]]; then
 	echo "INFO: CHECKSUMS_ONLY is set so the packages are not signed"
+	if [[ -z "$GPG_KEY" ]]; then
+		echo "WARNING: no GPG_KEY defined so the checksums will not be signed" >&2
+	fi
 	# Old checksums and their signatures are replaced, and gpg will not overwrite a signature
 	find_files "$BASE_DIR" -type f \( -name "*.sha256" -o -name "*.sha256.gpg" -o -name "*.sha256.asc" \)
 	for file in "${FILES[@]}"; do

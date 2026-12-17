@@ -29,7 +29,8 @@ The main build pipeline is split into four files based on trigger context:
 | `pr-package-build.yaml` | `pull_request` | PR validation for package build and package tests (label-gated) |
 | `build.yaml` | `push` to `main`/`release/**`, `workflow_dispatch` | Builds and tests multi-arch images and packages, then signs the packages and uploads them to GCS staging, on every branch commit |
 | `release-build.yaml` | `push` tags `v*` | Full release: GitHub release, SBOMs, image promotion, docs update |
-| `release-regenerate-checksums.yaml` | `workflow_dispatch` | Replaces the wrong checksums of published releases (#443) with signed ones that match their packages, keeping the old files |
+
+`release-regenerate-checksums.yaml` is a manual maintenance workflow outside this pipeline. It runs only from `main` and replaces the wrong checksums of published releases (#443) with signed ones that match their packages, keeping the old files.
 
 `pr-container-build.yaml` intentionally uses a narrow `paths` filter so unrelated file changes (including unrelated workflow edits) do not trigger container CI.
 The current filter scope includes core runtime/build inputs such as `source/**`, `testing/**`, `config/**`, `patches/**`, `Dockerfile.*`, `build-config.json`, `licenses/**`, and workflow dependencies.
