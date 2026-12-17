@@ -323,6 +323,16 @@ class TempRepo:
                 entries[path] = (mode, oid)
         return entries
 
+    def root_entry(self, commit, name):
+        """Return (mode, type, oid) of a top-level entry of commit, or None if it has none."""
+        out = self.git(["ls-tree", "-z", "--end-of-options", f"{commit}^{{tree}}"])
+        for record in out.split(b"\0"):
+            if record:
+                meta, path = record.split(b"\t", 1)
+                if path == name:
+                    return tuple(meta.split(b" "))
+        return None
+
     def renames(self, old_tree, new_tree):
         """Map each renamed path of old_tree to its name in new_tree."""
         out = self.git(["diff-tree", "-r", "-M", "-l0", "--diff-filter=R", "--name-status",
@@ -425,11 +435,10 @@ def merge_source(tmp, parent, label, from_tag, to_tag):
     """
     base_tree = tmp.oid(f"{UPSTREAM_REFS}{from_tag}^{{tree}}")
     their_tree = tmp.oid(f"{UPSTREAM_REFS}{to_tag}^{{tree}}")
-    proc = git_call([f"--git-dir={tmp.git_dir}"], ["rev-parse", "--verify", "--quiet",
-                    "--end-of-options", f"{parent}:source"], env=tmp.env, ok=(0, 1, 128))
-    our_tree = proc.stdout.decode().strip()
-    if proc.returncode != 0 or tmp.git(["cat-file", "-t", our_tree]).strip() != b"tree":
+    entry = tmp.root_entry(parent, b"source")
+    if entry is None or entry[1] != b"tree":
         raise SyncError(f"{parent} has no source/ directory")
+    our_tree = entry[2].decode()
     base, theirs, ours = tmp.ls_tree(base_tree), tmp.ls_tree(their_tree), tmp.ls_tree(our_tree)
     our_renames = tmp.renames(base_tree, our_tree)
     their_renames = tmp.renames(base_tree, their_tree)
@@ -438,14 +447,25 @@ def merge_source(tmp, parent, label, from_tag, to_tag):
     gone = {p for p in base if p not in ours and p not in our_renames}
     base_dirs, our_dirs = directories(base), directories(ours)
     drop = set(gone)
+    rename_sources = {new: old for old, new in their_renames.items()}
+    restore = []
     for path in theirs:
         if path not in base and any(d in base_dirs and d not in our_dirs for d in ancestors(path)):
             drop.add(path)
+            old = rename_sources.get(path)
+            if old is not None and old not in gone:
+                restore.append(old)
     drop.update(new for old, new in their_renames.items() if old in gone)
     kept_deleted = sorted(p for p in drop if p in theirs and theirs[p] != base.get(p))
     for path in drop:
         base.pop(path, None)
         theirs.pop(path, None)
+    # Upstream moved a file we still have into a directory we deleted: give the target
+    # the base version back, so that ours stays where it is, and ask for a decision
+    moved_into_deleted = []
+    for old in restore:
+        theirs[old] = base[old]
+        moved_into_deleted.append(our_renames.get(old, old))
 
     # Where the file type differs, such as our symlink against upstream's file, keep ours
     kept_type = []
@@ -512,10 +532,16 @@ def merge_source(tmp, parent, label, from_tag, to_tag):
         path_kinds = kinds.get(path, [])
         others = [k for k in path_kinds if k != "contents"]
         kind = others[0] if others else (path_kinds[0] if path_kinds else "unknown")
-        markers = path not in moved and has_markers(tmp, result.get(path))
+        # Only a content merge of text writes markers; our own file may contain look-alikes
+        markers = (path not in moved and "contents" in path_kinds and "binary" not in path_kinds
+                   and has_markers(tmp, result.get(path)))
         if not markers:
             use_ours(path)
         conflicts.append({"path": path, "kind": kind, "markers": markers})
+    for path in moved_into_deleted:
+        if path not in reported:
+            use_ours(path)
+            conflicts.append({"path": path, "kind": "moved into deleted directory", "markers": False})
 
     mode = ours[OSS_VERSION][0] if OSS_VERSION in ours else b"100644"
     result[OSS_VERSION] = (mode, tmp.hash_blob(to_tag.encode() + b"\n"))
@@ -614,10 +640,11 @@ def cmd_merge(args):
         tracking_data = None
         if args.series_change:
             new_series = "%d.%d" % parse_version(args.version)[:2]
-            proc = git_call([f"--git-dir={tmp.git_dir}"], ["cat-file", "blob", f"{parent}:upstream-tracking.json"],
-                            env=tmp.env, ok=(0, 128))
-            if proc.returncode == 0:
-                tracking_data = update_tracking(proc.stdout, args.branch, new_series)
+            entry = tmp.root_entry(parent, TRACKING_FILE)
+            if entry is not None:
+                if entry[1] != b"blob":
+                    raise SyncError(f"upstream-tracking.json in {ref} is not a file")
+                tracking_data = update_tracking(tmp.blob(entry[2]), args.branch, new_series)
             else:
                 # The branch predates the tracking file: add the one the series was checked against
                 tracking_data = update_tracking(

@@ -599,6 +599,80 @@ has_path() {
 	[ "$(merged source/src/core.c | tail -1)" = 10 ]
 }
 
+# Upstream moves src/core.c into plugins/in_x, a directory we deleted, and edits it
+move_into_deleted_dir() {
+	rm -r "$ORIGIN/source/plugins/in_x"
+	commit_ours "drop in_x"
+	git -C "$UPSTREAM" mv src/core.c plugins/in_x/core.c
+	echo 10 >>"$UPSTREAM/plugins/in_x/core.c"
+	upstream_release v1.0.1
+}
+
+@test "merge: keeps our unchanged file that upstream moves into a directory we deleted" {
+	merge_fixture
+	move_into_deleted_dir
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/src/core.c | tail -1)" = 9 ]
+	! has_path source/plugins/in_x/core.c
+	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '["source/plugins/in_x/core.c"]' ]
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/src/core.c","kind":"moved into deleted directory","markers":false}]' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'conflict: source/src/core.c (moved into deleted directory)' ]
+}
+
+@test "merge: keeps our changed file that upstream moves into a directory we deleted" {
+	merge_fixture
+	sed -i.bak 's/^1$/ours/' "$ORIGIN/source/src/core.c"
+	rm "$ORIGIN/source/src/core.c.bak"
+	commit_ours "ours"
+	move_into_deleted_dir
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/src/core.c | head -1)" = ours ]
+	[ "$(merged source/src/core.c | tail -1)" = 9 ]
+	! has_path source/plugins/in_x/core.c
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/src/core.c","kind":"moved into deleted directory","markers":false}]' ]
+}
+
+@test "merge: keeps our renamed file that upstream moves into a directory we deleted" {
+	merge_fixture
+	git -C "$ORIGIN" mv source/src/core.c source/src/agent_core.c
+	commit_ours "rename"
+	move_into_deleted_dir
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/src/agent_core.c | tail -1)" = 9 ]
+	! has_path source/src/core.c
+	! has_path source/plugins/in_x/core.c
+	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '["source/plugins/in_x/core.c"]' ]
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/src/agent_core.c","kind":"moved into deleted directory","markers":false}]' ]
+}
+
+@test "merge: marker-like lines in a file we kept are not reported as markers" {
+	merge_fixture
+	printf 'readme\n<<<<<<< example\nx\n=======\ny\n>>>>>>> example\n' >"$ORIGIN/source/README.md"
+	commit_ours "ours"
+	git -C "$UPSTREAM" rm -q README.md
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged source/README.md | tail -1)" = '>>>>>>> example' ]
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/README.md","kind":"modify/delete","markers":false}]' ]
+}
+
+@test "merge: fails when the tracking file in the branch is not a file" {
+	merge_fixture
+	mkdir "$ORIGIN/upstream-tracking.json"
+	echo x >"$ORIGIN/upstream-tracking.json/x"
+	commit_ours "odd tracking"
+	echo more >>"$UPSTREAM/README.md"
+	upstream_release v1.1.0
+	run_merge --version v1.1.0 --series-change
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "*upstream-tracking.json* ]]
+	[ ! -e "$OUT/merge.json" ]
+}
+
 @test "merge: commit details" {
 	merge_fixture
 	echo more >>"$UPSTREAM/README.md"
