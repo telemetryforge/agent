@@ -282,7 +282,8 @@ endforeach()
 set(FLB_TESTS_INTERNAL_WRAP "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(FLB_TESTS_INTERNAL_WRAP
-    flb-it-oauth2)
+    flb-it-oauth2
+    flb-it-ring_buffer)
 endif()
 
 # Prepare list of unit tests function
@@ -345,6 +346,14 @@ if(TARGET flb-it-oauth2 AND "flb-it-oauth2" IN_LIST FLB_TESTS_INTERNAL_WRAP)
   target_link_options(flb-it-oauth2 PRIVATE
     "LINKER:--wrap=flb_lock_init"
     "LINKER:--wrap=flb_lock_destroy")
+endif()
+
+# Fault injection for flb_ring_buffer_create()
+if(TARGET flb-it-ring_buffer AND "flb-it-ring_buffer" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-ring_buffer PRIVATE
+    FLB_TEST_RING_BUFFER_WRAP_MUTEX)
+  target_link_options(flb-it-ring_buffer PRIVATE
+    "LINKER:--wrap=pthread_mutex_init")
 endif()
 
 if(TARGET flb-it-engine_dispatch)

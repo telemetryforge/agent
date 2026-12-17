@@ -7,6 +7,9 @@
 #include <fluent-bit/flb_event_loop.h>
 #include <fluent-bit/flb_bucket_queue.h>
 
+#include <errno.h>
+#include <pthread.h>
+
 #include "flb_tests_internal.h"
 
 struct check {
@@ -161,8 +164,45 @@ static void test_smart_flush()
     flb_bucket_queue_destroy(bktq);
     mk_event_loop_destroy(evl);
 }
+#ifdef FLB_TEST_RING_BUFFER_WRAP_MUTEX
+/* The test binary is linked with --wrap=pthread_mutex_init */
+int __real_pthread_mutex_init(pthread_mutex_t *mutex,
+                              const pthread_mutexattr_t *attr);
+
+static int wrap_fail_mutex_init = FLB_FALSE;
+
+int __wrap_pthread_mutex_init(pthread_mutex_t *mutex,
+                              const pthread_mutexattr_t *attr)
+{
+    if (wrap_fail_mutex_init) {
+        wrap_fail_mutex_init = FLB_FALSE;
+        return EAGAIN;
+    }
+
+    return __real_pthread_mutex_init(mutex, attr);
+}
+
+/* A lock that cannot be initialized must fail the ring buffer creation */
+static void test_mutex_init_failure()
+{
+    struct flb_ring_buffer *rb;
+
+    wrap_fail_mutex_init = FLB_TRUE;
+    rb = flb_ring_buffer_create(1024);
+    wrap_fail_mutex_init = FLB_FALSE;
+
+    if (!TEST_CHECK(rb == NULL)) {
+        TEST_MSG("ring buffer created with an uninitialized lock");
+        flb_ring_buffer_destroy(rb);
+    }
+}
+#endif
+
 TEST_LIST = {
     { "basic",       test_basic},
     { "smart_flush", test_smart_flush},
+#ifdef FLB_TEST_RING_BUFFER_WRAP_MUTEX
+    { "mutex_init_failure", test_mutex_init_failure},
+#endif
     { 0 }
 };
