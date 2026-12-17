@@ -115,7 +115,12 @@ def working_server():
                     with connection:
                         data = b""
                         while b"in flight" not in data:
-                            data += connection.recv(65536)
+                            chunk = connection.recv(65536)
+                            if not chunk:
+                                break
+                            data += chunk
+                        if b"in flight" not in data:
+                            continue
                         received.append(data)
                         connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
             except OSError:
