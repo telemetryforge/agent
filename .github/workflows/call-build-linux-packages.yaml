@@ -21,26 +21,16 @@ on:
         required: false
         type: string
         default: ""
+      run-tests:
+        description: Run package build tests.
+        required: false
+        type: boolean
+        default: true
       dockerhub-username:
         description: The Dockerhub username to use for authenticated pulls.
         required: false
         type: string
         default: ""
-      amd-runner-label:
-        description: The label to use for the runner (if not specified then the default ubuntu-latest or equivalent is used).
-        required: false
-        type: string
-        default: "namespace-profile-ubuntu-latest"
-      arm-runner-label:
-        description: The label to use for the runner (if not specified then the default ubuntu-latest or equivalent is used).
-        required: false
-        type: string
-        default: "namespace-profile-ubuntu-latest-arm"
-      large-amd-runner-label:
-        description: The label to use for the runner (if not specified then the default ubuntu-latest or equivalent is used).
-        required: false
-        type: string
-        default: "namespace-profile-ubuntu-latest-4cpu-16gb"
     secrets:
       gpg_private_key:
         description: The optional GPG key to use for signing the packages.
@@ -62,7 +52,8 @@ permissions:
 jobs:
   build-packages:
     name: agent - ${{ matrix.distro }} package build and upload
-    runs-on: ${{ (contains(matrix.distro, 'arm') && inputs.arm-runner-label) || (contains(matrix.distro, 'centos/6') && inputs.large-amd-runner-label) || inputs.amd-runner-label }}
+    # Pick runner based on distro - override via repo variables to switch runner pools without workflow changes, otherwise defaults are used
+    runs-on: ${{ (contains(matrix.distro, 'arm') && (vars.LINUX_ARM_RUNNER || 'ubuntu-24.04-arm')) || (contains(matrix.distro, 'centos/6') && (vars.LINUX_AMD_LARGE_RUNNER || 'ubuntu-24.04')) || (contains(matrix.distro, 'centos/7') && (vars.LINUX_AMD_MEMORY_RUNNER || vars.LINUX_AMD_RUNNER || 'ubuntu-24.04')) || (vars.LINUX_AMD_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -73,12 +64,12 @@ jobs:
         distro: ${{ fromJson(inputs.target-matrix) }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
       - name: Checkout ${{ inputs.ref }} code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
@@ -98,11 +89,11 @@ jobs:
       # Must be removed on Namespace runners
       - name: Set up QEMU
         if: ${{ !contains( runner.name, 'nsc-' ) }}
-        uses: docker/setup-qemu-action@06116385d9baf250c9f4dcb4858b16962ea869c3 # v4.1.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
         if: ${{ !contains( runner.name, 'nsc-' ) }}
-        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+        uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
 
       - name: Get package name
         uses: ./.github/actions/get-package-name
@@ -112,13 +103,13 @@ jobs:
 
       - name: Log in to docker.io for authorised pulls
         if: inputs.dockerhub-username != ''
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ inputs.dockerhub-username }}
           password: ${{ secrets.dockerhub-token }}
 
       - name: Log in to the GHCR registry
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -146,7 +137,7 @@ jobs:
       # We also want this package to be the root directory so remove any extra nesting:
       # e.g. for centos/7 + standard we include everything from 'source/packaging/packages/centos/7/'
       - name: Upload the ${{ matrix.distro }} artefacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.get_package_name.outputs.package-name }}
           path: |
@@ -176,6 +167,6 @@ jobs:
         shell: bash
 
       - name: CentOS 6 checks
-        if: matrix.distro == 'centos/6'
+        if: matrix.distro == 'centos/6' && inputs.run-tests
         run: /bin/bash ./scripts/centos6-init-check.sh
         shell: bash

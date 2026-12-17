@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ""
+      run-tests:
+        description: Run package build tests after packaging.
+        required: false
+        type: boolean
+        default: true
 
 env:
   # Set once from repo variable or override here for testing
@@ -47,12 +52,12 @@ jobs:
       VCPKG_LIBRARY_LINKAGE: static
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
       - name: Checkout ${{ inputs.ref }} code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
@@ -89,7 +94,7 @@ jobs:
           arch: ${{ matrix.config.arch }}
 
       - name: Get gzip command and nsis w/ chocolatey
-        uses: crazy-max/ghaction-chocolatey@dff3862348493b11fba2fbc49147b6d2dfe09b66 # v4.0.0
+        uses: crazy-max/ghaction-chocolatey@643cbda1037b5d642c6a9e3929b929dbf6a859eb # v4.2.0
         with:
           args: install gzip nsis -y
 
@@ -106,7 +111,7 @@ jobs:
 
       - name: Restore cached packages of vcpkg
         id: cache-vcpkg-sources
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             C:\vcpkg\installed
@@ -150,7 +155,7 @@ jobs:
 
       - name: Save packages of vcpkg
         id: save-vcpkg-sources
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             C:\vcpkg\installed
@@ -207,7 +212,19 @@ jobs:
       - name: Build hardened Fluent Bit packages
         run: |
           cmake --build .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cpack
+        working-directory: source/build
+
+      - name: Test Windows event log input
+        # LTS branches use this workflow but do not have this test
+        if: ${{ inputs.run-tests && hashFiles('source/tests/runtime/in_winevtlog.c') != '' }}
+        run: |
+          cmake -DFLB_TESTS_RUNTIME=On .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build . --target flb-rt-in_winevtlog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --output-on-failure --no-tests=error -R '^flb-rt-in_winevtlog$'
         working-directory: source/build
 
       - name: Debug build output
@@ -223,7 +240,7 @@ jobs:
         shell: pwsh
 
       - name: Upload build packages
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-windows-${{ matrix.config.arch }}
           path: |

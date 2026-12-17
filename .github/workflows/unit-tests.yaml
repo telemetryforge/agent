@@ -11,13 +11,10 @@ on:
     paths:
       - "source/**"
       - ".github/workflows/unit-tests.yaml"
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: "The git reference to checkout"
-        required: false
-        type: string
-        default: "main"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   # Set once from repo variable or override here for testing
@@ -26,9 +23,12 @@ env:
 jobs:
   linux-unit-tests:
     name: Run unit tests for ${{ matrix.config.name }}
-    # 4 vCPU, 8GB RAM
-    runs-on: namespace-profile-ubuntu-latest
-    timeout-minutes: 30
+    # Runner labels - override via repo variables to switch runner pools without workflow changes
+    # No support for env here
+    runs-on: ${{ vars.LINUX_AMD_RUNNER || 'ubuntu-24.04' }}
+
+    # The address sanitiser build alone can take 25 minutes
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +37,7 @@ jobs:
             options: |
               SANITIZE_ADDRESS=On
               SANITIZE_UNDEFINED=On
+              CMAKE_EXE_LINKER_FLAGS=-Wl,--compress-debug-sections=zlib
           - name: coverage
             # Coverage needs more stack for some of the tests
             # https://github.com/fluent/fluent-bit/pull/11614
@@ -52,14 +53,12 @@ jobs:
           #       SANITIZE_THREAD=On
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ github.event.inputs.ref || github.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup environment
         # Check the source/packaging/docker/ubuntu/Dockerfile for the dependencies we need
@@ -120,6 +119,11 @@ jobs:
             FLB_BACKTRACE=Off
             FLB_SHARED_LIB=Off
 
+            TELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest
+            TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE
+            FLUENTDO_AGENT_DISTRO=ubuntu/latest
+            FLUENTDO_AGENT_PACKAGE_TYPE=PACKAGE
+
             ${{ matrix.config.options }}
           run-build: false
 
@@ -161,7 +165,7 @@ jobs:
         # Failures here should not fail the whole job
         continue-on-error: true
         if: matrix.config.name == 'coverage'
-        uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         with:
           file: source/build/cobertura.xml
           format: cobertura
@@ -169,7 +173,7 @@ jobs:
 
       - name: Upload coverage reports
         if: matrix.config.name == 'coverage'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-reports
           path: |
@@ -200,15 +204,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
       - name: Decide whether the needed jobs succeeded or failed
-        uses: re-actors/alls-green@05ac9388f0aebcb5727afa17fcccfecd6f8ec5fe # v1.2.2
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           # Add any jobs that can be skipped here to avoid failure of this job
-          # allowed-skips: build-linux,build-windows
+          # allowed-skips: xxx
           # Convert the needs object to JSON to pass it in
           jobs: ${{ toJSON(needs) }}
 

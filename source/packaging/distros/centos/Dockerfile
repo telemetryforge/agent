@@ -222,6 +222,11 @@ ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
 # Docker context must be the base of the repo
 WORKDIR /tmp/fluent-bit/
+# The libgit2 of EL 7 and 8 is too old for the git_config plugin, so link a newer one statically
+COPY packaging/build-static-git2.sh ./packaging/build-static-git2.sh
+RUN /bin/bash packaging/build-static-git2.sh
+ENV PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
+
 COPY . ./
 
 WORKDIR /tmp/fluent-bit/build/
@@ -233,6 +238,7 @@ RUN cmake -DCMAKE_INSTALL_PREFIX="$CMAKE_INSTALL_PREFIX" \
     -DCMAKE_INSTALL_SYSCONFDIR="$CMAKE_INSTALL_SYSCONFDIR" \
     -DFLB_NIGHTLY_BUILD="$FLB_NIGHTLY_BUILD" \
     -DFLB_JEMALLOC_OPTIONS="$FLB_JEMALLOC_OPTIONS" \
+    -DLIBSSH2_USE_STATIC_LIBS=On \
     ../
 
 VOLUME [ "/output" ]

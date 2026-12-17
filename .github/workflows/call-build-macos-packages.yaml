@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ""
+      run-tests:
+        description: Run package build tests (not currently used on macOS).
+        required: false
+        type: boolean
+        default: true
 env:
   # Set once from repo variable or override here for testing
   STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
@@ -32,9 +37,10 @@ jobs:
       fail-fast: false
       matrix:
         config:
-          - name: "macOS Intel silicon"
-            runner: macos-15-intel
-            package: "intel"
+          # Disabled for now as no users and costs a lot to build
+          # - name: "macOS Intel silicon"
+          #   runner: macos-15-intel
+          #   package: "intel"
           - name: "macOS Apple silicon"
             runner: macos-15
             package: "apple"
@@ -42,12 +48,12 @@ jobs:
       contents: read
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
       - name: Checkout ${{ inputs.ref }} code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
@@ -98,6 +104,10 @@ jobs:
             -DOPENSSL_USE_STATIC_LIBS=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DCPACK_GENERATOR=productbuild \
+            -DTELEMETRY_FORGE_AGENT_DISTRO=${{ matrix.config.runner }} \
+            -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE \
+            -DFLUENTDO_AGENT_DISTRO=${{ matrix.config.runner }} \
+            -DFLUENTDO_AGENT_PACKAGE_TYPE=PACKAGE \
             -DFLB_NIGHTLY_BUILD=${{ inputs.nightly-build-info }} ../
 
           cmake --build .
@@ -111,7 +121,7 @@ jobs:
         working-directory: source/build
 
       - name: Upload build packages
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-macos-${{ matrix.config.package }}
           path: |
