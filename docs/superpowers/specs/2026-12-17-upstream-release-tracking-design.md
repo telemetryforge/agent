@@ -107,6 +107,7 @@ Rules, applied in this order:
 | Agent version lines in `CMakeLists.txt` | Ours are kept |
 | File we deleted and upstream changed or renamed | Stays deleted, listed in the report |
 | New upstream file in a directory we deleted entirely | Stays deleted, listed in the report |
+| File we kept, which upstream moved into a directory we deleted entirely | Ours is kept at its old path, listed as unresolved |
 | Other new upstream file | Added |
 | File type differs, such as our `README.md` symlink | Ours is kept, listed in the report |
 | Text conflict | Conflict markers are left in the file, listed as unresolved |

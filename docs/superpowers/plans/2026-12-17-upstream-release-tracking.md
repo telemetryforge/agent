@@ -94,7 +94,7 @@ The merge runs on three file lists (path to mode and blob) from `git ls-tree -rz
 
 1. Find our renames and upstream's renames with `git diff -M -l0 --name-status -z` from the base.
 2. `gone` is every base path that we do not have and did not rename. Remove `gone` from base and target.
-3. Remove from the target each new path that upstream renamed from a `gone` path, or that is in a directory that the base has and we have no files in.
+3. Remove from the target each new path that upstream renamed from a `gone` path, or that is in a directory that the base has and we have no files in. If upstream renamed such a path from a file that we still have, put the base version of the old path back in the target and record a conflict for the old path with kind `moved into deleted directory` and `markers` false.
 4. `kept_deleted` is every removed target path that differed from the base.
 5. Where our file type differs from the target's (first three digits of the mode), use our entry in base and target, and add it to `kept_type`.
 6. Copy our three `set(FLB_VERSION_(MAJOR|MINOR|PATCH) N)` lines into base and target `CMakeLists.txt`.
