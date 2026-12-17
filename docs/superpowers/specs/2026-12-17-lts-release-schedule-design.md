@@ -14,6 +14,9 @@ Every LTS branch gets a published release at least once a month without anyone h
 - The runs for v25.10.31 and v26.4.11 failed in the Windows package build. The run for v26.4.12 failed in the SBOM step although its release was published.
 - The latest branch builds of both LTS branches failed on 17 December: 25.10 in the s390x Debian image, and 26.4 when uploading the suse/15 package.
 - No scheduled runs of `cron-auto-release.yaml` are listed between 1 August and 15 November 2026. I have not found out why.
+- A release needs the job `All tests complete`, so any one of 40 to 50 jobs can block it. In the six most recent failed branch builds, a single job failed each time: the s390x image (three), suse/15 (two) and the centos/6 package test (one).
+- One failed package or image platform also stops the tests of all the others, because the test jobs need the whole build job to succeed. A failed s390x image means that a release has no container images at all.
+- The release workflow does not run the container or package tests, so the branch build is the only test evidence for a release.
 - Cron syntax cannot express "first Saturday of the month", and GitHub does not guarantee that a scheduled run starts on time or at all.
 
 ## Goals
@@ -21,7 +24,8 @@ Every LTS branch gets a published release at least once a month without anyone h
 - At least one published release per LTS branch per calendar month.
 - Normally on the first weekend of the month.
 - A missed trigger or failed build is noticed and retried, not lost until the next month.
-- Ad hoc releases stay possible at any time.
+- Ad hoc releases stay possible at any time, including without a passing build.
+- A failure in a less important target does not block a release, and the release says what is missing.
 
 ## Non-goals
 
@@ -35,6 +39,28 @@ Every LTS branch gets a published release at least once a month without anyone h
 3. **Only change the GitHub cron lines.** The smallest change, but it depends on the trigger that we cannot rely on.
 
 ## Design
+
+### What must pass before a release
+
+Decided on 17 Dec 2026: loosen the gate, but do not remove it. Without any gate, a scheduled release could ship an agent that does not start.
+
+`build-config.json` gets a list of essential targets:
+
+- container images: `linux/amd64` and `linux/arm64`;
+- packages: `almalinux/8`, `almalinux/9`, `almalinux/10`, `debian/bookworm`, `debian/trixie`, `ubuntu/22.04` and `ubuntu/24.04`.
+
+The container tests and the package tests of essential targets must pass too. Everything else is optional: s390x images, the other packages, Windows and macOS.
+
+- A failed optional target shows as failed but does not fail the build, skip the tests of other targets or stop the release. The image manifest is made from the platforms that were built.
+- This applies to branch builds and releases, including those of `main`. Pull requests still need every job to pass.
+- A branch without the list treats every target as essential, as today.
+- The release notes list every target that was expected but is missing.
+- Signing, the nightly build check and the commit check are never optional.
+
+### Releasing without a passing build
+
+The manual release workflow gets two inputs: `force`, off by default, and `commit`, the branch head by default. With `force`, it tags that commit without looking for a passing build. The commit must be on the branch. Scheduled releases never use `force`.
+
 
 ### When a release is due
 
@@ -59,14 +85,14 @@ If the weekend is missed or the build fails, the daily check releases as soon as
 ### Making sure it was published
 
 - After tagging, a later check confirms that the release was published and that its workflow run succeeded.
-- If the release is missing, the failed jobs of that run are retried once.
+- If the newest branch build or the release run failed, its failed jobs are retried once before anything else is decided.
 - If that fails too, or no commit on the branch has passed its tests, one issue per branch is opened or updated with the reason and a link to the run. It is closed when the release is published.
 - A new tag is only created after a failed release if there is a newer commit that passed its tests. This avoids a series of tags without releases.
-- A published release whose run failed also gets an issue, because later steps may be missing.
+- A published release whose run has a failed job also gets an issue, including when only an optional target failed.
 
 ### Ad hoc releases
 
-`AGENTS.md` and the workflow README describe how to release a security or critical fix straight away: merge the fix, wait for the branch build to pass, then start the workflow for that branch. `dry-run` stays on by default.
+`AGENTS.md` and the workflow README describe how to release a security or critical fix straight away: merge the fix, wait for the branch build to pass, then start the workflow for that branch. If the build cannot pass in time, use `force`. `dry-run` stays on by default.
 
 ### Documentation
 
@@ -85,17 +111,20 @@ Bats tests with a stubbed `gh` and fixed dates cover:
 - already released this month, an ad hoc release earlier in the month, and a tag with no release;
 - a running build, a failed build retried once, and a second failure opening one issue;
 - no commit that passed its tests;
+- an optional target failing, an essential target failing, and a branch without the list;
+- `force` with a commit on the branch, and with one that is not;
 - two triggers close together releasing only once;
 - an API failure, which must be an error and not "nothing due".
 
 ## Rollout
 
-1. Find out why the LTS release builds failed, and fix that first. A schedule does not help if the build cannot publish.
-2. Add the check and its tests, with dry runs only.
-3. Publish one 25.10 release manually to prove that the path works. (by hand)
-4. Turn on the GitHub schedule and remove the 1st and 15th entries.
-5. Add the Cloud Scheduler trigger in `infra`.
-6. Add 26.10 when `release/26.10-lts` exists.
+1. Find out why the LTS release builds failed. An essential target that fails must be fixed first, because a schedule does not help if the build cannot publish.
+2. Make optional targets non-blocking, add the list to each branch, and add `force`.
+3. Add the check and its tests, with dry runs only.
+4. Publish one 25.10 release manually to prove that the path works. (by hand)
+5. Turn on the GitHub schedule and remove the 1st and 15th entries.
+6. Add the Cloud Scheduler trigger in `infra`.
+7. Add 26.10 when `release/26.10-lts` exists.
 
 ## Left to the builder
 
