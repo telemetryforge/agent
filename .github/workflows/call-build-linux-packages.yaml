@@ -75,6 +75,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
+          persist-credentials: false
 
       - name: Ensure we apply specific version from tag
         run: ./scripts/setup-code.sh
@@ -121,7 +122,7 @@ jobs:
       # Use the upstream packaging script to keep consistent and up-to-date
       - name: ${{ matrix.distro }} artefacts
         run: |
-          rm -rf source/packaging/packages/${{ matrix.distro }}/agent/
+          rm -rf "source/packaging/packages/${MATRIX_DISTRO}/agent/"
           set
           chmod +x ./build.sh
           ./build.sh
@@ -129,6 +130,7 @@ jobs:
           FLB_DISTRO: ${{ matrix.distro }}
           FLB_OUT_DIR: agent
           FLB_NIGHTLY_BUILD: ${{ inputs.nightly-build-info }}
+          MATRIX_DISTRO: ${{ matrix.distro }}
           # Optionally use separate caches for PRs to mainline
           # CACHE_ID: ${{ github.event_name != 'pull_request' && 'main' || 'pr' }}
         working-directory: source/packaging
@@ -149,8 +151,10 @@ jobs:
 
       - name: List packages
         continue-on-error: true
-        run: ls -lR source/packaging/packages/${{ matrix.distro }}/agent
+        run: ls -lR "source/packaging/packages/${MATRIX_DISTRO}/agent"
         shell: bash
+        env:
+          MATRIX_DISTRO: ${{ matrix.distro }}
 
       - name: Debug package structure
         continue-on-error: true

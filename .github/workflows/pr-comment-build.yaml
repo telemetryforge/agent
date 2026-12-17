@@ -25,9 +25,14 @@ name: Trigger build on PR comment
 #
 # If no platform is specified then nothing is done
 on:
-  issue_comment:
+  # issue_comment runs with repository secrets, so the first job only runs the default
+  # branch's code and checks the commenter has write access before any PR code is built
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     # Not edits or deletions, which would start the build or the reply again
     types: [created]
+
+# Each job requests only the access it needs
+permissions: {}
 
 env:
   # Set once from repo variable or override here for testing
@@ -40,6 +45,10 @@ jobs:
     # Trigger only if /build is present in the comment body
     if: ${{ github.event.issue.pull_request && contains(github.event.comment.body, '/build')}}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Read the pull request to find its base branch
+      pull-requests: read
     outputs:
       pr-number: ${{ github.event.issue.number }}
       # Builds should be run (they may fail)
@@ -219,6 +228,12 @@ jobs:
       - pr-build-linux
       - test-packages
     runs-on: ubuntu-latest
+    permissions:
+      # List the jobs of this run to link their logs
+      actions: read
+      # Comment on the pull request
+      issues: write
+      pull-requests: write
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0

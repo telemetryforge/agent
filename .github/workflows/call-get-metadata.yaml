@@ -82,6 +82,7 @@ jobs:
         with:
           repository: telemetryforge/agent
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - name: Debug
         uses: raven-actions/debug@9dbdeb7eea607a7d73411895c65987e71d59a466 # v1.2.0
