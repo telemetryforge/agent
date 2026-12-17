@@ -89,6 +89,14 @@ if(FLB_TLS)
     )
 endif()
 
+# Uses POSIX sockets and threads for its mock server
+if(FLB_TLS AND NOT WIN32)
+  set(UNIT_TESTS_FILES
+    ${UNIT_TESTS_FILES}
+    graphql_client.c
+    )
+endif()
+
 # Config format
 set(UNIT_TESTS_FILES
     ${UNIT_TESTS_FILES}
