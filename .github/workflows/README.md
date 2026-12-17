@@ -184,7 +184,7 @@ The main CI/CD pipeline is split across three workflow files based on trigger co
 - Push to `main` and `release/**` branches
 - Manual workflow dispatch
 
-**Purpose:** Full build and staging upload on every commit to main or release branches. Signs packages and uploads artefacts to GCS staging bucket.
+**Purpose:** Full build and staging upload on every commit to main or release branches. Signs packages and uploads artefacts to GCS staging bucket. Every job checks out the commit that triggered the run (`github.sha`), so a later push to the branch cannot change what is built or tested.
 
 **Jobs:**
 
@@ -217,6 +217,7 @@ The main CI/CD pipeline is split across three workflow files based on trigger co
 5. **build-macos** - Builds macOS packages
 6. **copy-common-images** - Promotes release images to standard locations
 7. **release** - Creates GitHub release with signed artefacts, SBOMs, and uploads to GCS
+   - Stops before publishing if a package was built as a nightly or does not report the release commit (only a warning for LTS branches that cannot report it), see `scripts/check-release-packages.sh`
 8. **update-docs** - Updates documentation with new version mappings and security scans. Runs after `copy-common-images` and `release`, as it scans the promoted image and the latest GitHub release. A failed Red Hat catalog submission does not block it, but a failed release skips it and a failed image promotion makes it fail
 
 **Outputs:**
@@ -250,7 +251,7 @@ reduce runner disk usage while retaining debugging information.
 - Optional sanitizer configurations (memory, thread) are present in the workflow and can be re-enabled
 - Code coverage reporting using gcovr
 - Coverage reports in multiple formats (HTML, XML, JSON)
-- Runs on Namespace profile runners (4 vCPU, 8GB RAM)
+- Runs on GitHub-hosted runners unless `vars.LINUX_AMD_RUNNER` is set
 - 15-minute timeout for test execution
 - Parallel test execution with ctest
 
@@ -273,12 +274,13 @@ reduce runner disk usage while retaining debugging information.
 **Jobs:**
 
 1. **hadolint-pr** - Lints Dockerfiles using Hadolint
-2. **shellcheck-pr** - Lints shell scripts using Shellcheck
-3. **actionlint-pr** - Lints GitHub Actions workflows using Actionlint
-4. **workflow-file-format-pr** - Verifies workflow files are formatted
-5. **prchecker-lint** - Validates PR title format (conventional commits)
-6. **actions-pin-sha** - Checks workflow action pinning to SHAs
-7. **zizmor-lint** - Runs zizmor security linting for workflows
+2. **release-scripts-pr** - Tests the release scripts with BATS (`scripts/tests`)
+3. **shellcheck-pr** - Lints shell scripts using Shellcheck
+4. **actionlint-pr** - Lints GitHub Actions workflows using Actionlint
+5. **workflow-file-format-pr** - Verifies workflow files are formatted
+6. **prchecker-lint** - Validates PR title format (conventional commits)
+7. **actions-pin-sha** - Checks workflow action pinning to SHAs
+8. **zizmor-lint** - Runs zizmor security linting for workflows
 
 **Key Features:**
 
@@ -356,7 +358,7 @@ reduce runner disk usage while retaining debugging information.
 
 **Jobs:**
 
-1. **find-last-good** - Finds the last successful build commit
+1. **find-last-good** - Finds the last successful build commit and works out its tag with `scripts/get-next-release-tag.sh`
 2. **create-tag** - Creates and pushes a new version tag
 
 **Key Features:**
@@ -364,6 +366,7 @@ reduce runner disk usage while retaining debugging information.
 - Automatic tag creation based on schedule
 - Different versioning for LTS (25.10.x) and mainline (vYY.M.W)
 - Finds last successful "Branch Build and Test" workflow run
+- Fails if that commit of `main` was already released, unless run by hand with `allow-repeat`. LTS branches only get a warning
 - Validates tag doesn't already exist
 - Uses PAT to trigger downstream workflows
 - Dry-run support for testing
@@ -371,7 +374,7 @@ reduce runner disk usage while retaining debugging information.
 **Tag Formats:**
 
 - LTS: `v25.10.x` or `v26.4.x` (incremental patch version)
-- Mainline: `vYY.M.W` (year.month.week)
+- Mainline: `vYY.M.W` (year.month.week), for the Monday of the week, or the next free number if that tag exists
 
 ### Update Docs Workflow Pin
 
@@ -447,6 +450,8 @@ reduce runner disk usage while retaining debugging information.
 **Key Features:**
 
 - Targets all active LTS branches (e.g. `release/25.10-lts`)
+- Copies `scripts/` as well, except `setup-code.sh`, using `scripts/update-lts-from-main.sh`
+- Removes workflows and scripts that `main` has removed or renamed
 - Dry-run support for testing
 - Scheduled updates reduce churn from frequent dependency and workflow-action updates
 
@@ -1216,21 +1221,19 @@ Runner selection for reusable workflows is centralized inside the reusable workf
 
 The workflows support different runner types:
 
-- `ubuntu-latest` - Standard GitHub-hosted runners
-- `namespace-profile-ubuntu-latest` - Namespace runners (4 vCPU, 8GB RAM)
-- `namespace-profile-ubuntu-latest-4cpu-16gb` - Larger Namespace runners
-- `namespace-profile-ubuntu-latest-arm` - ARM64 Namespace runners
+- `ubuntu-latest`, `ubuntu-24.04` - Standard GitHub-hosted runners (4 vCPU, 16GB RAM)
+- `ubuntu-24.04-arm` - ARM64 GitHub-hosted runners
 - `macos-15` - macOS Apple Silicon
 - `macos-15-intel` - macOS Intel
 - `windows-2025` - Windows Server 2025
 
-Reusable workflows derive Linux runner labels from these repository variables:
+Reusable workflows derive Linux runner labels from these repository variables. GitHub-hosted runners are used when the AMD64 and ARM64 variables are not set. Only set a variable to a label that a runner serves: otherwise its jobs queue for 24 hours and are then cancelled.
 
-- `vars.LINUX_AMD_RUNNER` (default: `namespace-profile-ubuntu-latest`)
-- `vars.LINUX_AMD_LARGE_RUNNER` (default: `namespace-profile-ubuntu-latest-4cpu-16gb`)
+- `vars.LINUX_AMD_RUNNER` (default: `ubuntu-24.04`)
+- `vars.LINUX_AMD_LARGE_RUNNER` (default: `ubuntu-24.04`)
 - `vars.LINUX_AMD_TEST_RUNNER` (default: `vars.LINUX_AMD_RUNNER`, for functional package tests)
 - `vars.LINUX_AMD_MEMORY_RUNNER` (default: `vars.LINUX_AMD_RUNNER`, for CentOS 7 package builds)
-- `vars.LINUX_ARM_RUNNER` (default: `namespace-profile-ubuntu-latest-arm`)
+- `vars.LINUX_ARM_RUNNER` (default: `ubuntu-24.04-arm`)
 - `vars.LINUX_S390X_RUNNER` (default: `ubuntu-24.04-s390x`)
 
 ## Secrets

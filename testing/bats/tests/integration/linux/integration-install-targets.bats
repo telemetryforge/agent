@@ -33,7 +33,8 @@ setupFile() {
     local install_script="${repo_root}/install.sh"
     assert_file_exist "$install_script"
     run ${CONTAINER_RUNTIME:-docker} run --rm -t -v "${install_script}:/install.sh:ro" \
-        almalinux:8 /bin/sh -c '/install.sh --debug'
+        almalinux:8 /bin/sh -c 'yum install -yq epel-release && \
+            /install.sh --debug'
     assert_success
     assert_output --partial 'Telemetry Forge Agent installation completed successfully!'
     refute_output --partial '[ERROR]'

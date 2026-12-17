@@ -175,7 +175,7 @@ jobs:
             github-pat:projects/626836145334/secrets/GITHUB_CI_PAT
 
       - name: Create a PR with the update
-        if: ${{ github.event_name != 'workflow_dispatch' || !github.event.inputs.dry-run }}
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry-run }}
         id: cpr
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:

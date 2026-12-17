@@ -25,7 +25,7 @@ jobs:
     name: Run unit tests for ${{ matrix.config.name }}
     # Runner labels - override via repo variables to switch runner pools without workflow changes
     # No support for env here
-    runs-on: ${{ vars.LINUX_AMD_RUNNER || 'namespace-profile-ubuntu-latest' }}
+    runs-on: ${{ vars.LINUX_AMD_RUNNER || 'ubuntu-24.04' }}
 
     timeout-minutes: 30
     strategy:

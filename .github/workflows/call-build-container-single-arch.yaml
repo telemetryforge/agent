@@ -57,7 +57,7 @@ jobs:
       packages: write
     name: ${{ inputs.platform }}/production container image build
     # Pick runner based on platform - override via repo variables to switch runner pools without workflow changes, otherwise defaults are used
-    runs-on: ${{ (contains(inputs.platform, 'arm') && (vars.LINUX_ARM_RUNNER || 'namespace-profile-ubuntu-latest-arm')) || (contains(inputs.platform, 's390x') && (vars.LINUX_S390X_RUNNER || 'ubuntu-24.04-s390x')) || (vars.LINUX_AMD_RUNNER || 'namespace-profile-ubuntu-latest') }}
+    runs-on: ${{ (contains(inputs.platform, 'arm') && (vars.LINUX_ARM_RUNNER || 'ubuntu-24.04-arm')) || (contains(inputs.platform, 's390x') && (vars.LINUX_S390X_RUNNER || 'ubuntu-24.04-s390x')) || (vars.LINUX_AMD_RUNNER || 'ubuntu-24.04') }}
     outputs:
       digest: ${{ steps.production.outputs.digest }}
     steps:
@@ -81,6 +81,12 @@ jobs:
 
       - name: Deltas
         run: git diff
+        shell: bash
+
+      # The ref input can be different to the commit that triggered the workflow
+      - name: Get the commit being built
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
         shell: bash
 
       # Must be removed on Namespace runners
@@ -137,6 +143,7 @@ jobs:
             TELEMETRY_FORGE_AGENT_VERSION=${{ inputs.version }}
             FLUENTDO_AGENT_VERSION=${{ inputs.version }}
             FLB_NIGHTLY_BUILD=${{ inputs.nightly-build-info }}
+            FLB_GIT_HASH=${{ steps.commit.outputs.sha }}
           provenance: false
 
       - name: Export production digest
@@ -190,6 +197,7 @@ jobs:
             TELEMETRY_FORGE_AGENT_VERSION=${{ inputs.version }}
             FLUENTDO_AGENT_VERSION=${{ inputs.version }}
             FLB_NIGHTLY_BUILD=${{ inputs.nightly-build-info }}
+            FLB_GIT_HASH=${{ steps.commit.outputs.sha }}
           provenance: false
           push: true
           tags: ${{ steps.meta-test.outputs.tags }}
