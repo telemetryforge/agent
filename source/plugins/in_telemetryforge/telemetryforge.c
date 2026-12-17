@@ -124,6 +124,18 @@ static int tls_init(struct flb_in_telemetryforge *ctx)
         return -1;
     }
 
+    if ((ins->tls_min_version || ins->tls_max_version) &&
+        flb_tls_set_minmax_proto(ctx->tls, ins->tls_min_version,
+                                 ins->tls_max_version) != 0) {
+        flb_plg_error(ins, "could not set tls.min_version or tls.max_version");
+        return -1;
+    }
+
+    if (ins->tls_ciphers && flb_tls_set_ciphers(ctx->tls, ins->tls_ciphers) != 0) {
+        flb_plg_error(ins, "could not set tls.ciphers");
+        return -1;
+    }
+
     if (ins->tls_verify == FLB_TRUE) {
         /* A trusted certificate for another host is not good enough */
         flb_tls_set_verify_hostname(ctx->tls, FLB_TRUE);

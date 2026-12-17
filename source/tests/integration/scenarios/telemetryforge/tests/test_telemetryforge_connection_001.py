@@ -62,15 +62,18 @@ class RawListener:
 class MockManager:
     """Fleet Manager stand-in, over TLS when a certificate is given."""
 
-    def __init__(self, cert=None, key=None):
+    def __init__(self, cert=None, key=None, max_version=None):
         self.requests = []
         manager = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                tls = getattr(self.connection, "version", None)
                 manager.requests.append(
                     {
+                        "tls_version": tls() if tls else None,
+                        "cipher": self.connection.cipher()[0] if tls else None,
                         "target": self.path,
                         "token": self.headers.get("Authorization"),
                         "query": body["query"],
@@ -103,6 +106,8 @@ class MockManager:
         if cert:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(cert, key)
+            if max_version:
+                context.maximum_version = max_version
             self.server.socket = context.wrap_socket(
                 self.server.socket, server_side=True, do_handshake_on_connect=False
             )
@@ -315,6 +320,41 @@ def test_verification_can_be_turned_off(tmp_path, servers, certificates):
                           **{"tls.verify": "off"})
 
     run_registered(config, lambda: manager.named("createAgent"))
+
+
+def test_min_version_is_applied(tmp_path, servers, certificates):
+    manager = servers(MockManager(*certificates["local"], max_version=ssl.TLSVersion.TLSv1_2))
+    config = write_config(tmp_path, f"https://127.0.0.1:{manager.port}/graphql",
+                          **{"tls.ca_file": certificates["ca"],
+                             "tls.min_version": "TLSv1.3"})
+
+    log = run_until_exit(config)
+
+    assert manager.requests == []
+    assert "failed to register agent" in log
+
+
+def test_max_version_is_applied(tmp_path, servers, certificates):
+    manager = servers(MockManager(*certificates["local"]))
+    config = write_config(tmp_path, f"https://127.0.0.1:{manager.port}/graphql",
+                          **{"tls.ca_file": certificates["ca"],
+                             "tls.max_version": "TLSv1.2"})
+
+    run_registered(config, lambda: manager.named("createAgent"))
+
+    assert manager.named("createAgent")[0]["tls_version"] == "TLSv1.2"
+
+
+def test_ciphers_are_applied(tmp_path, servers, certificates):
+    manager = servers(MockManager(*certificates["local"]))
+    config = write_config(tmp_path, f"https://127.0.0.1:{manager.port}/graphql",
+                          **{"tls.ca_file": certificates["ca"],
+                             "tls.max_version": "TLSv1.2",
+                             "tls.ciphers": "ECDHE-RSA-AES128-GCM-SHA256"})
+
+    run_registered(config, lambda: manager.named("createAgent"))
+
+    assert manager.named("createAgent")[0]["cipher"] == "ECDHE-RSA-AES128-GCM-SHA256"
 
 
 def test_https_through_proxy_uses_a_tunnel(tmp_path, servers, certificates):
