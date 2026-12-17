@@ -27,7 +27,8 @@ jobs:
     # No support for env here
     runs-on: ${{ vars.LINUX_AMD_RUNNER || 'ubuntu-24.04' }}
 
-    timeout-minutes: 30
+    # The address sanitiser build alone can take 25 minutes
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
