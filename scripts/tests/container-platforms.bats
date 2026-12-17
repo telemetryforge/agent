@@ -51,6 +51,13 @@ setup() {
 	[ "$output" = '["amd64"]' ]
 }
 
+@test "an explicit empty request is refused" {
+	echo '{"container_platforms": ["amd64", "arm64"]}' >"$CONFIG"
+	REQUESTED='[]' run "$SCRIPT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"none of []"* ]]
+}
+
 @test "an empty or malformed list is refused" {
 	echo '{"container_platforms": []}' >"$CONFIG"
 	run "$SCRIPT"
