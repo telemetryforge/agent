@@ -345,17 +345,17 @@ prepare_unit_tests(flb-it- "${UNIT_TESTS_FILES}")
 # Lock tracking and fault injection for flb_oauth2_create_from_config()
 if(TARGET flb-it-oauth2 AND "flb-it-oauth2" IN_LIST FLB_TESTS_INTERNAL_WRAP)
   target_compile_definitions(flb-it-oauth2 PRIVATE FLB_TEST_OAUTH2_WRAP_LOCK)
-  target_link_options(flb-it-oauth2 PRIVATE
-    "LINKER:--wrap=flb_lock_init"
-    "LINKER:--wrap=flb_lock_destroy")
+  target_link_libraries(flb-it-oauth2
+    "-Wl,--wrap=flb_lock_init"
+    "-Wl,--wrap=flb_lock_destroy")
 endif()
 
 # Fault injection for flb_ring_buffer_create()
 if(TARGET flb-it-ring_buffer AND "flb-it-ring_buffer" IN_LIST FLB_TESTS_INTERNAL_WRAP)
   target_compile_definitions(flb-it-ring_buffer PRIVATE
     FLB_TEST_RING_BUFFER_WRAP_MUTEX)
-  target_link_options(flb-it-ring_buffer PRIVATE
-    "LINKER:--wrap=pthread_mutex_init")
+  target_link_libraries(flb-it-ring_buffer
+    "-Wl,--wrap=pthread_mutex_init")
 endif()
 
 # Fault injection for the tail sampling reconciliation
@@ -363,19 +363,19 @@ if(TARGET flb-it-processor_sampling AND
    "flb-it-processor_sampling" IN_LIST FLB_TESTS_INTERNAL_WRAP)
   target_compile_definitions(flb-it-processor_sampling PRIVATE
     FLB_TEST_SAMPLING_WRAP)
-  target_link_options(flb-it-processor_sampling PRIVATE
-    "LINKER:--wrap=ctr_instrumentation_scope_create"
-    "LINKER:--wrap=ctr_attributes_destroy"
-    "LINKER:--wrap=flb_input_trace_append_skip_processor_stages")
+  target_link_libraries(flb-it-processor_sampling
+    "-Wl,--wrap=ctr_instrumentation_scope_create"
+    "-Wl,--wrap=ctr_attributes_destroy"
+    "-Wl,--wrap=flb_input_trace_append_skip_processor_stages")
 endif()
 
 # Fault injection for flb_mp_object_to_cfl()
 if(TARGET flb-it-mp AND "flb-it-mp" IN_LIST FLB_TESTS_INTERNAL_WRAP)
   target_compile_definitions(flb-it-mp PRIVATE FLB_TEST_MP_WRAP_CFL)
-  target_link_options(flb-it-mp PRIVATE
-    "LINKER:--wrap=cfl_variant_create_from_kvlist"
-    "LINKER:--wrap=cfl_container_adopt_variant"
-    "LINKER:--wrap=cfl_kvlist_destroy")
+  target_link_libraries(flb-it-mp
+    "-Wl,--wrap=cfl_variant_create_from_kvlist"
+    "-Wl,--wrap=cfl_container_adopt_variant"
+    "-Wl,--wrap=cfl_kvlist_destroy")
 endif()
 
 if(TARGET flb-it-engine_dispatch)
