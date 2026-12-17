@@ -282,6 +282,7 @@ endforeach()
 set(FLB_TESTS_INTERNAL_WRAP "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(FLB_TESTS_INTERNAL_WRAP
+    flb-it-env
     flb-it-mp
     flb-it-oauth2
     flb-it-processor_sampling
@@ -341,6 +342,13 @@ function(prepare_unit_tests TEST_PREFIX SOURCEFILES)
 endfunction(prepare_unit_tests)
 
 prepare_unit_tests(flb-it- "${UNIT_TESTS_FILES}")
+
+# Fault injection for flb_env_set_extended()
+if(TARGET flb-it-env AND "flb-it-env" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-env PRIVATE FLB_TEST_ENV_WRAP_SDS)
+  target_link_libraries(flb-it-env
+    "-Wl,--wrap=flb_sds_create")
+endif()
 
 # Lock tracking and fault injection for flb_oauth2_create_from_config()
 if(TARGET flb-it-oauth2 AND "flb-it-oauth2" IN_LIST FLB_TESTS_INTERNAL_WRAP)

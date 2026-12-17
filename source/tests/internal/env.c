@@ -1026,6 +1026,66 @@ void test_env_var_overwrite()
     unlink(test_file);
 }
 
+#ifdef FLB_TEST_ENV_WRAP_SDS
+/* The test binary is linked with --wrap=flb_sds_create */
+flb_sds_t __real_flb_sds_create(const char *str);
+
+static int wrap_fail_sds_create = FLB_FALSE;
+
+flb_sds_t __wrap_flb_sds_create(const char *str)
+{
+    if (wrap_fail_sds_create) {
+        wrap_fail_sds_create = FLB_FALSE;
+        return NULL;
+    }
+
+    return __real_flb_sds_create(str);
+}
+
+/* A failed overwrite must leave the previous value in place */
+void test_env_var_overwrite_alloc_failure()
+{
+    int ret;
+    int count;
+    const char *value;
+    struct flb_env *env;
+    struct mk_list *head;
+    struct flb_env_var *var;
+
+    env = flb_env_create();
+    if (!TEST_CHECK(env != NULL)) {
+        return;
+    }
+
+    ret = flb_env_set(env, "OVERWRITE_FAIL_VAR", "old_value");
+    TEST_CHECK(ret >= 0);
+
+    /* the name copy of the new entry fails */
+    wrap_fail_sds_create = FLB_TRUE;
+    ret = flb_env_set(env, "OVERWRITE_FAIL_VAR", "new_value");
+    wrap_fail_sds_create = FLB_FALSE;
+    TEST_CHECK(ret == -1);
+
+    value = flb_env_get(env, "OVERWRITE_FAIL_VAR");
+    if (!TEST_CHECK(value != NULL && strcmp(value, "old_value") == 0)) {
+        TEST_MSG("Got=%s expect=old_value", value ? value : "(null)");
+    }
+
+    count = 0;
+    mk_list_foreach(head, &env->vars) {
+        var = mk_list_entry(head, struct flb_env_var, _head);
+        if (var->name && strcmp(var->name, "OVERWRITE_FAIL_VAR") == 0) {
+            count++;
+        }
+    }
+    if (!TEST_CHECK(count == 1)) {
+        TEST_MSG("expected 1 entry, found %d", count);
+    }
+
+    flb_env_destroy(env);
+}
+#endif
+
 TEST_LIST = {
     { "preset_env_defaults"         , test_preset_env_defaults},
     { "preset_env_overrides"        , test_preset_env_overrides},
@@ -1036,6 +1096,9 @@ TEST_LIST = {
     { "mixed_env_vars"               , test_mixed_env_vars},
     { "file_env_var_missing"         , test_file_env_var_missing},
     { "env_var_overwrite"            , test_env_var_overwrite},
+#ifdef FLB_TEST_ENV_WRAP_SDS
+    { "env_var_overwrite_alloc_failure", test_env_var_overwrite_alloc_failure},
+#endif
     { "expand_default_hyphen"        , test_expand_default_hyphen},
     { "expand_nested_default"        , test_expand_nested_default},
     { "expand_nested_default_depth_limit", test_expand_nested_default_depth_limit},
