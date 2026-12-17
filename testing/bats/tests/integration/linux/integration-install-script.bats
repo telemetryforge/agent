@@ -113,6 +113,19 @@ function download_package_test() {
     done
 }
 
+# The site also has later series, whose packages have another name
+@test "integration: install script only offers versions of its own series" {
+    local install_script="${BATS_TEST_DIRNAME:?}/../../../../../install.sh"
+    assert_file_exist "$install_script"
+
+    export DISTRO_ID=almalinux DISTRO_VERSION=9 DOWNLOAD_DIR="$BATS_TEST_TMPDIR"
+    run env -u FLUENTDO_AGENT_VERSION FLUENTDO_AGENT_URL=https://packages.telemetryforge.io \
+        "$install_script" -d --debug -l "${BATS_TEST_TMPDIR}/install.log"
+    assert_success
+    assert_output --regexp 'Installing latest version: 25\.10\.[0-9]+'
+    refute_output --regexp '(latest|versions): [^(]*26\.'
+}
+
 @test "integration: run install script for all supported targets" {
     local repo_root="${BATS_TEST_DIRNAME:?}/../../../../.."
     local build_config="${repo_root}/build-config.json"
@@ -120,6 +133,15 @@ function download_package_test() {
 
     assert_file_exist "$build_config"
     assert_file_exist "$install_script"
+
+    # Packages of a new version are only uploaded once its first build succeeds
+    local version=${FLUENTDO_AGENT_VERSION#v}
+    run curl --max-time 60 -sSfL "$FLUENTDO_AGENT_URL/?delimiter=/&prefix=$version/"
+    assert_success
+    assert_output --partial '<ListBucketResult'
+    if [[ "$output" != *"<CommonPrefixes>"* ]]; then
+        skip "version $version is not available at $FLUENTDO_AGENT_URL yet"
+    fi
 
     export DOWNLOAD_DIR=${BATS_TEST_TMPDIR:-/tmp/download}
     rm -rf "${DOWNLOAD_DIR:?}/*"

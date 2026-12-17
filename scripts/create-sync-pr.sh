@@ -2,13 +2,24 @@
 set -euo pipefail
 
 # =============================================================================
-# FluentDo Agent - Create Sync PR Tool
+# Telemetry Forge Agent - Create Sync PR Tool
 # =============================================================================
 # This script creates a GitHub PR for upstream sync commits
 # =============================================================================
 
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-REPO_ROOT="${SCRIPT_DIR}/.."
+# This does not work with a symlink to this script
+# SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
+# See https://stackoverflow.com/a/246128/24637657
+SOURCE=${BASH_SOURCE[0]}
+while [ -L "$SOURCE" ]; do # resolve $SOURCE until the file is no longer a symlink
+  SCRIPT_DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
+  SOURCE=$(readlink "$SOURCE")
+  # if $SOURCE was a relative symlink, we need to resolve it relative to the path where the symlink file was located
+  [[ $SOURCE != /* ]] && SOURCE=$SCRIPT_DIR/$SOURCE
+done
+SCRIPT_DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
+
+REPO_ROOT=${REPO_ROOT:-${SCRIPT_DIR}/..}
 cd "$REPO_ROOT"
 
 # Colors for output
@@ -28,7 +39,7 @@ AUTO_MERGE=false
 
 usage() {
     cat << EOF
-${CYAN}FluentDo Create Sync PR Tool${NC}
+${CYAN}Telemetry Forge Create Sync PR Tool${NC}
 
 ${GREEN}Usage:${NC}
     $0 --from VERSION --to VERSION [options]
@@ -220,13 +231,13 @@ collect_commits() {
 
 # Generate PR body
 generate_pr_body() {
-    local pr_body_file="/tmp/fluentdo-pr-body.md"
+    local pr_body_file="/tmp/telemetryforge-pr-body.md"
 
     cat > "$pr_body_file" << EOF
 ## Summary
-Syncs FluentDo Agent with upstream Fluent Bit from ${FROM_VERSION} to ${TO_VERSION}
+Syncs Telemetry Forge Agent with upstream Fluent Bit from ${FROM_VERSION} to ${TO_VERSION}
 
-This PR applies upstream patches to keep FluentDo Agent in sync with Fluent Bit while preserving our customizations.
+This PR applies upstream patches to keep Telemetry Forge Agent in sync with Fluent Bit while preserving our customizations.
 
 ## Changes Applied
 
@@ -248,11 +259,11 @@ fi)
 ## Testing Checklist
 - [ ] Build passes (\`cd source && cmake . && make\`)
 - [ ] Unit tests pass
-- [ ] No regressions in FluentDo features
+- [ ] No regressions in Telemetry Forge features
 - [ ] Security hardening preserved
 - [ ] Custom plugins functional
 
-## FluentDo Customizations Verified
+## Telemetry Forge Customizations Verified
 - [ ] Branding remains intact
 - [ ] Version scheme correct (YY.MM.PATCH)
 - [ ] Custom features working
@@ -315,8 +326,15 @@ create_pr() {
     pr_body_file=$(generate_pr_body)
     local pr_title="feat: sync upstream Fluent Bit from ${FROM_VERSION} to ${TO_VERSION}"
 
+    # Detect the repository from origin remote
+    local repo_url
+    repo_url=$(git remote get-url origin 2>/dev/null)
+    local repo_name
+    repo_name=$(echo "$repo_url" | sed -E 's#.*[:/]([^/]+/[^/]+)(\.git)?$#\1#' | sed 's/\.git$//')
+
     # Build gh pr create command
     local gh_cmd="gh pr create"
+    gh_cmd="$gh_cmd --repo \"$repo_name\""
     gh_cmd="$gh_cmd --title \"$pr_title\""
     gh_cmd="$gh_cmd --body-file \"$pr_body_file\""
     gh_cmd="$gh_cmd --base main"
@@ -327,7 +345,7 @@ create_pr() {
     fi
 
     # Create PR
-    log_info "Creating PR..."
+    log_info "Creating PR in repository: $repo_name"
     log_info "Command: $gh_cmd"  # Debug: show the command
 
     # Run command and capture output
@@ -364,7 +382,7 @@ create_pr() {
 # Main execution
 main() {
     log "${CYAN}╔══════════════════════════════════════════════════════╗${NC}"
-    log "${CYAN}║         FluentDo Create Sync PR Tool                 ║${NC}"
+    log "${CYAN}║         Telemetry Forge Create Sync PR Tool          ║${NC}"
     log "${CYAN}╚══════════════════════════════════════════════════════╝${NC}"
     echo
 

@@ -66,7 +66,7 @@ COPY source/ /source/
 # Some components assume a git repository is present, so we create one otherwise it fails
 RUN git init -q /source/ && \
     git config user.name "Fluent Do Agent Builder" && \
-    git config user.email "info@fluent.do" && \
+    git config user.email "info@telemetryforge.io" && \
     git add -A && \
     git commit -q -a -m "Initial commit for Fluent Do Agent"
 
@@ -142,12 +142,12 @@ ENV FLUENTBIT_VERSION=$FLUENT_BIT_VERSION
 ENV FLUENTDO_AGENT_VERSION=$FLUENTDO_AGENT_VERSION
 
 # We need to override any base image labels
-LABEL vendor='FluentDo at https://fluent.do'
-LABEL maintainer='FluentDo via info@fluent.do'
+LABEL vendor='FluentDo at https://telemetryforge.io'
+LABEL maintainer='FluentDo via info@telemetryforge.io'
 LABEL name='FluentDo Agent'
 LABEL io.k8s.display-name='FluentDo Agent'
 LABEL summary='FluentDo Agent is an Enterprise hardened version of Fluent Bit'
-LABEL url='https://fluent.do'
+LABEL url='https://telemetryforge.io'
 LABEL io.openshift.tags='observability,logging,log-aggregation,fluentdo,fluent-bit'
 LABEL version=${FLUENTDO_AGENT_VERSION}
 LABEL io.k8s.description='FluentDo Agent is a stable, secure by default, OSS (Apache-licensed) downstream distribution of Fluent Bit with predictable releases and long-term supported versions for 24 months.'
@@ -165,8 +165,9 @@ FROM production AS test
 USER root
 
 # We need find and ps/pkill for BATS
+# We need git for the git_config plugin tests
 # hadolint ignore=DL3041
-RUN microdnf update -y && microdnf install -y findutils procps && microdnf clean all
+RUN microdnf update -y && microdnf install -y findutils procps git && microdnf clean all
 
 COPY --from=bats /opt/bats /opt/bats
 RUN /opt/bats/install.sh /usr/local

@@ -1,0 +1,145 @@
+---
+name: Build container manifest and sign
+on:
+  workflow_call:
+    inputs:
+      image-base:
+        description: The base image name to publish and sign.
+        required: true
+        type: string
+    secrets:
+      cosign_private_key:
+        description: The optional Cosign key to use for signing the images.
+        required: false
+      cosign_private_key_password:
+        description: If the Cosign key requires a password then specify here, otherwise not required.
+        required: false
+    outputs:
+      version:
+        description: The resolved container version tag from docker metadata.
+        value: ${{ jobs.build-container-images-manifest.outputs.version }}
+
+env:
+  STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-container-images-manifest:
+    name: Upload multi-arch container image manifests - ${{ inputs.image-base }}
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Extract metadata from Github
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ inputs.image-base }}
+          flavor: |
+            latest=false
+          tags: |
+            # Ensure we strip the 'v' prefix
+            type=semver,pattern={{version}},event=tag
+            # defaults for others
+            type=schedule
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha
+
+      - name: Create sanitised name for artefact
+        id: output-name
+        run: |
+          sanitised_image_base=$(echo "${{ inputs.image-base }}" | tr '/:' '__')
+          echo "sanitised_image_base=${sanitised_image_base}"
+          echo "sanitised_image_base=${sanitised_image_base}" >> $GITHUB_OUTPUT
+        shell: bash
+
+      - name: Download digests for all architectures of ${{ steps.output-name.outputs.sanitised_image_base }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: production-digests-${{ steps.output-name.outputs.sanitised_image_base }}-*
+          path: digests/
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create production manifest
+        run: |
+          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf '${{ inputs.image-base }}@sha256:%s ' *)
+        shell: bash
+        working-directory: digests/
+
+      - name: Inspect image
+        run: |
+          docker buildx imagetools inspect ${{ inputs.image-base }}:${{ steps.meta.outputs.version }}
+        shell: bash
+
+  build-container-images-sign:
+    name: Deploy and sign multi-arch container image manifests - ${{ inputs.image-base }}
+    permissions:
+      contents: read
+      packages: write
+      # This is used to complete the identity challenge
+      # with sigstore/fulcio when running outside of PRs.
+      id-token: write
+    runs-on: ubuntu-latest
+    needs:
+      - build-container-images-manifest
+    env:
+      IMAGE: ${{ inputs.image-base }}:${{ needs.build-container-images-manifest.outputs.version }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image with a key if defined
+        if: ${{ env.COSIGN_PRIVATE_KEY }}
+        # Ensure we move on to OIDC signing as well
+        continue-on-error: true
+        run: |
+          cosign sign --yes --recursive --key env://COSIGN_PRIVATE_KEY "$IMAGE"
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.cosign_private_key }}
+          COSIGN_PASSWORD: ${{ secrets.cosign_private_key_password }} # optional
+        shell: bash
+
+      - name: Sign the images with GitHub OIDC Token
+        # This step uses the identity token to provision an ephemeral certificate
+        # against the sigstore community Fulcio instance, and records it to the
+        # sigstore community Rekor transparency log.
+        #
+        # We use recursive signing on the manifest to cover all the images.
+        continue-on-error: true
+        run: |
+          cosign sign --yes --recursive "$IMAGE"
+        shell: bash

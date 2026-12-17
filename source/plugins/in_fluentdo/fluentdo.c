@@ -33,6 +33,7 @@
 #include <fluent-bit/flb_fstore.h>
 #include <fluent-bit/flb_pack.h>
 #include <fluent-bit/flb_utils.h>
+#include <fluent-bit/tls/flb_tls.h>
 
 #include <stdio.h>
 #ifndef _WIN32
@@ -42,7 +43,7 @@
 #endif
 #include <time.h>
 
-#define FLUENTDO_DEFAULT_URL "https://api.fluent.do/graphql"
+#define FLUENTDO_DEFAULT_URL "https://manager.telemetryforge.io/graphql"
 #define FLUENTDO_DEFAULT_INTERVAL 60
 #define FLUENTDO_SESSION_FILE "session"
 
@@ -62,6 +63,8 @@ struct flb_in_fluentdo {
     char *store_path;
     char *proxy;
 
+    struct flb_tls *tls;            /* Client TLS context for https:// */
+
     char *agent_token;
     flb_sds_t agent_id;
 
@@ -80,6 +83,66 @@ struct flb_in_fluentdo {
     struct flb_fstore_stream *fs_stream;
     struct flb_fstore_file *fs_file;
 };
+
+/*
+ * Create the client TLS context when api_url uses https://. The context is
+ * owned by the plugin: ins->tls only exists when the user sets 'tls on', and
+ * the scheme alone must be enough to encrypt the traffic.
+ */
+static int tls_init(struct flb_in_fluentdo *ctx)
+{
+    struct flb_input_instance *ins = ctx->ins;
+
+    if (strncmp(ctx->api_url, "https://", 8) != 0) {
+#ifdef FLB_HAVE_TLS
+        if (ins->use_tls == FLB_TRUE) {
+            flb_plg_error(ins, "'tls' is enabled but api_url does not use https://");
+            return -1;
+        }
+#endif
+        return 0;
+    }
+
+#ifdef FLB_HAVE_TLS
+    ctx->tls = flb_tls_create(FLB_TLS_CLIENT_MODE,
+                              ins->tls_verify,
+                              ins->tls_debug,
+                              ins->tls_vhost,
+                              ins->tls_ca_path,
+                              ins->tls_ca_file,
+                              ins->tls_crt_file,
+                              ins->tls_key_file,
+                              ins->tls_key_passwd);
+    if (!ctx->tls) {
+        flb_plg_error(ins, "could not create TLS context");
+        return -1;
+    }
+
+    if (ins->tls_verify == FLB_TRUE) {
+        /* A trusted certificate for another host is not good enough */
+        flb_tls_set_verify_hostname(ctx->tls, FLB_TRUE);
+    }
+    else {
+        flb_plg_warn(ins, "tls.verify is off: the identity of %s is not checked",
+                     ctx->api_url);
+    }
+
+    return 0;
+#else
+    flb_plg_error(ins, "api_url uses https:// but this build has no TLS support");
+    return -1;
+#endif
+}
+
+static void tls_exit(struct flb_in_fluentdo *ctx)
+{
+#ifdef FLB_HAVE_TLS
+    if (ctx->tls) {
+        flb_tls_destroy(ctx->tls);
+        ctx->tls = NULL;
+    }
+#endif
+}
 
 /* Generate unique agent name from hostname and machine ID */
 static char *generate_agent_name(struct flb_input_instance *ins)
@@ -406,7 +469,7 @@ static int send_metrics(struct flb_in_fluentdo *ctx, struct flb_config *config)
     /* Create GraphQL client with agent token for metrics */
     flb_plg_debug(ctx->ins, "creating GraphQL client for metrics with agent_token");
     metrics_client = flb_graphql_client_create(ctx->api_url, ctx->agent_token,
-                                                ctx->proxy, ctx->ins->tls, config);
+                                                ctx->proxy, ctx->tls, config);
     if (!metrics_client) {
         flb_plg_error(ctx->ins, "failed to create GraphQL client for metrics");
         return -1;
@@ -505,6 +568,16 @@ static int cb_fluentdo_init(struct flb_input_instance *ins,
         return -1;
     }
 
+    /* Set up TLS before anything can be sent */
+    if (tls_init(ctx) != 0) {
+        tls_exit(ctx);
+        flb_free(ctx);
+        return -1;
+    }
+
+    /* Prepare version with "v" prefix */
+    snprintf(version, sizeof(version), "v%s", FLB_VERSION_STR);
+
     /* Initialize file store for session persistence */
     if (ctx->store_path) {
         ret = store_init(ctx);
@@ -547,9 +620,10 @@ static int cb_fluentdo_init(struct flb_input_instance *ins,
 
     /* Create GraphQL client (needed for both registration and metrics/labels) */
     ctx->graphql_client = flb_graphql_client_create(ctx->api_url, ctx->api_token,
-                                                     ctx->proxy, ins->tls, config);
+                                                     ctx->proxy, ctx->tls, config);
     if (!ctx->graphql_client) {
         flb_plg_error(ins, "failed to create GraphQL client");
+        tls_exit(ctx);
         flb_free(ctx);
         return -1;
     }
@@ -583,9 +657,6 @@ static int cb_fluentdo_init(struct flb_input_instance *ins,
 #else
         snprintf(arch, sizeof(arch), "unknown");
 #endif
-
-        /* Prepare version with "v" prefix */
-        snprintf(version, sizeof(version), "v%s", FLB_VERSION_STR);
 
         /* Read config file using flb_file_read */
         if (config->conf_path_file) {
@@ -636,6 +707,7 @@ static int cb_fluentdo_init(struct flb_input_instance *ins,
                 flb_sds_destroy(config_content);
             }
             flb_graphql_client_destroy(ctx->graphql_client);
+            tls_exit(ctx);
             flb_free(ctx);
             return -1;
         }
@@ -680,38 +752,35 @@ static int cb_fluentdo_init(struct flb_input_instance *ins,
             config_content = flb_file_read(config->conf_path_file);
         }
 
-        /* Update agent config and labels using agent token */
-        if (config_content || (ctx->labels && mk_list_size(ctx->labels) > 0)) {
-            /* Set build metadata if available */
+        /* Set build metadata if available */
 #ifdef FLUENTDO_AGENT_DISTRO
-            distro = TOSTRING(FLUENTDO_AGENT_DISTRO);
+        distro = TOSTRING(FLUENTDO_AGENT_DISTRO);
 #endif
 
 #ifdef FLUENTDO_AGENT_PACKAGE_TYPE
-            package_type = TOSTRING(FLUENTDO_AGENT_PACKAGE_TYPE);
+        package_type = TOSTRING(FLUENTDO_AGENT_PACKAGE_TYPE);
 #endif
 
-            /* Create GraphQL client with agent token for update */
-            update_client = flb_graphql_client_create(ctx->api_url, ctx->agent_token,
-                                                      ctx->proxy, ins->tls, config);
-            if (!update_client) {
-                flb_plg_error(ins, "failed to create GraphQL client for update");
-                if (config_content) {
-                    flb_sds_destroy(config_content);
-                }
+        /*
+         * Update agent version, config and labels using agent token. The version
+         * is always sent: the agent might have been upgraded since it registered.
+         */
+        update_client = flb_graphql_client_create(ctx->api_url, ctx->agent_token,
+                                                  ctx->proxy, ctx->tls, config);
+        if (!update_client) {
+            flb_plg_error(ins, "failed to create GraphQL client for update");
+        }
+        else {
+            ret = flb_graphql_update_agent(update_client, ctx->agent_id, version,
+                                           config_content, distro, package_type, ctx->labels);
+            if (ret == 0) {
+                flb_plg_info(ins, "agent updated successfully");
             }
             else {
-                ret = flb_graphql_update_agent(update_client, ctx->agent_id,
-                                              config_content, distro, package_type, ctx->labels);
-                if (ret == 0) {
-                    flb_plg_info(ins, "agent updated successfully");
-                }
-                else {
-                    flb_plg_warn(ins, "failed to update agent");
-                }
-
-                flb_graphql_client_destroy(update_client);
+                flb_plg_warn(ins, "failed to update agent");
             }
+
+            flb_graphql_client_destroy(update_client);
         }
 
         if (config_content) {
@@ -729,6 +798,7 @@ static int cb_fluentdo_init(struct flb_input_instance *ins,
     if (ret == -1) {
         flb_plg_error(ins, "failed to set up collector");
         flb_graphql_client_destroy(ctx->graphql_client);
+        tls_exit(ctx);
         if (ctx->agent_id) {
             flb_sds_destroy(ctx->agent_id);
         }
@@ -761,6 +831,8 @@ static int cb_fluentdo_exit(void *data, struct flb_config *config)
     if (ctx->graphql_client) {
         flb_graphql_client_destroy(ctx->graphql_client);
     }
+
+    tls_exit(ctx);
 
     if (ctx->agent_id) {
         flb_sds_destroy(ctx->agent_id);
@@ -824,7 +896,7 @@ static struct flb_config_map config_map[] = {
     },
     {
      FLB_CONFIG_MAP_STR, "proxy", NULL,
-     0, FLB_FALSE, offsetof(struct flb_in_fluentdo, proxy),
+     0, FLB_TRUE, offsetof(struct flb_in_fluentdo, proxy),
      "Specify an HTTP Proxy in format http://host:port"
     },
     {
@@ -845,5 +917,5 @@ struct flb_input_plugin in_fluentdo_plugin = {
     .cb_flush_buf = NULL,
     .cb_exit      = cb_fluentdo_exit,
     .config_map   = config_map,
-    .flags        = 0
+    .flags        = FLB_IO_OPT_TLS
 };

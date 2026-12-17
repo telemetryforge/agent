@@ -15,6 +15,14 @@ setupFile() {
     skipIfNotLinux
 }
 
+# EL 7 and 8 reject the signature of the 25.10.24 packages. Later packages for them are not signed,
+# so this stops skipping once one is published.
+function skip_rejected_signature() {
+    if [[ "$output" == *"Installing latest version: 25.10.24"* ]]; then
+        skip "the signature of the published 25.10.24 package is not valid on $1"
+    fi
+}
+
 @test "integration: install of centos/7" {
     local repo_root="${BATS_TEST_DIRNAME:?}/../../../../.."
     local install_script="${repo_root}/install.sh"
@@ -23,6 +31,7 @@ setupFile() {
         centos:7 /bin/sh -c 'sed -i -e "s|^mirrorlist=http://mirrorlist.centos.org|#mirrorlist=http://mirrorlist.centos.org|g" /etc/yum.repos.d/CentOS-Base.repo && \
             sed -i -e "s|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g" /etc/yum.repos.d/CentOS-Base.repo && \
             /install.sh --debug'
+    skip_rejected_signature "centos/7"
     assert_success
     assert_output --partial 'FluentDo Agent installation completed successfully!'
     refute_output --partial '[ERROR]'
@@ -33,7 +42,9 @@ setupFile() {
     local install_script="${repo_root}/install.sh"
     assert_file_exist "$install_script"
     run ${CONTAINER_RUNTIME:-docker} run --rm -t -v "${install_script}:/install.sh:ro" \
-        almalinux:8 /bin/sh -c '/install.sh --debug'
+        almalinux:8 /bin/sh -c 'yum install -y epel-release && \
+            /install.sh --debug'
+    skip_rejected_signature "almalinux/8"
     assert_success
     assert_output --partial 'FluentDo Agent installation completed successfully!'
     refute_output --partial '[ERROR]'
