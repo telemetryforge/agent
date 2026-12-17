@@ -44,6 +44,7 @@ PLUGINS=(
 	scenarios/processor_dedup
 	scenarios/processor_log_sampling
 	scenarios/structured_options
+	scenarios/telemetryforge
 )
 
 function run_suite() {

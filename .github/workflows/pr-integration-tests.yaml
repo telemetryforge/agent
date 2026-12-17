@@ -53,7 +53,7 @@ jobs:
             bison build-essential cmake curl flex git pkg-config \
             libbpf-dev libcurl4-openssl-dev libgit2-dev libsasl2-dev libssl-dev \
             libsystemd-dev libyaml-dev zlib1g-dev \
-            python3-venv valgrind
+            openssl python3-venv valgrind
         shell: bash
 
       - name: Build the agent and run tests
