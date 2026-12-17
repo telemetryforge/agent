@@ -349,10 +349,6 @@ FROM $BASE_BUILDER AS builder
 ARG FLB_NIGHTLY_BUILD
 ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
-# The commit being built, the Git history is not available here
-ARG FLB_GIT_HASH
-ENV FLB_GIT_HASH=$FLB_GIT_HASH
-
 # Docker context must be the base of the repo
 WORKDIR /tmp/fluent-bit/
 # The libgit2 of EL 7 and 8 is too old for the git_config plugin, so link a newer one statically
@@ -360,6 +356,9 @@ COPY packaging/build-static-git2.sh ./packaging/build-static-git2.sh
 RUN /bin/bash packaging/build-static-git2.sh
 ENV PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
 
+# The commit being built, the Git history is not available here
+ARG FLB_GIT_HASH
+ENV FLB_GIT_HASH=$FLB_GIT_HASH
 COPY . ./
 
 WORKDIR /tmp/fluent-bit/build/
