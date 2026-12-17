@@ -276,6 +276,19 @@ foreach(test_data ${UNIT_TESTS_DATA})
   FLB_TEST_COPY_DATA(${test_data})
 endforeach()
 
+# Tests that replace library functions with -Wl,--wrap to inject failures.
+# The wrap only applies to calls resolved at link time, so these tests link
+# the static library. GNU ld and lld support it; other linkers skip them.
+set(FLB_TESTS_INTERNAL_WRAP "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(FLB_TESTS_INTERNAL_WRAP
+    flb-it-env
+    flb-it-mp
+    flb-it-oauth2
+    flb-it-processor_sampling
+    flb-it-ring_buffer)
+endif()
+
 # Prepare list of unit tests function
 function(prepare_unit_tests TEST_PREFIX SOURCEFILES)
   foreach(source_file ${SOURCEFILES})
@@ -310,7 +323,11 @@ function(prepare_unit_tests TEST_PREFIX SOURCEFILES)
         target_link_libraries(${source_file_we} flb-sp)
       endif()
 
-      target_link_libraries(${source_file_we} ${FLB_TEST_LINK_LIBRARY} cfl-static)
+      if("${source_file_we}" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+        target_link_libraries(${source_file_we} fluent-bit-static cfl-static)
+      else()
+        target_link_libraries(${source_file_we} ${FLB_TEST_LINK_LIBRARY} cfl-static)
+      endif()
 
       if(FLB_AVRO_ENCODER)
         target_link_libraries(${source_file_we} avro-static jansson)
@@ -325,6 +342,49 @@ function(prepare_unit_tests TEST_PREFIX SOURCEFILES)
 endfunction(prepare_unit_tests)
 
 prepare_unit_tests(flb-it- "${UNIT_TESTS_FILES}")
+
+# Fault injection for flb_env_set_extended()
+if(TARGET flb-it-env AND "flb-it-env" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-env PRIVATE FLB_TEST_ENV_WRAP_SDS)
+  target_link_libraries(flb-it-env
+    "-Wl,--wrap=flb_sds_create")
+endif()
+
+# Lock tracking and fault injection for flb_oauth2_create_from_config()
+if(TARGET flb-it-oauth2 AND "flb-it-oauth2" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-oauth2 PRIVATE FLB_TEST_OAUTH2_WRAP_LOCK)
+  target_link_libraries(flb-it-oauth2
+    "-Wl,--wrap=flb_lock_init"
+    "-Wl,--wrap=flb_lock_destroy")
+endif()
+
+# Fault injection for flb_ring_buffer_create()
+if(TARGET flb-it-ring_buffer AND "flb-it-ring_buffer" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-ring_buffer PRIVATE
+    FLB_TEST_RING_BUFFER_WRAP_MUTEX)
+  target_link_libraries(flb-it-ring_buffer
+    "-Wl,--wrap=pthread_mutex_init")
+endif()
+
+# Fault injection for the tail sampling reconciliation
+if(TARGET flb-it-processor_sampling AND
+   "flb-it-processor_sampling" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-processor_sampling PRIVATE
+    FLB_TEST_SAMPLING_WRAP)
+  target_link_libraries(flb-it-processor_sampling
+    "-Wl,--wrap=ctr_instrumentation_scope_create"
+    "-Wl,--wrap=ctr_attributes_destroy"
+    "-Wl,--wrap=flb_input_trace_append_skip_processor_stages")
+endif()
+
+# Fault injection for flb_mp_object_to_cfl()
+if(TARGET flb-it-mp AND "flb-it-mp" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-mp PRIVATE FLB_TEST_MP_WRAP_CFL)
+  target_link_libraries(flb-it-mp
+    "-Wl,--wrap=cfl_variant_create_from_kvlist"
+    "-Wl,--wrap=cfl_container_adopt_variant"
+    "-Wl,--wrap=cfl_kvlist_destroy")
+endif()
 
 if(TARGET flb-it-engine_dispatch)
   target_include_directories(flb-it-engine_dispatch PRIVATE

@@ -1347,7 +1347,151 @@ void test_private_key_jwt_x5t_header(void)
     flb_config_exit(config);
 }
 
+#ifdef FLB_TEST_OAUTH2_WRAP_LOCK
+/*
+ * The test binary is linked with --wrap for the lock functions, to see that
+ * only an initialized lock is destroyed, and to make its creation fail.
+ */
+int __real_flb_lock_init(flb_lock_t *lock);
+int __real_flb_lock_destroy(flb_lock_t *lock);
+
+static int wrap_lock_tracking = FLB_FALSE;
+static int wrap_lock_fail_init = FLB_FALSE;
+static flb_lock_t *wrap_lock_initialized = NULL;
+static int wrap_lock_bad_destroys = 0;
+static int wrap_lock_destroys = 0;
+
+int __wrap_flb_lock_init(flb_lock_t *lock)
+{
+    if (wrap_lock_tracking && wrap_lock_fail_init) {
+        return -1;
+    }
+
+    if (wrap_lock_tracking) {
+        wrap_lock_initialized = lock;
+    }
+
+    return __real_flb_lock_init(lock);
+}
+
+int __wrap_flb_lock_destroy(flb_lock_t *lock)
+{
+    if (wrap_lock_tracking) {
+        wrap_lock_destroys++;
+        if (lock != wrap_lock_initialized) {
+            /* never initialized: do not hand it to the real destroy */
+            wrap_lock_bad_destroys++;
+            return -1;
+        }
+        wrap_lock_initialized = NULL;
+    }
+
+    return __real_flb_lock_destroy(lock);
+}
+
+static void wrap_lock_reset(int fail_init)
+{
+    wrap_lock_tracking = FLB_TRUE;
+    wrap_lock_fail_init = fail_init;
+    wrap_lock_initialized = NULL;
+    wrap_lock_bad_destroys = 0;
+    wrap_lock_destroys = 0;
+}
+#endif
+
+/*
+ * The configuration checks fail before the upstream is set up: the context
+ * must be released without touching a lock that was never initialized.
+ */
+void test_create_rejects_invalid_config(void)
+{
+    struct flb_config *config;
+    struct flb_oauth2 *ctx;
+    struct flb_oauth2_config cfg = {0};
+
+    config = flb_config_init();
+    TEST_CHECK(config != NULL);
+    if (!config) {
+        return;
+    }
+
+    cfg.enabled = FLB_TRUE;
+
+#ifdef FLB_TEST_OAUTH2_WRAP_LOCK
+    wrap_lock_reset(FLB_FALSE);
+#endif
+
+    /* no token_url */
+    ctx = flb_oauth2_create_from_config(config, &cfg);
+    TEST_CHECK(ctx == NULL);
+
+#ifdef FLB_TEST_OAUTH2_WRAP_LOCK
+    if (!TEST_CHECK(wrap_lock_bad_destroys == 0)) {
+        TEST_MSG("an uninitialized lock was destroyed");
+    }
+    TEST_CHECK(wrap_lock_destroys == 1);
+    wrap_lock_reset(FLB_FALSE);
+#endif
+
+    /* private_key_jwt without client_id, key or certificate */
+    cfg.token_url = flb_sds_create("http://127.0.0.1/token");
+    cfg.auth_method = FLB_OAUTH2_AUTH_METHOD_PRIVATE_KEY_JWT;
+    ctx = flb_oauth2_create_from_config(config, &cfg);
+    TEST_CHECK(ctx == NULL);
+
+#ifdef FLB_TEST_OAUTH2_WRAP_LOCK
+    if (!TEST_CHECK(wrap_lock_bad_destroys == 0)) {
+        TEST_MSG("an uninitialized lock was destroyed");
+    }
+    TEST_CHECK(wrap_lock_destroys == 1);
+    wrap_lock_tracking = FLB_FALSE;
+#endif
+
+    flb_oauth2_config_destroy(&cfg);
+    flb_config_exit(config);
+}
+
+#ifdef FLB_TEST_OAUTH2_WRAP_LOCK
+/* A lock that cannot be initialized must fail the creation */
+void test_create_lock_init_failure(void)
+{
+    struct flb_config *config;
+    struct flb_oauth2 *ctx;
+    struct flb_oauth2_config cfg = {0};
+
+    config = flb_config_init();
+    TEST_CHECK(config != NULL);
+    if (!config) {
+        return;
+    }
+
+    cfg.enabled = FLB_TRUE;
+    cfg.auth_method = FLB_OAUTH2_AUTH_METHOD_BASIC;
+    cfg.token_url = flb_sds_create("http://127.0.0.1/token");
+    cfg.client_id = flb_sds_create("id");
+    cfg.client_secret = flb_sds_create("secret");
+
+    wrap_lock_reset(FLB_TRUE);
+    ctx = flb_oauth2_create_from_config(config, &cfg);
+    wrap_lock_tracking = FLB_FALSE;
+
+    if (!TEST_CHECK(ctx == NULL)) {
+        flb_oauth2_destroy(ctx);
+    }
+    if (!TEST_CHECK(wrap_lock_destroys == 0)) {
+        TEST_MSG("a lock that failed to initialize was destroyed");
+    }
+
+    flb_oauth2_config_destroy(&cfg);
+    flb_config_exit(config);
+}
+#endif
+
 TEST_LIST = {
+    {"create_rejects_invalid_config", test_create_rejects_invalid_config},
+#ifdef FLB_TEST_OAUTH2_WRAP_LOCK
+    {"create_lock_init_failure", test_create_lock_init_failure},
+#endif
     {"parse_refreshes_token_transactionally",
      test_parse_refreshes_token_transactionally},
     {"parse_accepts_quoted_expires_in", test_parse_accepts_quoted_expires_in},

@@ -746,6 +746,141 @@ static void test_preflight_formats(void)
     flb_mp_preflight_destroy(scan);
 }
 
+#ifdef FLB_TEST_MP_WRAP_CFL
+/*
+ * The test binary is linked with --wrap for these CFL functions, so a test
+ * can make one of them fail and check what flb_mp_object_to_cfl() releases.
+ */
+struct cfl_variant *__real_cfl_variant_create_from_kvlist(struct cfl_kvlist *value);
+int __real_cfl_container_adopt_variant(struct cfl_variant *variant);
+void __real_cfl_kvlist_destroy(struct cfl_kvlist *list);
+
+static int wrap_fail_variant_create = FLB_FALSE;
+static int wrap_fail_adopt = FLB_FALSE;
+static struct cfl_kvlist *wrap_failed_kvlist = NULL;
+static int wrap_failed_kvlist_destroyed = FLB_FALSE;
+
+struct cfl_variant *__wrap_cfl_variant_create_from_kvlist(struct cfl_kvlist *value)
+{
+    if (wrap_fail_variant_create) {
+        wrap_fail_variant_create = FLB_FALSE;
+        wrap_failed_kvlist = value;
+        return NULL;
+    }
+
+    return __real_cfl_variant_create_from_kvlist(value);
+}
+
+int __wrap_cfl_container_adopt_variant(struct cfl_variant *variant)
+{
+    if (wrap_fail_adopt) {
+        wrap_fail_adopt = FLB_FALSE;
+        if (variant != NULL && variant->type == CFL_VARIANT_KVLIST) {
+            wrap_failed_kvlist = variant->data.as_kvlist;
+        }
+        return -1;
+    }
+
+    return __real_cfl_container_adopt_variant(variant);
+}
+
+void __wrap_cfl_kvlist_destroy(struct cfl_kvlist *list)
+{
+    if (list != NULL && list == wrap_failed_kvlist) {
+        wrap_failed_kvlist_destroyed = FLB_TRUE;
+        wrap_failed_kvlist = NULL;
+    }
+
+    __real_cfl_kvlist_destroy(list);
+}
+
+static void object_to_cfl_failure(int *fail_flag)
+{
+    int ret;
+    int type;
+    char *buf;
+    size_t size;
+    size_t off = 0;
+    char *json = "{\"key\": \"value\", \"nested\": {\"a\": 1}}";
+    msgpack_unpacked result;
+    struct cfl_object *obj;
+
+    ret = flb_pack_json(json, strlen(json), &buf, &size, &type, NULL);
+    if (!TEST_CHECK(ret == 0)) {
+        return;
+    }
+
+    msgpack_unpacked_init(&result);
+    ret = msgpack_unpack_next(&result, buf, size, &off);
+    TEST_CHECK(ret == MSGPACK_UNPACK_SUCCESS);
+
+    wrap_failed_kvlist = NULL;
+    wrap_failed_kvlist_destroyed = FLB_FALSE;
+    *fail_flag = FLB_TRUE;
+
+    obj = flb_mp_object_to_cfl(&result.data);
+    *fail_flag = FLB_FALSE;
+
+    TEST_CHECK(obj == NULL);
+    if (obj) {
+        cfl_object_destroy(obj);
+    }
+
+    /* The converted kvlist must be released exactly once, not leaked */
+    if (!TEST_CHECK(wrap_failed_kvlist_destroyed == FLB_TRUE)) {
+        TEST_MSG("the converted kvlist was not released");
+    }
+
+    msgpack_unpacked_destroy(&result);
+    flb_free(buf);
+}
+
+/* A failure to wrap the converted map in a variant must not leak it */
+void test_object_to_cfl_variant_failure()
+{
+    object_to_cfl_failure(&wrap_fail_variant_create);
+}
+
+/* A failure to adopt the variant must release it, and only once */
+void test_object_to_cfl_adopt_failure()
+{
+    object_to_cfl_failure(&wrap_fail_adopt);
+}
+#endif
+
+/* A converted map keeps the kvlist object type */
+void test_object_to_cfl_type()
+{
+    int ret;
+    int type;
+    char *buf;
+    size_t size;
+    size_t off = 0;
+    char *json = "{\"key\": \"value\"}";
+    msgpack_unpacked result;
+    struct cfl_object *obj;
+
+    ret = flb_pack_json(json, strlen(json), &buf, &size, &type, NULL);
+    if (!TEST_CHECK(ret == 0)) {
+        return;
+    }
+
+    msgpack_unpacked_init(&result);
+    ret = msgpack_unpack_next(&result, buf, size, &off);
+    TEST_CHECK(ret == MSGPACK_UNPACK_SUCCESS);
+
+    obj = flb_mp_object_to_cfl(&result.data);
+    if (TEST_CHECK(obj != NULL)) {
+        TEST_CHECK(obj->type == CFL_OBJECT_KVLIST);
+        TEST_CHECK(obj->variant != NULL &&
+                   obj->variant->type == CFL_VARIANT_KVLIST);
+        cfl_object_destroy(obj);
+    }
+
+    msgpack_unpacked_destroy(&result);
+    flb_free(buf);
+}
+
 TEST_LIST = {
     {"preflight", test_preflight},
     {"preflight_formats", test_preflight_formats},
@@ -757,5 +892,10 @@ TEST_LIST = {
     {"accessor_keys_remove_subkey_keys" , test_keys_remove_subkey_keys},
     {"object_to_cfl_to_msgpack" , test_object_to_cfl_to_msgpack},
     {"test_remove_sibling_subkeys" , test_remove_sibling_subkeys},
+    {"object_to_cfl_type" , test_object_to_cfl_type},
+#ifdef FLB_TEST_MP_WRAP_CFL
+    {"object_to_cfl_variant_failure" , test_object_to_cfl_variant_failure},
+    {"object_to_cfl_adopt_failure" , test_object_to_cfl_adopt_failure},
+#endif
     { 0 }
 };

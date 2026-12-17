@@ -411,7 +411,8 @@ struct flb_tls *flb_tls_create(int mode,
     tls->verify_hostname = FLB_FALSE;
     tls->system_certificates_loaded = FLB_FALSE;
 #if defined(FLB_SYSTEM_WINDOWS) || defined(FLB_SYSTEM_MACOS)
-    if (ca_path == NULL && ca_file == NULL && mode == FLB_TLS_CLIENT_MODE) {
+    if (ca_path == NULL && ca_file == NULL &&
+        (mode == FLB_TLS_CLIENT_MODE || mode == FLB_TLS_CLIENT_MODE_DGRAM)) {
         tls->system_certificates_loaded = FLB_TRUE;
     }
 #endif

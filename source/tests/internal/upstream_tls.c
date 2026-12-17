@@ -21,6 +21,9 @@
 
 #ifdef FLB_HAVE_TLS
 
+/* OPENSSL_NO_DTLS */
+#include <openssl/opensslconf.h>
+
 #ifdef FLB_SYSTEM_WINDOWS
 #include <fluent-bit/flb_compat.h>
 #else
@@ -1263,6 +1266,234 @@ static int crl_mock_set_crl_file(void *ctx_backend, const char *crl_file)
     return m->ret;
 }
 
+/*
+ * A DTLS client without a CA file or path uses the system store, like a TLS
+ * client. On Windows and macOS that store is refreshed on each new session.
+ */
+static void tls_client_system_certificates_check(int mode)
+{
+    int expected;
+    struct flb_tls *tls;
+
+#if defined(FLB_SYSTEM_WINDOWS) || defined(FLB_SYSTEM_MACOS)
+    expected = FLB_TRUE;
+#else
+    expected = FLB_FALSE;
+#endif
+
+    tls = flb_tls_create(mode, FLB_TRUE, 0, NULL, NULL, NULL,
+                         NULL, NULL, NULL);
+    if (!TEST_CHECK(tls != NULL)) {
+        return;
+    }
+
+    if (!TEST_CHECK(tls->system_certificates_loaded == expected)) {
+        TEST_MSG("mode %d: system_certificates_loaded=%d, expected %d",
+                 mode, tls->system_certificates_loaded, expected);
+    }
+
+    flb_tls_destroy(tls);
+}
+
+void test_tls_client_system_certificates(void)
+{
+    tls_client_system_certificates_check(FLB_TLS_CLIENT_MODE);
+}
+
+#ifndef OPENSSL_NO_DTLS
+void test_tls_client_dgram_system_certificates(void)
+{
+    tls_client_system_certificates_check(FLB_TLS_CLIENT_MODE_DGRAM);
+}
+#endif
+
+#ifndef FLB_SYSTEM_WINDOWS
+/*
+ * Leading fields of the OpenSSL backend context (struct tls_context in
+ * src/tls/openssl.c), to reach the SSL_CTX it ends up with.
+ */
+struct test_openssl_context_prefix {
+    int debug_level;
+    SSL_CTX *ctx;
+};
+
+#ifndef OPENSSL_NO_DTLS
+
+/* 'tls.verify_client_cert' must apply to a DTLS server as to a TLS server */
+static void tls_server_verify_client_check(int mode)
+{
+    int ret;
+    int verify_mode;
+    int required;
+    struct flb_tls *tls;
+    struct test_openssl_context_prefix *backend;
+
+    tls = flb_tls_create(mode, FLB_FALSE, 0, NULL, NULL, NULL,
+                         NULL, NULL, NULL);
+    if (!TEST_CHECK(tls != NULL)) {
+        return;
+    }
+
+    ret = flb_tls_set_verify_client(tls, FLB_TRUE);
+    TEST_CHECK(ret == 0);
+
+    backend = tls->ctx;
+    verify_mode = SSL_CTX_get_verify_mode(backend->ctx);
+    required = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
+    if (!TEST_CHECK((verify_mode & required) == required)) {
+        TEST_MSG("mode %d: verify mode 0x%x does not require a client "
+                 "certificate", mode, verify_mode);
+    }
+
+    flb_tls_destroy(tls);
+}
+
+void test_tls_server_verify_client(void)
+{
+    tls_server_verify_client_check(FLB_TLS_SERVER_MODE);
+}
+
+void test_tls_server_dgram_verify_client(void)
+{
+    tls_server_verify_client_check(FLB_TLS_SERVER_MODE_DGRAM);
+}
+#endif /* OPENSSL_NO_DTLS */
+
+/* Run an in-memory handshake; returns 0 once both sides completed it */
+static int test_tls_memory_handshake(SSL *server, SSL *client)
+{
+    int i;
+    int ret;
+    int server_done = FLB_FALSE;
+    int client_done = FLB_FALSE;
+
+    for (i = 0; i < 100 && (!server_done || !client_done); i++) {
+        if (!client_done) {
+            ret = SSL_do_handshake(client);
+            if (ret == 1) {
+                client_done = FLB_TRUE;
+            }
+            else if (SSL_get_error(client, ret) != SSL_ERROR_WANT_READ) {
+                return -1;
+            }
+        }
+        if (!server_done) {
+            ret = SSL_do_handshake(server);
+            if (ret == 1) {
+                server_done = FLB_TRUE;
+            }
+            else if (SSL_get_error(server, ret) != SSL_ERROR_WANT_READ) {
+                return -1;
+            }
+        }
+    }
+
+    return (server_done && client_done) ? 0 : -1;
+}
+
+/*
+ * Handshake against the server context of 'tls' with a client offering the
+ * 'offer' ALPN list (wire format). The selected protocol length is stored in
+ * 'selected_len'.
+ */
+static int test_tls_alpn_handshake(struct flb_tls *tls,
+                                   const char *offer, size_t offer_len,
+                                   unsigned int *selected_len)
+{
+    int ret;
+    const unsigned char *selected;
+    BIO *server_bio;
+    BIO *client_bio;
+    SSL *server;
+    SSL *client;
+    SSL_CTX *client_ctx;
+    struct test_openssl_context_prefix *backend;
+
+    *selected_len = 0;
+    backend = tls->ctx;
+
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+    client_ctx = SSL_CTX_new(SSLv23_client_method());
+#else
+    client_ctx = SSL_CTX_new(TLS_client_method());
+#endif
+    if (client_ctx == NULL) {
+        return -2;
+    }
+    SSL_CTX_set_verify(client_ctx, SSL_VERIFY_NONE, NULL);
+
+    server = SSL_new(backend->ctx);
+    client = SSL_new(client_ctx);
+    if (server == NULL || client == NULL ||
+        SSL_set_alpn_protos(client, (const unsigned char *) offer,
+                            offer_len) != 0 ||
+        BIO_new_bio_pair(&server_bio, 0, &client_bio, 0) != 1) {
+        SSL_free(client);
+        SSL_free(server);
+        SSL_CTX_free(client_ctx);
+        return -2;
+    }
+
+    SSL_set_bio(server, server_bio, server_bio);
+    SSL_set_bio(client, client_bio, client_bio);
+    SSL_set_accept_state(server);
+    SSL_set_connect_state(client);
+
+    ret = test_tls_memory_handshake(server, client);
+    if (ret == 0) {
+        SSL_get0_alpn_selected(server, &selected, selected_len);
+    }
+
+    SSL_free(client);
+    SSL_free(server);
+    SSL_CTX_free(client_ctx);
+
+    return ret;
+}
+
+/*
+ * A server ALPN list longer than 127 bytes must keep its real length: the
+ * length byte was read as a signed char and handed to OpenSSL as a huge
+ * value, so a list without a match was read past its end.
+ */
+void test_tls_server_alpn_long_list(void)
+{
+    int ret;
+    char crt[4096];
+    char key[4096];
+    char alpn[160];
+    unsigned int selected_len;
+    struct flb_tls *tls;
+
+    snprintf(crt, sizeof(crt), "%sdata/tls/certificate.pem",
+             FLB_TESTS_DATA_PATH);
+    snprintf(key, sizeof(key), "%sdata/tls/private_key.pem",
+             FLB_TESTS_DATA_PATH);
+
+    /* one 140 byte token and "h2": 144 bytes in wire format */
+    memset(alpn, 'a', 140);
+    memcpy(alpn + 140, ",h2", 4);
+
+    tls = flb_tls_create(FLB_TLS_SERVER_MODE, FLB_FALSE, 0,
+                         NULL, NULL, NULL, crt, key, NULL);
+    if (!TEST_CHECK(tls != NULL)) {
+        return;
+    }
+    TEST_CHECK(flb_tls_set_alpn(tls, alpn) == 0);
+
+    /* a protocol from the server list is selected */
+    ret = test_tls_alpn_handshake(tls, "\x02h2", 3, &selected_len);
+    TEST_CHECK(ret == 0);
+    TEST_CHECK(selected_len == 2);
+
+    /* no overlap: the handshake is refused after reading the whole list */
+    ret = test_tls_alpn_handshake(tls, "\x08http/1.1", 9, &selected_len);
+    TEST_CHECK(ret == -1);
+
+    flb_tls_destroy(tls);
+}
+#endif /* FLB_SYSTEM_WINDOWS */
+
 /* A NULL tls context must be rejected */
 void test_crl_set_null_tls(void)
 {
@@ -1347,6 +1578,18 @@ TEST_LIST = {
     {"proxy_connect_trusted_ca_succeeds", test_proxy_connect_trusted_ca_succeeds},
     {"proxy_connect_untrusted_ca_rejected", test_proxy_connect_untrusted_ca_rejected},
     {"proxy_connect_https_destination_nested_tls", test_proxy_connect_https_destination_nested_tls},
+#endif
+    {"tls_client_system_certificates", test_tls_client_system_certificates},
+#ifndef OPENSSL_NO_DTLS
+    {"tls_client_dgram_system_certificates",
+     test_tls_client_dgram_system_certificates},
+#endif
+#if !defined(FLB_SYSTEM_WINDOWS) && !defined(OPENSSL_NO_DTLS)
+    {"tls_server_verify_client", test_tls_server_verify_client},
+    {"tls_server_dgram_verify_client", test_tls_server_dgram_verify_client},
+#endif
+#ifndef FLB_SYSTEM_WINDOWS
+    {"tls_server_alpn_long_list", test_tls_server_alpn_long_list},
 #endif
     {"crl_set_null_tls", test_crl_set_null_tls},
     {"crl_dispatch_success", test_crl_dispatch_success},
