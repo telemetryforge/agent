@@ -364,18 +364,27 @@ download_and_upload_container() {
     local found_container=""
     local container_path=""
 
+    local assets
+    if ! assets=$(gh release view "$tag_name" --repo "$GITHUB_REPO" --json assets --jq '.assets[].name'); then
+        log_error "Cannot list the assets of release $tag_name"
+        return 1
+    fi
+
     for container_name in "${container_names[@]}"; do
-        log_debug "Trying to download $container_name..."
+        # Only a release without a container archive may skip it, a failed download is an error
+        grep -qxF "$container_name" <<< "$assets" || continue
+        log_debug "Downloading $container_name..."
         container_path="${version_dir}/${container_name}"
 
         if gh release download "$tag_name" --repo "$GITHUB_REPO" \
-             --pattern "$container_name" --dir "$version_dir" --clobber 2>/dev/null; then
-            if [ -f "$container_path" ] && [ -s "$container_path" ]; then
-                found_container="$container_name"
-                log_success "Found and downloaded $container_name ($(du -h "$container_path" | cut -f1))"
-                break
-            fi
+             --pattern "$container_name" --dir "$version_dir" --clobber &&
+            [ -s "$container_path" ]; then
+            found_container="$container_name"
+            log_success "Found and downloaded $container_name ($(du -h "$container_path" | cut -f1))"
+            break
         fi
+        log_error "Failed to download $container_name for release $tag_name"
+        return 1
     done
 
     if [ -z "$found_container" ]; then

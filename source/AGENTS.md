@@ -3,7 +3,7 @@
 ## Preferred Commands
 - Configure: `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
 - Configure on Windows:
-  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
+  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=windows-x64 -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
 - Build: `cmake --build build -j8`
 - Test: `ctest --test-dir build --output-on-failure`
 - Prefer targeted tests with `ctest --test-dir build -R <name> --output-on-failure`

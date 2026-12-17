@@ -8,7 +8,7 @@ setup() {
 	mkdir -p "$STUBS"
 	REPO=$BATS_TEST_TMPDIR/repo
 	new_repo "$REPO"
-	cd "$REPO"
+	cd "$REPO" || exit
 	git commit -q --allow-empty -m first
 }
 
@@ -89,6 +89,25 @@ sync_patches() {
 	[ ! -e source/other.c ]
 }
 
+@test "sync-upstream-patches applies a patch that only changes the mode of a file" {
+	upstream_commits "make code.c executable|chmod +x code.c"
+	sync_patches
+	[ "$status" -eq 0 ]
+	[ -x source/code.c ]
+	[ "$(wc -l <"$BATS_TEST_TMPDIR/patches/applied.log")" -eq 1 ]
+	[ ! -s "$BATS_TEST_TMPDIR/patches/failed.log" ]
+}
+
+@test "sync-upstream-patches works with a relative patch folder" {
+	upstream_commits "change first line|sed -i 1s/.*/one/ code.c"
+	SYNC_PATCH_DIR=patches REPO_ROOT="$REPO" run "$SCRIPTS/sync-upstream-patches.sh" \
+		--from v1 --to v2 --no-interactive --single-commit --no-colours
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[ "$(head -n 1 source/code.c)" = one ]
+	[ "$(wc -l <patches/applied.log)" -eq 1 ]
+}
+
 @test "sync-upstream-patches applies a patch to a file that an earlier patch changed" {
 	upstream_commits \
 		"change first line|sed -i 1s/.*/one/ code.c" \
@@ -114,7 +133,8 @@ create_sync_pr() {
 		-m "Upstream-Ref: https://github.com/fluent/fluent-bit/commit/abc123"
 
 	stub git "if [[ \"\$*\" == 'remote get-url origin' ]]; then printf '%s\\n' \"\$ORIGIN_URL\"; else exec $(command -v git) \"\$@\"; fi"
-	stub gh 'if [[ "$1 $2" == "pr create" ]]; then printf "%s\n" "$@" >"$GH_ARGS"; echo https://example.invalid/pull/1; fi'
+	# gh knows github.com and ghe.example.com, but not an SSH host alias
+	stub gh 'if [[ "$1 $2" == "pr create" ]]; then printf "%s\n" "$@" >"$GH_ARGS"; echo https://example.invalid/pull/1; elif [[ "$1 $2" == "auth status" ]]; then [[ "${4:-}" != github-work ]]; fi'
 	ORIGIN_URL="$1" GH_ARGS="$BATS_TEST_TMPDIR/gh-args" PATH="$STUBS:$PATH" REPO_ROOT="$REPO" \
 		run "$SCRIPTS/create-sync-pr.sh" --from v1 --to v2
 	echo "$output"
@@ -126,7 +146,14 @@ create_sync_pr() {
 	grep -qx ghe.example.com/org/agent "$BATS_TEST_TMPDIR/gh-args"
 }
 
+@test "create-sync-pr leaves out an SSH host alias that gh does not know" {
+	create_sync_pr git@github-work:org/agent.git
+	[ "$status" -eq 0 ]
+	grep -qx org/agent "$BATS_TEST_TMPDIR/gh-args"
+}
+
 @test "create-sync-pr reads https and ssh remote URLs" {
+	# shellcheck disable=SC1090 # only the function is taken from the script
 	source <(sed -n '/^repo_from_url() {/,/^}/p' "$SCRIPTS/create-sync-pr.sh")
 	[ "$(repo_from_url https://github.com/telemetryforge/agent.git)" = github.com/telemetryforge/agent ]
 	[ "$(repo_from_url https://github.com/telemetryforge/agent)" = github.com/telemetryforge/agent ]
@@ -181,6 +208,18 @@ create_sync_pr() {
 	[ "$(cat source/plugins/in_x/c.c)" = "*  Copyright (C) $year The Fluent Bit Authors" ]
 	[ "$(cat source/tests/d.py)" = "#  Copyright (c) 2019-$year The Fluent Bit Authors" ]
 	[ "$(cat source/lib/vendored/src/e.c)" = '*  Copyright (C) 2015-2024 The Fluent Bit Authors' ]
+}
+
+@test "update-copyright does not rewrite files whose header is already up to date" {
+	local year
+	year=$(date +%Y)
+	mkdir -p source/src
+	echo "*  Copyright (C) 2015-$year The Fluent Bit Authors" >source/src/a.c
+	echo "*  Copyright (C) $year The Fluent Bit Authors" >source/src/b.c
+	touch -d '2020-01-01' source/src/a.c source/src/b.c
+	SOURCE_ROOT="$REPO/source" run "$SCRIPTS/update-copyright.sh"
+	[ "$status" -eq 0 ]
+	[ -z "$(find source/src -type f -newermt '2020-01-02')" ]
 }
 
 # Run update-version.sh on a copy of the files it changes, with the given Debian base image tag

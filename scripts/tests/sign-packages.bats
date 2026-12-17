@@ -33,6 +33,7 @@ setup() {
 		#!/bin/bash
 		file=${!#}
 		echo "gpg $*" >>"$CALLS"
+		[[ -n "${FAIL_ON:-}" && "$file" == *"$FAIL_ON"* ]] && exit 1
 		case "$*" in
 		*--clear-sign*) cp "$file" "$file.asc" ;;
 		*) cp "$file" "$file.gpg" ;;
@@ -106,17 +107,40 @@ check_checksums() {
 	[ "$status" -ne 0 ]
 }
 
+@test "a failed checksum signature fails the script" {
+	add_package package-debian-bookworm/agent_1.0_amd64.deb
+	FAIL_ON=.sha256 sign
+	[ "$status" -ne 0 ]
+}
+
 @test "a missing signing tool fails the script when there is a key" {
 	add_package package-debian-bookworm/agent_1.0_amd64.deb
-	rm "$STUBS/debsigs"
 	# Keep the system tools out of PATH but leave the basic commands
 	mkdir -p "$BATS_TEST_TMPDIR/bin"
-	for tool in bash sh find sha256sum dirname basename cat cp rm mkdir; do
+	for tool in bash sh find sha256sum dirname basename cat cp rm mkdir mktemp; do
 		ln -sf "$(command -v "$tool")" "$BATS_TEST_TMPDIR/bin/$tool"
 	done
-	PATH=$STUBS:$BATS_TEST_TMPDIR/bin sign
+	for tool in rpm debsigs gpg; do
+		mv "$STUBS/$tool" "$BATS_TEST_TMPDIR/$tool"
+		PATH=$STUBS:$BATS_TEST_TMPDIR/bin sign
+		[ "$status" -ne 0 ]
+		[[ "$output" == *"$tool is required to sign packages"* ]]
+		mv "$BATS_TEST_TMPDIR/$tool" "$STUBS/$tool"
+	done
+}
+
+@test "a folder that cannot be searched fails the script" {
+	add_package package-debian-bookworm/agent_1.0_amd64.deb
+	GPG_KEY='' BASE_DIR=$BATS_TEST_TMPDIR/missing sign
 	[ "$status" -ne 0 ]
-	[[ "$output" == *"debsigs is required"* ]]
+	if [[ $(id -u) -ne 0 ]]; then
+		mkdir "$BASE_DIR/package-unreadable"
+		chmod 000 "$BASE_DIR/package-unreadable"
+		GPG_KEY='' sign
+		chmod 755 "$BASE_DIR/package-unreadable"
+		[ "$status" -ne 0 ]
+		[[ "$output" == *"cannot search"* ]]
+	fi
 }
 
 @test "a checksum that does not match its package fails the script" {
@@ -147,7 +171,8 @@ check_checksums() {
 	CHECKSUMS_ONLY=true sign
 	[ "$status" -eq 0 ]
 	[ "$(cat "$deb" "$rpm" | sha256sum)" == "$before" ]
-	! grep -qE '^(rpm|debsigs) ' "$CALLS"
+	run grep -qE '^(rpm|debsigs) ' "$CALLS"
+	[ "$status" -ne 0 ]
 	grep -q -- '--clear-sign' "$CALLS"
 	check_checksums 2
 	[ "$(cat "$deb.sha256.asc")" == "$(cat "$deb.sha256")" ]

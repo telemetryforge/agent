@@ -118,9 +118,11 @@ jobs:
       - name: Check linkage of the built agents
         continue-on-error: true
         run: |
+          status=0
           for agent in bin/*-agent; do
-            DYLD_PRINT_LIBRARIES=1 DYLD_PRINT_LIBRARIES_POST_LAUNCH=1 DYLD_PRINT_RPATHS=1 "$agent" --dry-run
+            DYLD_PRINT_LIBRARIES=1 DYLD_PRINT_LIBRARIES_POST_LAUNCH=1 DYLD_PRINT_RPATHS=1 "$agent" --dry-run || status=$?
           done
+          exit "$status"
         working-directory: source/build
 
       - name: Upload build packages

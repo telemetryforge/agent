@@ -83,7 +83,10 @@ jobs:
 
       - name: Create production manifest
         run: |
-          mapfile -t tags < <(jq -r '.tags[] | ("-t", .)' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          set -euo pipefail
+          : "${DOCKER_METADATA_OUTPUT_JSON:?}" "${IMAGE_BASE:?}"
+          tag_args=$(jq -er '.tags[] | ("-t", .)' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          mapfile -t tags <<< "$tag_args"
           images=()
           for digest in *; do
             images+=("$IMAGE_BASE@sha256:$digest")
@@ -112,6 +115,8 @@ jobs:
       - build-container-images-manifest
     env:
       IMAGE: ${{ inputs.image-base }}:${{ needs.build-container-images-manifest.outputs.version }}
+      # A step condition cannot see the step's own env, so it checks this instead
+      HAS_COSIGN_KEY: ${{ secrets.cosign_private_key != '' }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -130,7 +135,7 @@ jobs:
 
       - name: Sign image with a key if defined
         id: sign-key
-        if: ${{ env.COSIGN_PRIVATE_KEY }}
+        if: ${{ env.HAS_COSIGN_KEY == 'true' }}
         # Ensure we move on to OIDC signing as well, the last step fails the job afterwards
         continue-on-error: true
         run: |

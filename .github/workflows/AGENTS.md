@@ -174,7 +174,7 @@ runs-on: ${{ vars.LINUX_AMD_TEST_RUNNER || vars.LINUX_AMD_RUNNER || 'ubuntu-24.0
 
 ## Version Scheme
 
-- **LTS releases**: `v25.10.x` and `v26.4.x` (year.month.patch, e.g. `v25.10.3` or `v26.4.2`). `cron-auto-release.yaml` tags `release/25.10-lts` on the 1st and `release/26.4-lts` on the 15th of each month
+- **LTS releases**: `v25.10.x` and `v26.4.x` (year.month.patch, e.g. `v25.10.3` or `v26.4.2`). `cron-auto-release.yaml` tags the last good commit on `release/25.10-lts` on the 1st and on `release/26.4-lts` on the 15th of each month
 - **Mainline releases**: `vYY.M.W` (two-digit year.month.week, e.g. `v25.6.2`)
 
 ## README Maintenance

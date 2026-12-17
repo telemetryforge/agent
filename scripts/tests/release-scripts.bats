@@ -5,7 +5,7 @@ setup() {
 	SCRIPTS=$(cd "$BATS_TEST_DIRNAME/.." && pwd)
 	REPO=$BATS_TEST_TMPDIR/repo
 	git init -q "$REPO"
-	cd "$REPO"
+	cd "$REPO" || exit
 	git config user.name Test
 	git config user.email test@example.com
 	git config commit.gpgsign false

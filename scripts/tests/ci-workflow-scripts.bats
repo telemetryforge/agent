@@ -3,7 +3,7 @@
 
 setup() {
 	SCRIPTS=$(cd "$BATS_TEST_DIRNAME/.." && pwd)
-	cd "$BATS_TEST_TMPDIR"
+	cd "$BATS_TEST_TMPDIR" || exit
 	unset GITHUB_OUTPUT
 }
 
@@ -70,7 +70,8 @@ parse() {
 	grep -qx 'should_run=true' out
 }
 
-# A docker that prints a schema, a partial schema and fails for images named bad, or invalid JSON for images named invalid
+# A docker that prints a schema, a partial schema and fails for images named bad, invalid JSON for images named invalid,
+# or nothing or null for images named empty or null
 stub_docker() {
 	mkdir -p bin
 	cat >bin/docker <<'EOF'
@@ -79,6 +80,8 @@ image=${*: -2:1}
 case "$image" in
 *bad*) echo '{"partial":'; exit 1 ;;
 *invalid*) echo 'not json' ;;
+*empty*) ;;
+*null*) echo null ;;
 *) echo "{\"image\":\"$image\"}" ;;
 esac
 EOF
@@ -117,6 +120,17 @@ EOF
 	[ -z "$(ls -A output)" ]
 }
 
+@test "an empty or null schema leaves no file in the output folder" {
+	stub_docker
+	mkdir output
+	run "$SCRIPTS/ci-generate-schema.sh" output empty:1 debian:1
+	[ "$status" -ne 0 ]
+	[ -z "$(ls -A output)" ]
+	run "$SCRIPTS/ci-generate-schema.sh" output ubi:1 null:1
+	[ "$status" -ne 0 ]
+	[ -z "$(ls -A output)" ]
+}
+
 release_body() {
 	REF_NAME=v26.12.3 VERSION=26.12.3 OSS_VERSION=4.2.0 LINUX_TARGETS="ubuntu/24.04, centos/7" \
 		UBI_IMAGE_NAME=ghcr.io/example/ubi DEBIAN_IMAGE_NAME=ghcr.io/example/debian \
@@ -139,5 +153,6 @@ release_body() {
 	[[ "$output" != *"ghcr.io/example/ubi"* ]]
 	[[ "$output" == *"Images: none"* ]]
 	IMAGE_BUILD_RESULT=success IMAGE_TAG="" release_body
+	[ "$status" -eq 0 ]
 	[[ "$output" != *"ghcr.io/example/ubi:"* ]]
 }

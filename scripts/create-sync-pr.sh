@@ -352,6 +352,11 @@ create_pr() {
     repo_url=$(git remote get-url origin 2>/dev/null)
     local repo_name
     repo_name=$(repo_from_url "$repo_url")
+    # An SSH host alias (e.g. git@github-work:owner/repo) is not a host gh knows, so leave the host out for it
+    local repo_host=${repo_name%%/*}
+    if [[ "$repo_host" != "github.com" ]] && ! gh auth status --hostname "$repo_host" >/dev/null 2>&1; then
+        repo_name=${repo_name#*/}
+    fi
 
     # Build gh pr create command
     local gh_cmd=(gh pr create --repo "$repo_name" --title "$pr_title" --body-file "$pr_body_file" --base main --head "$BRANCH_NAME")

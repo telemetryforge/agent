@@ -97,8 +97,11 @@ ARG TELEMETRY_FORGE_AGENT_PACKAGE_TYPE
 ENV TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=$TELEMETRY_FORGE_AGENT_PACKAGE_TYPE
 
 # We need a more recent OpenSSL as well so build from source
-ADD --checksum=sha256:c53a47e5e441c930c3928cf7bf6fb00e5d129b630e0aa873b08258656e7345ec https://github.com/openssl/openssl/releases/download/openssl-3.5.2/openssl-3.5.2.tar.gz /openssl/
-RUN tar -xzvf /openssl/openssl-3.5.2.tar.gz -C /openssl
+# The checksum is checked with sha256sum rather than ADD --checksum, which the legacy builder does not support
+ARG OPENSSL_SHA256=c53a47e5e441c930c3928cf7bf6fb00e5d129b630e0aa873b08258656e7345ec
+ADD https://github.com/openssl/openssl/releases/download/openssl-3.5.2/openssl-3.5.2.tar.gz /openssl/
+RUN echo "${OPENSSL_SHA256}  /openssl/openssl-3.5.2.tar.gz" | sha256sum -c - && \
+    tar -xzvf /openssl/openssl-3.5.2.tar.gz -C /openssl
 WORKDIR /openssl/openssl-3.5.2
 RUN ./Configure && make -j "$(getconf _NPROCESSORS_ONLN)" && make install
 

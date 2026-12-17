@@ -26,8 +26,9 @@ generate() {
 		echo "ERROR: Failed to generate the JSON schema from $image" >&2
 		exit 1
 	fi
-	if ! jq empty "$WORK_DIR/$file"; then
-		echo "ERROR: The JSON schema from $image is not valid JSON" >&2
+	# An empty or null document is valid JSON but not a schema
+	if ! jq -e 'type == "object"' "$WORK_DIR/$file" >/dev/null; then
+		echo "ERROR: The JSON schema from $image is not a JSON object" >&2
 		exit 1
 	fi
 }

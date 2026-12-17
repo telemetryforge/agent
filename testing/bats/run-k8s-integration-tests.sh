@@ -31,7 +31,8 @@ KIND_NODE_IMAGE=${KIND_NODE_IMAGE:-kindest/node:$KIND_VERSION}
 # Loading the image into KIND below uses `docker save --platform`, which needs Docker 28 or later
 if [[ "$CONTAINER_RUNTIME" == "docker" ]]; then
 	for part in Client Server; do
-		DOCKER_VERSION=$("$CONTAINER_RUNTIME" version --format "{{.$part.Version}}" 2>/dev/null || true)
+		# Docker prints its own error when the daemon cannot be reached
+		DOCKER_VERSION=$("$CONTAINER_RUNTIME" version --format "{{.$part.Version}}" || true)
 		DOCKER_MAJOR=${DOCKER_VERSION%%.*}
 		if [[ ! "$DOCKER_MAJOR" =~ ^[0-9]+$ ]] || (( DOCKER_MAJOR < 28 )); then
 			echo "ERROR: Docker 28 or later is required (docker save --platform), found Docker $part version '${DOCKER_VERSION}'"

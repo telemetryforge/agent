@@ -26,6 +26,8 @@ name: Trigger build on PR comment
 # If no platform is specified then nothing is done
 on:
   issue_comment:
+    # Not edits or deletions, which would start the build or the reply again
+    types: [created]
 
 env:
   # Set once from repo variable or override here for testing

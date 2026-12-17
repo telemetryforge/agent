@@ -12,9 +12,9 @@ ignore_actions:
   - name: telemetryforge/.*
     ref: main
 rules:
-  # Skip actions in our own repos that are pinned to a commit of a branch, e.g. "@<sha> # main":
-  # pinact cannot verify a branch name as a version. Match any commit, so that the rule
-  # does not need updating each time the pin moves to a newer commit.
+  # Skip every action in our own repos that is pinned to a full commit SHA, whether the commit is
+  # of a branch (e.g. "@<sha> # main", which pinact cannot verify as a version) or of a tag.
+  # Matching any commit means the rule does not need updating each time the pin moves.
   - ignore: true
     conditions:
       - expr: |

@@ -42,6 +42,7 @@ case "$1 $2" in
 		esac
 	done
 	[ -f "$ASSETS/$tag/$pattern" ] || exit 1
+	[[ -n "${GH_DOWNLOAD_FAILS:-}" && "$pattern" == "$GH_DOWNLOAD_FAILS" ]] && exit 1
 	cp "$ASSETS/$tag/$pattern" "$dir/"
 	;;
 *) exit 1 ;;
@@ -96,7 +97,7 @@ EOF
 }
 
 # Create a release with deliverables.tar.gz, the JSON files and, unless "no-container", the
-# container archive as assets
+# container archive as assets. With "separate-container" the deliverables do not have the archive.
 release() {
 	local tag=$1 content=$BATS_TEST_TMPDIR/content/$1
 	mkdir -p "$content/package-debian-bookworm" "$ASSETS/$tag"
@@ -106,6 +107,9 @@ release() {
 	if [ "${2:-}" != "no-container" ]; then
 		echo image >"$content/telemetryforge-agent-container.tar.gz"
 		cp "$content/telemetryforge-agent-container.tar.gz" "$ASSETS/$tag/"
+	fi
+	if [ "${2:-}" = "separate-container" ]; then
+		mv "$content/telemetryforge-agent-container.tar.gz" "$BATS_TEST_TMPDIR/"
 	fi
 	tar -czf "$ASSETS/$tag/deliverables.tar.gz" -C "$content" .
 }
@@ -151,6 +155,20 @@ resync() {
 	[ "$status" -eq 0 ]
 	[ -f "$BUCKET_ROOT/test-bucket/26.12.3/output/package-debian-bookworm/agent.deb" ]
 	[ -f "$BUCKET_ROOT/test-bucket/26.12.4/output/package-debian-bookworm/agent.deb" ]
+}
+
+@test "a container archive that the release has but cannot be downloaded is a failure" {
+	release v26.12.4 separate-container
+	GH_DOWNLOAD_FAILS=telemetryforge-agent-container.tar.gz resync
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"Failed to download telemetryforge-agent-container.tar.gz"* ]]
+}
+
+@test "a container archive that is only a release asset is uploaded" {
+	release v26.12.4 separate-container
+	resync
+	[ "$status" -eq 0 ]
+	[ -f "$BUCKET_ROOT/test-bucket/26.12.4/output/telemetryforge-agent-container.tar.gz" ]
 }
 
 @test "a broken deliverables archive is a failure" {

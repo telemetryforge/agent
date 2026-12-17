@@ -31,6 +31,10 @@ UPSTREAM_REPO="https://github.com/fluent/fluent-bit.git"
 UPSTREAM_REMOTE="upstream"
 SOURCE_DIR="source"
 PATCH_DIR=${SYNC_PATCH_DIR:-/tmp/fluent-bit-patches}
+# The patches are applied from inside SOURCE_DIR, so a relative folder must be made absolute
+if [[ "$PATCH_DIR" != /* ]]; then
+    PATCH_DIR="$(pwd)/$PATCH_DIR"
+fi
 CURRENT_VERSION_FILE="${SOURCE_DIR}/oss_version.txt"
 
 # Colors for output
@@ -316,18 +320,23 @@ analyze_patches() {
 
 # List the files a patch changes, as paths relative to SOURCE_DIR (the patch is applied with -p1)
 patch_target_files() {
-    awk '/^diff --git /{header=1; next} /^@@/{header=0}
+    # The diff --git line also names the files of a patch that only changes their mode
+    awk '/^diff --git a\/[^ ]+ b\/[^ ]+$/{print substr($3, 3); print substr($4, 3)}
+        /^diff --git /{header=1; next} /^@@/{header=0}
         header && /^(---|\+\+\+) [ab]\//{print substr($0, 7)}
         header && /^rename (from|to) /{sub(/^rename (from|to) /, ""); print}' "$1" | sort -u
 }
 
-# Print a line per file with its checksum, to tell whether the files changed
+# Print a line per file with its checksum and whether it is executable (the only mode git keeps),
+# to tell whether the files changed
 files_state() {
-    local file
+    local file mode
     while IFS= read -r file; do
         [[ -n "$file" ]] || continue
         if [[ -f "$file" ]]; then
-            printf '%s %s\n' "$(cksum < "$file")" "$file"
+            mode=-
+            [[ -x "$file" ]] && mode=x
+            printf '%s %s %s\n' "$(cksum < "$file")" "$mode" "$file"
         else
             printf 'missing %s\n' "$file"
         fi

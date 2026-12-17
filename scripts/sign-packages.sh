@@ -24,12 +24,29 @@ CHECKSUMS_ONLY=${CHECKSUMS_ONLY:-false}
 
 echo "INFO: Searching $BASE_DIR"
 
-# Fail when a tool needed for signing is missing, so a release is never published unsigned
+# Fail when a tool is missing, so a release is never published unsigned or without checksums
 require() {
 	if ! command -v "$1" &>/dev/null; then
-		echo "ERROR: $1 is required to sign packages" >&2
+		echo "ERROR: $1 is required to $2" >&2
 		exit 1
 	fi
+}
+
+# Put the files that find lists into FILES, and fail when find fails.
+# (find in a process substitution would hide its failure, and skip the files it could not read.)
+find_files() {
+	local list file
+	list=$(mktemp)
+	if ! find "$@" -print0 >"$list"; then
+		rm -f "$list"
+		echo "ERROR: cannot search $1" >&2
+		exit 1
+	fi
+	FILES=()
+	while IFS= read -r -d '' file; do
+		FILES+=("$file")
+	done <"$list"
+	rm -f "$list"
 }
 
 # Run a command on every file under a folder whose name matches a pattern, and fail when it fails.
@@ -37,20 +54,30 @@ require() {
 for_each_file() {
 	local dir=$1 pattern=$2 file
 	shift 2
-	while IFS= read -r -d '' file; do
+	find_files "$dir" -type f -name "$pattern"
+	for file in "${FILES[@]}"; do
 		echo "$file"
 		"$@" "$file"
-	done < <(find "$dir" -type f -name "$pattern" -print0)
+	done
 }
+
+if [[ ! -d "$BASE_DIR" ]]; then
+	echo "ERROR: $BASE_DIR is not a folder" >&2
+	exit 1
+fi
 
 if [[ "$CHECKSUMS_ONLY" == "true" ]]; then
 	echo "INFO: CHECKSUMS_ONLY is set so the packages are not signed"
 	# Old checksums and their signatures are replaced, and gpg will not overwrite a signature
-	find "$BASE_DIR" -type f \( -name "*.sha256" -o -name "*.sha256.gpg" -o -name "*.sha256.asc" \) -print -delete
+	find_files "$BASE_DIR" -type f \( -name "*.sha256" -o -name "*.sha256.gpg" -o -name "*.sha256.asc" \)
+	for file in "${FILES[@]}"; do
+		echo "$file"
+		rm -f "$file"
+	done
 elif [[ -n "$GPG_KEY" ]]; then
-	require rpm
-	require debsigs
-	require gpg
+	require rpm "sign packages"
+	require debsigs "sign packages"
+	require gpg "sign packages"
 
 	echo "INFO: RPM signing"
 	for_each_file "$BASE_DIR" "*.rpm" rpm --define "_gpg_name $GPG_KEY" --addsign
@@ -75,15 +102,16 @@ else
 fi
 
 # Generate checksums for all packages, after they are signed
-require sha256sum
+require sha256sum "generate checksums"
 echo "INFO: Generating checksums"
-while IFS= read -r -d '' package; do
+find_files "$BASE_DIR" \( -name "*.exe" -o -name "*.zip" -o -name "*.msi" -o -name "*.pkg" -o -name "*.rpm" -o -name "*.deb" \) -type f
+for package in "${FILES[@]}"; do
 	echo "$package"
 	(cd "$(dirname "$package")" && sha256sum "$(basename "$package")" > "$(basename "$package").sha256")
-done < <(find "$BASE_DIR" \( -name "*.exe" -o -name "*.zip" -o -name "*.msi" -o -name "*.pkg" -o -name "*.rpm" -o -name "*.deb" \) -type f -print0)
+done
 
 if [[ -n "$GPG_KEY" ]]; then
-	require gpg
+	require gpg "sign checksums"
 	echo "INFO: Signing checksums"
 	for_each_file "$BASE_DIR" "*.sha256" gpg --default-key "$GPG_KEY" --sign
 	for_each_file "$BASE_DIR" "*.sha256" gpg --default-key "$GPG_KEY" --clear-sign
@@ -91,9 +119,10 @@ fi
 
 # Check every checksum matches its package, so a release fails rather than publish wrong checksums
 echo "INFO: Verifying checksums"
-while IFS= read -r -d '' checksum; do
+find_files "$BASE_DIR" -type f -name "*.sha256"
+for checksum in "${FILES[@]}"; do
 	if ! (cd "$(dirname "$checksum")" && sha256sum --quiet -c "$(basename "$checksum")"); then
 		echo "ERROR: checksum does not match: $checksum" >&2
 		exit 1
 	fi
-done < <(find "$BASE_DIR" -type f -name "*.sha256" -print0)
+done

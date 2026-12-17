@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Update (if required) the pinned reusable workflow SHA used by .github/workflows/release-build.yaml
-# .pinact.yaml ignores it by its "# main" comment, so it does not need the SHA.
+# .pinact.yaml ignores every telemetryforge action pinned to a full commit SHA, so it does not need updating.
 
 SOURCE=${BASH_SOURCE[0]}
 while [ -L "$SOURCE" ]; do

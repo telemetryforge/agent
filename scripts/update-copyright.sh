@@ -41,7 +41,15 @@ if [[ ${#DIRS[@]} -eq 0 ]]; then
     exit 1
 fi
 
-FILES=$(grep -rlE "$HEADER_PATTERN" "${DIRS[@]}" || true)
+# Only the files with a header that does not end in the current year yet
+FILES=""
+while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    headers=$(grep -E "$HEADER_PATTERN" "$file")
+    if grep -vE "(^|[^0-9])${CURRENT_YEAR}[[:space:]]+The Fluent Bit Authors" <<< "$headers" >/dev/null; then
+        FILES+="$file"$'\n'
+    fi
+done < <(grep -rlE "$HEADER_PATTERN" "${DIRS[@]}" || true)
 while IFS= read -r file; do
     [[ -n "$file" ]] || continue
     sed_wrapper -i -E \
