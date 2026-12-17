@@ -104,7 +104,7 @@ The main CI/CD pipeline is split across four workflow files based on trigger con
 **Triggers:**
 
 - Pull requests (opened, synchronize, reopened) with path filters
-- Paths include (see the `paths` list in the workflow for all of them): `source/**`, `testing/**`, `config/**`, `patches/**`, `Dockerfile.*`, `build-config.json`, `cosign.pub`, `licenses/**`, `scripts/setup-code.sh`, and the nested reusable workflow files used by this workflow
+- Paths include (see the `paths` list in the workflow for all of them): `source/**`, `testing/**`, `config/**`, `patches/**`, `Dockerfile.*`, `build-config.json`, `cosign.pub`, `licenses/**`, `scripts/setup-code.sh`, `scripts/get-container-platforms.sh`, and the nested reusable workflow files used by this workflow
 
 **Purpose:** Builds and tests container images for PR validation.
 
