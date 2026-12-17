@@ -43,6 +43,7 @@ PLUGINS=(
 	scenarios/output_shutdown
 	scenarios/processor_dedup
 	scenarios/processor_log_sampling
+	scenarios/processor_sampling
 	scenarios/structured_options
 	scenarios/telemetryforge
 )
