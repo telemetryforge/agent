@@ -706,6 +706,37 @@ void test_from_str_too_long()
     }
 }
 
+/* A value of exactly FLB_TIME_STR_MAX bytes is accepted */
+void test_from_str_max_length()
+{
+    int ret;
+    size_t len;
+    char value[FLB_TIME_STR_MAX + 1];
+    char longer[FLB_TIME_STR_MAX + 2];
+    const char *number = "1700000000.5";
+    struct flb_time tm;
+
+    /* Leading zeros keep the value, and fill it to the maximum length */
+    len = strlen(number);
+    memset(value, '0', FLB_TIME_STR_MAX - len);
+    memcpy(value + FLB_TIME_STR_MAX - len, number, len + 1);
+    TEST_CHECK(strlen(value) == FLB_TIME_STR_MAX);
+
+    ret = flb_time_from_str(&tm, value, FLB_TIME_STR_MAX, NULL);
+    if (!TEST_CHECK(ret == 0)) {
+        TEST_MSG("flb_time_from_str should accept %d bytes", FLB_TIME_STR_MAX);
+        return;
+    }
+    TEST_CHECK(tm.tm.tv_sec == 1700000000);
+    TEST_CHECK(tm.tm.tv_nsec == 500000000);
+
+    /* One byte more is rejected */
+    longer[0] = '0';
+    memcpy(longer + 1, value, FLB_TIME_STR_MAX + 1);
+    ret = flb_time_from_str(&tm, longer, FLB_TIME_STR_MAX + 1, NULL);
+    TEST_CHECK(ret != 0);
+}
+
 void test_fmt_create_invalid()
 {
     struct flb_time_fmt tf;
@@ -869,6 +900,7 @@ TEST_LIST = {
     { "from_str_format"               , test_from_str_format},
     { "from_str_format_invalid"       , test_from_str_format_invalid},
     { "from_str_too_long"             , test_from_str_too_long},
+    { "from_str_max_length"           , test_from_str_max_length},
     { "fmt_create_invalid"            , test_fmt_create_invalid},
     { "from_msgpack_object_str"       , test_from_msgpack_object_str},
     { "from_msgpack_object_numbers"   , test_from_msgpack_object_numbers},
