@@ -35,7 +35,7 @@
 #include <unistd.h>
 #endif
 
-#define FLUENTDO_DEFAULT_URL "https://api.fluent.do/graphql"
+#define FLUENTDO_DEFAULT_URL "https://manager.telemetryforge.io/graphql"
 
 /* Cross-platform default session store path */
 #ifdef _WIN32

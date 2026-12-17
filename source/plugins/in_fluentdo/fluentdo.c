@@ -43,7 +43,7 @@
 #endif
 #include <time.h>
 
-#define FLUENTDO_DEFAULT_URL "https://api.fluent.do/graphql"
+#define FLUENTDO_DEFAULT_URL "https://manager.telemetryforge.io/graphql"
 #define FLUENTDO_DEFAULT_INTERVAL 60
 #define FLUENTDO_SESSION_FILE "session"
 
