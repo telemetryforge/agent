@@ -6,6 +6,8 @@
 #include <fluent-bit/flb_ring_buffer.h>
 #include <fluent-bit/flb_event_loop.h>
 #include <fluent-bit/flb_bucket_queue.h>
+#include <fluent-bit/flb_config.h>
+#include <fluent-bit/flb_input.h>
 
 #include "flb_tests_internal.h"
 
@@ -196,6 +198,56 @@ static void test_mutex_init_failure()
         flb_ring_buffer_destroy(rb);
     }
 }
+
+/*
+ * A thread.ring_buffer.capacity whose ring buffer cannot be created must
+ * fail and keep the input's current ring buffer and size.
+ */
+static void test_input_capacity_failure_keeps_buffer()
+{
+    int ret;
+    size_t size;
+    struct flb_config *config;
+    struct flb_input_instance *ins;
+    struct flb_ring_buffer *rb;
+
+    config = flb_config_init();
+    if (!TEST_CHECK(config != NULL)) {
+        return;
+    }
+
+    ins = flb_input_new(config, "dummy", NULL, FLB_TRUE);
+    if (!TEST_CHECK(ins != NULL)) {
+        flb_config_exit(config);
+        return;
+    }
+    if (!TEST_CHECK(ins->rb != NULL)) {
+        flb_input_instance_destroy(ins);
+        flb_config_exit(config);
+        return;
+    }
+    rb = ins->rb;
+    size = ins->ring_buffer_size;
+
+    wrap_fail_mutex_init = FLB_TRUE;
+    ret = flb_input_set_property(ins, "thread.ring_buffer.capacity", "2048");
+    wrap_fail_mutex_init = FLB_FALSE;
+
+    TEST_CHECK(ret == -1);
+    if (!TEST_CHECK(ins->rb == rb)) {
+        TEST_MSG("the ring buffer was dropped: %p", (void *) ins->rb);
+    }
+    TEST_CHECK(ins->ring_buffer_size == size);
+
+    /* the same property succeeds once the lock can be initialized */
+    ret = flb_input_set_property(ins, "thread.ring_buffer.capacity", "2048");
+    TEST_CHECK(ret == 0);
+    TEST_CHECK(ins->rb != NULL);
+    TEST_CHECK(ins->ring_buffer_size == 2048 * sizeof(void *));
+
+    flb_input_instance_destroy(ins);
+    flb_config_exit(config);
+}
 #endif
 
 TEST_LIST = {
@@ -203,6 +255,8 @@ TEST_LIST = {
     { "smart_flush", test_smart_flush},
 #ifdef FLB_TEST_RING_BUFFER_WRAP_MUTEX
     { "mutex_init_failure", test_mutex_init_failure},
+    { "input_capacity_failure_keeps_buffer",
+      test_input_capacity_failure_keeps_buffer},
 #endif
     { 0 }
 };
