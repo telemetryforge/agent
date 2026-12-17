@@ -7,9 +7,6 @@
 #include <fluent-bit/flb_event_loop.h>
 #include <fluent-bit/flb_bucket_queue.h>
 
-#include <errno.h>
-#include <pthread.h>
-
 #include "flb_tests_internal.h"
 
 struct check {
@@ -165,6 +162,9 @@ static void test_smart_flush()
     mk_event_loop_destroy(evl);
 }
 #ifdef FLB_TEST_RING_BUFFER_WRAP_MUTEX
+#include <errno.h>
+#include <pthread.h>
+
 /* The test binary is linked with --wrap=pthread_mutex_init */
 int __real_pthread_mutex_init(pthread_mutex_t *mutex,
                               const pthread_mutexattr_t *attr);

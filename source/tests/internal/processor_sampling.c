@@ -23,7 +23,6 @@
 #include <cfl/cfl_kvlist.h>
 #include <cfl/cfl_variant.h>
 #include <ctraces/ctraces.h>
-#include <unistd.h>
 
 #include "flb_tests_internal.h"
 
@@ -77,6 +76,8 @@ static void processor_sampling_init(void)
 }
 
 #ifdef FLB_TEST_SAMPLING_WRAP
+#include <unistd.h>
+
 /*
  * The test binary is linked with --wrap for these functions: a test can make
  * the instrumentation scope creation fail and check what is released, and
