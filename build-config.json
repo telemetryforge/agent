@@ -43,6 +43,11 @@
     "ubuntu/26.04.arm64v8",
     "suse/15"
   ],
+  "container_platforms": [
+    "amd64",
+    "arm64",
+    "s390x"
+  ],
   "release": {
     "linux_targets": [
       "almalinux/8",
