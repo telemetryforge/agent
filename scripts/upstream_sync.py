@@ -884,7 +884,19 @@ MARKDOWN = "Markdown files"
 NOT_OURS = "not in our tree"
 PLUGIN_PREFIXES = ("in_", "out_", "filter_", "processor_", "custom_")
 PLUGIN_OPTIONS = b"cmake/plugins_options.cmake"
-OPTION_RE = re.compile(rb'DEFINE_OPTION\(\s*(FLB_[A-Za-z0-9_]+)\s+"[^"]*"\s+([A-Za-z0-9_]+)\s*\)')
+OPTION_RE = re.compile(rb'DEFINE_OPTION\(\s*(FLB_[A-Za-z0-9_]+)\s+"[^"]*"\s+([^\s)]+)\s*\)')
+OFF_VALUES = {"OFF", "NO", "FALSE", "N", "0"}
+TEST_SOURCES = (".c", ".py", ".sh", ".bats")
+NOT_AGENT_TESTS = (b"lib", b"helpers")
+# The option and the configuration sections of each kind of plugin
+KIND_FLAGS = {"in_": "-i", "out_": "-o", "filter_": "-F"}
+YAML_SECTIONS = {b"inputs": "in_", b"outputs": "out_", b"filters": "filter_",
+                 b"processors": "processor_", b"customs": "custom_"}
+CLASSIC_SECTIONS = {b"input": "in_", b"output": "out_", b"filter": "filter_", b"custom": "custom_"}
+YAML_KEY_RE = re.compile(rb"^([ \t]*)(-[ \t]+)?([A-Za-z_][\w.-]*):[ \t]*(?:#.*)?$")
+YAML_NAME_RE = re.compile(rb"^[ \t]*(?:-[ \t]+)?(?i:name):[ \t]*[\"']?([\w-]+)[\"']?[ \t]*(?:#.*)?$")
+CLASSIC_SECTION_RE = re.compile(rb"^[ \t]*\[([A-Za-z_]+)\][ \t]*$")
+CLASSIC_NAME_RE = re.compile(rb"^[ \t]*(?i:name)[ \t]+([\w-]+)[ \t]*$")
 PLATFORM_SETUPS = (b"cmake/windows-setup.cmake", b"cmake/macos-setup.cmake")
 PLATFORM_ON_RE = re.compile(rb"(?m)^\s*set\(\s*(FLB_[A-Za-z0-9_]+)\s+(?i:yes|on|true|1)\s*\)")
 CONFIG_MAP_RE = re.compile(rb'FLB_CONFIG_MAP_[A-Z_]+,\s*"([^"]+)"')
@@ -1020,20 +1032,88 @@ def name_pattern(name, longer):
     return rb"(?<![A-Za-z0-9])" + re.escape(name) + exclude + rb"(?![A-Za-z0-9])"
 
 
-def coverage_patterns(kind, name, known):
-    """Return the regexes for upstream test paths and for agent test contents that cover an area."""
+def is_test_source(path):
+    """True for a test source file under tests/ that is not test data."""
+    parts = path.split(b"/")
+    return (parts[0] == b"tests" and b"data" not in parts[:-1]
+            and os.fsdecode(parts[-1]).endswith(TEST_SOURCES))
+
+
+def names_area(path, name):
+    """True when a path has the area name as a directory, or as its file name without the
+    extension and without an flb_ prefix."""
+    parts = os.fsdecode(path).split("/")
+    stem = parts[-1].rsplit(".", 1)[0]
+    return name in parts[:-1] or name in (stem, stem[len("flb_"):] if stem.startswith("flb_") else stem)
+
+
+def named_plugins(data):
+    """Return the (kind prefix, short name) pairs that a test configures by name.
+
+    A YAML name: line counts inside an inputs, outputs, filters, processors or customs
+    section, and a classic Name line inside an [INPUT], [OUTPUT], [FILTER] or [CUSTOM]
+    section. A name whose section cannot be determined counts for no kind.
+    """
+    found = set()
+    stack = []      # (indent, key) of the open YAML blocks
+    classic = None  # kind of the current classic section
+    for line in data.split(b"\n"):
+        line = line.rstrip(b"\r")
+        m = CLASSIC_SECTION_RE.match(line)
+        if m:
+            classic = CLASSIC_SECTIONS.get(m.group(1).lower())
+            continue
+        m = CLASSIC_NAME_RE.match(line)
+        if m:
+            if classic:
+                found.add((classic, m.group(1)))
+            continue
+        if not line.strip():
+            continue
+        body = line.lstrip(b" \t")
+        indent = len(line) - len(body)
+        item = body.startswith(b"- ") or body.startswith(b"-\t")
+        # A list item may sit at the indent of its key; any other line closes blocks at its indent
+        while stack and (stack[-1][0] > indent or (stack[-1][0] == indent and not item)):
+            stack.pop()
+        m = YAML_NAME_RE.match(line)
+        if m:
+            kind = next((YAML_SECTIONS[k] for _, k in reversed(stack) if k in YAML_SECTIONS), None)
+            if kind:
+                found.add((kind, m.group(1)))
+            continue
+        m = YAML_KEY_RE.match(line)
+        if m:
+            key_indent = indent + (len(m.group(2)) if m.group(2) else 0)
+            stack.append((key_indent, m.group(3).lower()))
+    return found
+
+
+def agent_matcher(kind, name, known):
+    """Return a function (contents, named plugins) -> True when an agent test covers the area."""
     raw = os.fsencode(name)
-    longer = [os.fsencode(n) for n in known if n.startswith(name + "_")]
-    path_re = re.compile(name_pattern(raw, longer))
     if kind != "plugin":
-        return path_re, re.compile(rb"\b" + re.escape(raw) + rb"\b")
-    short = raw
-    for prefix in PLUGIN_PREFIXES:
-        if name.startswith(prefix):
-            short = raw[len(prefix):]
-            break
-    usage = (rb"(?:(?<!\S)-[ioF][ \t]+|\b(?i:name):[ \t]*)[\"']?" + re.escape(short) + rb"(?![\w-])")
-    return path_re, re.compile(name_pattern(raw, longer) + b"|" + usage)
+        word = re.compile(rb"\b" + re.escape(raw) + rb"\b")
+        return lambda data, found: word.search(data) is not None
+    longer = [os.fsencode(n) for n in known if n.startswith(name + "_")]
+    prefix = next((p for p in PLUGIN_PREFIXES if name.startswith(p)), None)
+    short = raw[len(prefix):] if prefix else raw
+    pattern = name_pattern(raw, longer)
+    flag = KIND_FLAGS.get(prefix)
+    if flag:
+        pattern += b"|(?<!\\S)" + flag.encode() + rb"[ \t]+[\"']?" + re.escape(short) + rb"(?![\w-])"
+    regex = re.compile(pattern)
+    return lambda data, found: regex.search(data) is not None or (prefix, short) in found
+
+
+def version_lines_only(tmp, base, theirs):
+    """True when two root CMakeLists.txt entries differ only in their FLB_VERSION_ lines."""
+    if not base or not theirs or not is_file(base[0]) or not is_file(theirs[0]) or base[1] == theirs[1]:
+        return False
+
+    def strip(entry):
+        return VERSION_LINE_RE.sub(lambda m: b"FLB_VERSION_" + m.group(1), tmp.blob(entry[1]))
+    return strip(base) == strip(theirs)
 
 
 def sync_areas(tmp, upstream, parent, merged_tree, from_tag, to_tag):
@@ -1048,6 +1128,8 @@ def sync_areas(tmp, upstream, parent, merged_tree, from_tag, to_tag):
     their_tree = tmp.oid(f"{UPSTREAM_REFS}{to_tag}^{{tree}}")
     merged, theirs = tmp.ls_tree(merged_tree), tmp.ls_tree(their_tree)
     options = plugin_options(tmp, merged)
+    version_only = version_lines_only(tmp, tmp.ls_tree(base_tree, recursive=False).get(CMAKELISTS),
+                                      tmp.ls_tree(their_tree, recursive=False).get(CMAKELISTS))
 
     # Upstream changes to files in neither our tree nor the merged one, such as files we
     # deleted, do not reach us. A file we renamed is not one of them: the merge applies
@@ -1075,22 +1157,28 @@ def sync_areas(tmp, upstream, parent, merged_tree, from_tag, to_tag):
                 kind, name = "none", NOT_OURS
                 reason = "not in our tree before or after the merge, such as files we deleted"
             elif kind == "plugin":
+                # Only an explicit OFF means we do not build it; a missing option or a
+                # default such as ${VAR} may still be on
                 option = "FLB_" + name.upper()
                 state = options.get(option)
-                if state != "ON":
-                    kind, reason = "none", f"plugin not built: {option} is {state or 'missing'}"
+                if state is not None and state.upper() in OFF_VALUES:
+                    kind, reason = "none", f"plugin not built: {option} is {state}"
+            elif path == CMAKELISTS and version_only:
+                kind, reason = "none", "upstream changed only the version lines"
             group = groups.setdefault((kind, name), {"commits": set(), "files": set(), "reason": reason})
             group["commits"].add(commit)
             group["files"].add(path)
-            if path.startswith(b"tests/") and path in merged:
+            if is_test_source(path) and path in merged:
                 test_paths.add(path)
 
     # Agent tests, and tests in source/tests that upstream does not have
     tests = [("testing/bats/" + os.fsdecode(p), e[1])
-             for p, e in sorted(subtree(tmp, parent, [b"testing", b"bats"]).items()) if is_file(e[0])]
+             for p, e in sorted(subtree(tmp, parent, [b"testing", b"bats"]).items())
+             if is_file(e[0]) and p.split(b"/", 1)[0] not in NOT_AGENT_TESTS]
     tests += [(path_text(p), e[1]) for p, e in sorted(merged.items())
               if p.startswith(b"tests/") and p not in theirs and is_file(e[0])]
     contents = read_blobs(tmp, [oid for _, oid in tests])
+    named = [named_plugins(data) for data in contents]
 
     known = {name for kind, name in map(area_of, set(merged) | set(theirs)) if kind != "none"}
     added_options = new_options(tmp, base_tree, their_tree)
@@ -1101,9 +1189,9 @@ def sync_areas(tmp, upstream, parent, merged_tree, from_tag, to_tag):
         if kind == "none":
             no_test.append(dict(entry, reason=group["reason"]))
             continue
-        path_re, content_re = coverage_patterns(kind, name, known)
-        upstream_tests = [path_text(p) for p in sorted(test_paths) if path_re.search(p)]
-        agent_tests = [path for (path, _), data in zip(tests, contents) if content_re.search(data)]
+        covers = agent_matcher(kind, name, known)
+        upstream_tests = [path_text(p) for p in sorted(test_paths) if names_area(p, name)]
+        agent_tests = [path for (path, _), data, found in zip(tests, contents, named) if covers(data, found)]
         options_added = []
         for p in files:
             options_added += [o for o in added_options.get(p, []) if o not in options_added]
@@ -1199,7 +1287,7 @@ def render_report(data):
             f"### {area['name']} ({area['kind']}, {status})",
             "",
             f"- Upstream commits: {area['commits']}",
-            "- New options: " + (", ".join(code(o) for o in area["new_options"]) or "none"),
+            "- New or changed options: " + (", ".join(code(o) for o in area["new_options"]) or "none"),
             "- Upstream tests: " + (", ".join(code(p) for p in area["upstream_tests"]) or "none"),
             "- Agent tests: " + (", ".join(code(p) for p in area["agent_tests"]) or "none"),
             "- Files: " + ", ".join(code(p) for p in area["files"]),

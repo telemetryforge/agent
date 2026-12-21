@@ -358,17 +358,33 @@ commit_ours() {
 	git -C "$DOWN" fetch -q
 }
 
-# Upstream builds in_tail and not out_off; in_x has no option. Our agent test covers src/core.c.
+# Upstream builds in_tail, in_forward, out_forward and out_http, and not out_off, in_x, in_y or in_tail_db.
+# Our agent test covers src/core.c.
 merge_fixture() {
 	new_upstream
 	mkdir -p "$UPSTREAM/src" "$UPSTREAM/plugins/in_x" "$UPSTREAM/plugins/in_tail" "$UPSTREAM/plugins/out_off" \
+		"$UPSTREAM/plugins/in_forward" "$UPSTREAM/plugins/out_forward" "$UPSTREAM/plugins/out_http" \
 		"$UPSTREAM/cmake" "$UPSTREAM/examples"
 	printf 'project(fluent-bit)\nset(FLB_VERSION_MAJOR  1)\nset(FLB_VERSION_MINOR\t0)\nset( FLB_VERSION_PATCH 0 )\nadd_subdirectory(src)\n' >"$UPSTREAM/CMakeLists.txt"
 	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n' >"$UPSTREAM/src/core.c"
 	printf 'in_x\n' >"$UPSTREAM/plugins/in_x/in_x.c"
 	printf 'in_tail\n    FLB_CONFIG_MAP_INT, "old_opt", 0,\n' >"$UPSTREAM/plugins/in_tail/in_tail.c"
 	printf 'out_off\n' >"$UPSTREAM/plugins/out_off/out_off.c"
-	printf 'DEFINE_OPTION(FLB_IN_TAIL "Enable Tail input plugin" ON)\nDEFINE_OPTION(FLB_OUT_OFF   "Enable Off output plugin"   OFF)\n' >"$UPSTREAM/cmake/plugins_options.cmake"
+	local p
+	for p in in_forward out_forward out_http; do
+		printf '%s\n' "$p" >"$UPSTREAM/plugins/$p/$p.c"
+	done
+	cat >"$UPSTREAM/cmake/plugins_options.cmake" <<-'CMAKE'
+		DEFINE_OPTION(FLB_IN_TAIL "Enable Tail input plugin" ON)
+		DEFINE_OPTION(FLB_IN_FORWARD "Enable Forward input plugin" ON)
+		DEFINE_OPTION(FLB_OUT_FORWARD "Enable Forward output plugin" ON)
+		DEFINE_OPTION(FLB_OUT_HTTP "Enable HTTP output plugin" ON)
+		DEFINE_OPTION(FLB_OUT_OFF   "Enable Off output plugin"   OFF)
+		DEFINE_OPTION(FLB_IN_X "Enable X input plugin" OFF)
+		DEFINE_OPTION(FLB_IN_Y "Enable Y input plugin" OFF)
+		DEFINE_OPTION(FLB_IN_TAIL_DB "Enable Tail DB input plugin" OFF)
+		DEFINE_OPTION(FLB_IN_VAR "Enable Var input plugin" ${FLB_VAR_DEFAULT})
+	CMAKE
 	printf 'old\n' >"$UPSTREAM/examples/old.conf"
 	printf 'readme\n' >"$UPSTREAM/README.md"
 	printf '*.log\n' >"$UPSTREAM/.gitignore"
@@ -1126,7 +1142,7 @@ agent_test() {
 	grep -q 'in_tail' "$OUT/areas/report.md"
 }
 
-@test "areas: a plugin set to OFF or without an option needs no test" {
+@test "areas: only a plugin explicitly set to OFF needs no test" {
 	merge_fixture
 	echo change >>"$UPSTREAM/plugins/out_off/out_off.c"
 	echo change >>"$UPSTREAM/plugins/in_x/in_x.c"
@@ -1139,8 +1155,16 @@ agent_test() {
 	[ -z "$output" ]
 	[ "$(jq -c .areas "$OUT/areas/areas.json")" = '[]' ]
 	[ "$(jq -r '.no_test_needed[] | select(.name == "out_off") | .reason' "$OUT/areas/areas.json")" = 'plugin not built: FLB_OUT_OFF is OFF' ]
-	[ "$(jq -r '.no_test_needed[] | select(.name == "in_x") | .reason' "$OUT/areas/areas.json")" = 'plugin not built: FLB_IN_X is missing' ]
+	[ "$(jq -r '.no_test_needed[] | select(.name == "in_x") | .reason' "$OUT/areas/areas.json")" = 'plugin not built: FLB_IN_X is OFF' ]
 	grep -q 'out_off' "$OUT/areas/report.md"
+	# A default that is not a literal, or no option at all, may well be built
+	mkdir -p "$UPSTREAM/plugins/in_var" "$UPSTREAM/plugins/in_stream_processor"
+	echo var >"$UPSTREAM/plugins/in_var/in_var.c"
+	echo sp >"$UPSTREAM/plugins/in_stream_processor/sp.c"
+	upstream_release v1.0.2
+	run_merge --version v1.0.2
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_stream_processor (1 upstream commits)\nuntested: in_var (1 upstream commits)' ]
 }
 
 @test "areas: a change to a file we deleted needs no test" {
@@ -1187,8 +1211,8 @@ agent_test() {
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
 	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
-	# The full name, or the short name after name:, does cover it
-	agent_test '  - name: tail'
+	# The full name, or the short name after name: in an inputs section, does cover it
+	agent_test $'pipeline:\n  inputs:\n    - name: tail'
 	run_merge --version v1.0.1
 	lacks_path upstream-sync-todo.txt
 	agent_test 'see in_tail'
@@ -1207,12 +1231,108 @@ agent_test() {
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
 	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
-	# A longer name that is not a plugin, such as a test of one aspect, does cover it
+	# An upstream test file must be named after the area, not just start with its name
 	echo test >"$UPSTREAM/tests/runtime/in_tail_rotation.c"
 	upstream_release v1.0.2
 	run_merge --version v1.0.2
 	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	echo test >"$UPSTREAM/tests/runtime/in_tail.c"
+	upstream_release v1.0.3
+	run_merge --version v1.0.3
+	[ "$status" -eq 0 ]
 	lacks_path upstream-sync-todo.txt
+}
+
+@test "areas: a short name covers only plugins of the kind of its option or section" {
+	merge_fixture
+	agent_test $'run fluent-bit -i http -o stdout\npipeline:\n  inputs:\n    - name: forward\n      processors:\n        logs:\n          - name: http\n  outputs:\n    - name: stdout'
+	local p
+	for p in in_forward out_forward out_http; do
+		echo change >>"$UPSTREAM/plugins/$p/$p.c"
+	done
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: out_forward (1 upstream commits)\nuntested: out_http (1 upstream commits)' ]
+	# The option of the right kind, and a name: line in an outputs section, do cover them
+	agent_test $'run fluent-bit -i dummy -o http\npipeline:\n  outputs:\n    - name: forward\n  inputs:\n    - name: forward'
+	run_merge --version v1.0.1
+	lacks_path upstream-sync-todo.txt
+	# A name: line outside any section counts for no kind
+	agent_test $'- name: forward\n- name: http\n- name: forward'
+	run_merge --version v1.0.1
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_forward (1 upstream commits)\nuntested: out_forward (1 upstream commits)\nuntested: out_http (1 upstream commits)' ]
+}
+
+@test "areas: a classic Name line covers a plugin only in a section of its kind" {
+	merge_fixture
+	agent_test $'[OUTPUT]\n    Name  tail\n[SERVICE]\n    Name tail'
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	agent_test $'cat > fluent-bit.conf <<EOF\n[INPUT]\n\tNAME tail\n\tPath /tmp/x\nEOF'
+	run_merge --version v1.0.1
+	lacks_path upstream-sync-todo.txt
+}
+
+@test "areas: upstream test data and helper files do not cover an area" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/tests/runtime/data/x" "$UPSTREAM/tests/runtime/data/tail/log"
+	echo 1 >"$UPSTREAM/src/flb_json.c"
+	echo 1 >"$UPSTREAM/src/flb_log.c"
+	echo '{}' >"$UPSTREAM/tests/runtime/data/x/sample.json"
+	echo line >"$UPSTREAM/tests/runtime/data/tail/log/a.log"
+	echo json >"$UPSTREAM/tests/runtime/json.txt"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: json (1 upstream commits)\nuntested: log (1 upstream commits)' ]
+	# A test source named after the area, or in a directory named after it, covers it
+	mkdir -p "$UPSTREAM/tests/internal/log"
+	echo t >"$UPSTREAM/tests/internal/flb_json.c"
+	echo t >"$UPSTREAM/tests/internal/log/levels.py"
+	upstream_release v1.0.2
+	run_merge --version v1.0.2
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+	run_areas
+	[ "$(area json | jq -c .upstream_tests)" = '["source/tests/internal/flb_json.c"]' ]
+	[ "$(area log | jq -c .upstream_tests)" = '["source/tests/internal/log/levels.py"]' ]
+}
+
+@test "areas: the bats libraries and helpers are not agent tests" {
+	merge_fixture
+	mkdir -p "$ORIGIN/testing/bats/lib/bats-assert/src" "$ORIGIN/testing/bats/helpers"
+	echo 'engine output' >"$ORIGIN/testing/bats/lib/bats-assert/src/assert.bash"
+	echo 'engine -i tail' >"$ORIGIN/testing/bats/helpers/test-helpers.bash"
+	commit_ours "bats libraries"
+	echo 1 >"$UPSTREAM/src/flb_engine.c"
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: engine (1 upstream commits)\nuntested: in_tail (1 upstream commits)' ]
+}
+
+@test "areas: version lines in the root CMakeLists.txt need no test" {
+	merge_fixture
+	sed -i.bak 's/PATCH 0 /PATCH 1 /' "$UPSTREAM/CMakeLists.txt"
+	rm "$UPSTREAM/CMakeLists.txt.bak"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+	run_areas
+	[ "$(jq -r '.no_test_needed[] | select(.name == "CMakeLists.txt") | .reason' "$OUT/areas/areas.json")" = 'upstream changed only the version lines' ]
+	# Any other change to it is listed
+	echo 'add_subdirectory(plugins)' >>"$UPSTREAM/CMakeLists.txt"
+	upstream_release v1.0.2
+	run_merge --version v1.0.2
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: CMakeLists.txt (2 upstream commits)' ]
 }
 
 @test "areas: a core file is grouped with its header and needs a test" {
@@ -1246,7 +1366,7 @@ agent_test() {
 	run_areas
 	[ "$status" -eq 0 ]
 	[ "$(area in_tail | jq -c .new_options)" = '["new_opt","other_opt"]' ]
-	grep -q 'new_opt' "$OUT/areas/report.md"
+	grep -q 'New or changed options: `new_opt`' "$OUT/areas/report.md"
 }
 
 @test "areas: a documentation change needs no test" {
