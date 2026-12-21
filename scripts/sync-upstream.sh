@@ -14,6 +14,8 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)
 SYNC_PY=$SCRIPT_DIR/upstream_sync.py
+# shellcheck source=SCRIPTDIR/upstream-sync-lib.sh
+source "$SCRIPT_DIR/upstream-sync-lib.sh"
 REPO_ROOT=$(cd -P "${REPO_ROOT:-$SCRIPT_DIR/..}" >/dev/null 2>&1 && pwd)
 
 fail() {
@@ -87,7 +89,7 @@ if [ "$TARGET" = "-" ]; then
 fi
 VERSION=$TARGET
 
-SYNC_BRANCH=sync/upstream-${BRANCH//\//-}-$VERSION
+SYNC_BRANCH=$(sync_branch_name "$BRANCH" "$VERSION")
 if [ -z "$WORKTREE" ]; then
 	WORKTREE=$(dirname "$REPO_ROOT")/$(basename "$REPO_ROOT")-sync-$VERSION
 fi

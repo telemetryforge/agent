@@ -170,6 +170,7 @@ run_k8s_tests_with_docker() {
 
 @test "grep -q does not read from a pipe under pipefail" {
 	run grep -nE '\|[[:space:]]*grep[[:space:]]+-[a-zA-Z]*q' "$SCRIPTS/sync-upstream.sh" \
+		"$SCRIPTS/publish-upstream-sync.sh" "$SCRIPTS/upstream-series-issue.sh" \
 		"$ROOT/testing/bats/helpers/test-helpers.bash"
 	echo "$output"
 	[ "$status" -eq 1 ]

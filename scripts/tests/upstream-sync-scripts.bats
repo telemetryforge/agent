@@ -628,3 +628,467 @@ diff_files() {
 	cmp "$BATS_TEST_TMPDIR/default.list" "$BATS_TEST_TMPDIR/one.list"
 	cmp "$BATS_TEST_TMPDIR/default.diff" "$BATS_TEST_TMPDIR/d/upstream.diff"
 }
+
+# ---------------------------------------------------------------------------
+# publish-upstream-sync.sh and upstream-series-issue.sh
+
+# A gh that records every call in $GH/calls.jsonl (with the content of any --body-file) and answers
+# from the fixture files $GH/prs.json, $GH/issues.json and $GH/labels.json, which it updates as
+# GitHub would. GH_STUB_DENY lists "group command" pairs, such as "label create", that fail as if
+# the token lacked the permission.
+fake_gh() {
+	GH=$BATS_TEST_TMPDIR/gh
+	mkdir -p "$GH" "$BATS_TEST_TMPDIR/bin"
+	echo '[]' >"$GH/prs.json"
+	echo '[]' >"$GH/issues.json"
+	echo '[{"name": "upstream-sync"}, {"name": "build-packages"}]' >"$GH/labels.json"
+	cat >"$BATS_TEST_TMPDIR/bin/gh" <<-STUB
+		#!/bin/bash
+		exec python3 -B "$BATS_TEST_TMPDIR/gh-stub.py" "$GH" "\$@"
+	STUB
+	chmod +x "$BATS_TEST_TMPDIR/bin/gh"
+	cat >"$BATS_TEST_TMPDIR/gh-stub.py" <<-'PY'
+		import json, os, sys
+		state, args = sys.argv[1], sys.argv[2:]
+		def load(name):
+		    return json.load(open(os.path.join(state, name + ".json")))
+		def save(name, data):
+		    json.dump(data, open(os.path.join(state, name + ".json"), "w"), indent=1)
+		def opt(name, default=None):
+		    return args[args.index(name) + 1] if name in args else default
+		def opts(name):
+		    return [args[i + 1] for i, a in enumerate(args) if a == name]
+		record = {"args": args}
+		if "--body-file" in args:
+		    record["body"] = open(opt("--body-file")).read()
+		with open(os.path.join(state, "calls.jsonl"), "a") as f:
+		    f.write(json.dumps(record) + "\n")
+		cmd = " ".join(args[:2])
+		if cmd in os.environ.get("GH_STUB_DENY", "").split(","):
+		    sys.exit("HTTP 403: Resource not accessible by integration")
+		prs, issues = load("prs"), load("issues")
+		def next_number():
+		    return max([p["number"] for p in prs + issues] + [0]) + 1
+		def by_number(items, n):
+		    return [i for i in items if i["number"] == int(n)][0]
+		if cmd == "pr list":
+		    want = opt("--state", "open").upper()
+		    out = [p for p in prs if (want == "ALL" or p["state"] == want)
+		           and opt("--head") in (None, p["headRefName"]) and opt("--base") in (None, p["baseRefName"])]
+		    print(json.dumps(out))
+		elif cmd == "pr view":
+		    print(json.dumps(by_number(prs, args[2])))
+		elif cmd == "pr create":
+		    labels = [l["name"] for l in load("labels")]
+		    for label in opts("--label"):
+		        if label not in labels:
+		            sys.exit(f"could not add label: '{label}' not found")
+		    n = next_number()
+		    url = f"https://github.com/test/agent/pull/{n}"
+		    prs.append({"number": n, "state": "OPEN", "isDraft": "--draft" in args, "url": url,
+		                "headRefName": opt("--head"), "baseRefName": opt("--base"), "title": opt("--title"),
+		                "body": record["body"], "labels": [{"name": l} for l in opts("--label")], "comments": []})
+		    save("prs", prs)
+		    print(url)
+		elif cmd == "pr comment":
+		    by_number(prs, args[2])["comments"].append({"body": record["body"]})
+		    save("prs", prs)
+		elif cmd == "label list":
+		    print(json.dumps(load("labels")))
+		elif cmd == "label create":
+		    save("labels", load("labels") + [{"name": args[2]}])
+		elif cmd == "issue list":
+		    want = opt("--state", "open").upper()
+		    out = [i for i in issues if (want == "ALL" or i["state"] == want)
+		           and (opt("--label") is None or opt("--label") in [l["name"] for l in i["labels"]])]
+		    print(json.dumps(out))
+		elif cmd == "issue create":
+		    n = next_number()
+		    issues.append({"number": n, "state": "OPEN", "title": opt("--title"), "body": record["body"],
+		                   "labels": [{"name": l} for l in opts("--label")]})
+		    save("issues", issues)
+		    print(f"https://github.com/test/agent/issues/{n}")
+		elif cmd == "issue edit":
+		    by_number(issues, args[2])["body"] = record["body"]
+		    save("issues", issues)
+		elif cmd == "issue reopen":
+		    by_number(issues, args[2])["state"] = "OPEN"
+		    save("issues", issues)
+		else:
+		    sys.exit("gh stub: unknown command " + cmd)
+	PY
+	PATH=$BATS_TEST_TMPDIR/bin:$PATH
+}
+
+# The gh calls as "group command" lines, in order
+gh_calls() {
+	python3 -c 'import json, sys
+for line in open(sys.argv[1]):
+    print(" ".join(json.loads(line)["args"][:2]))' "$GH/calls.jsonl" 2>/dev/null || true
+}
+
+# Fail if gh saw any call that writes
+only_gh_reads() {
+	local writes
+	writes=$(gh_calls | grep -vE '^(pr list|pr view|issue list|issue view|label list)$' || true)
+	echo "write calls: $writes"
+	[ -z "$writes" ]
+}
+
+# Add a PR to the gh fixture: number state head base [comment body]
+add_pr() {
+	python3 - "$GH/prs.json" "$@" <<-'PY'
+		import json, sys
+		path, n, state, head, base = sys.argv[1:6]
+		prs = json.load(open(path))
+		prs.append({"number": int(n), "state": state, "isDraft": True, "headRefName": head, "baseRefName": base,
+		            "title": "x", "body": "", "labels": [], "url": "https://github.com/test/agent/pull/" + n,
+		            "comments": [{"body": b} for b in sys.argv[6:]]})
+		json.dump(prs, open(path, "w"))
+	PY
+}
+
+# The comments of a PR in the gh fixture, separated by lines of ---
+pr_comments() {
+	python3 -c 'import json, sys
+for p in json.load(open(sys.argv[1])):
+    if p["number"] == int(sys.argv[2]):
+        print("\n---\n".join(c["body"] for c in p["comments"]))' "$GH/prs.json" "$1"
+}
+
+# A sync ready to publish: origin is a bare repository, the sync commit exists in the clone
+# and its merge.json is in $OUT. Upstream v1.0.1 has a conflict.
+publish_fixture() {
+	sync_fixture
+	upstream_conflict_release
+	BARE=$BATS_TEST_TMPDIR/bare.git
+	git clone -q --bare "$ORIGIN" "$BARE"
+	git -C "$DOWN" remote set-url origin "$BARE"
+	git -C "$DOWN" fetch -q
+	OUT=$BATS_TEST_TMPDIR/out
+	python3 -B "$SCRIPTS/upstream_sync.py" merge --repo "$DOWN" --upstream "$UPSTREAM" --branch main \
+		--version v1.0.1 --output "$OUT" >/dev/null
+	COMMIT=$(jq -r .commit "$OUT/merge.json")
+	fake_gh
+}
+
+run_publish() {
+	cd "$DOWN" || return 1
+	REPO_ROOT=$DOWN run --separate-stderr "$SCRIPTS/publish-upstream-sync.sh" --branch main --version v1.0.1 \
+		--commit "$COMMIT" --output "$OUT" "$@"
+	echo "status: $status"
+	echo "stdout: $output"
+	echo "stderr: $stderr"
+	echo "gh: $(gh_calls | tr '\n' ';')"
+}
+
+# The PR that pr create made, as JSON
+created_pr() {
+	jq -c '[.[] | select(.headRefName == "'"$BRANCH"'")][0]' "$GH/prs.json"
+}
+
+@test "publish: pushes the commit and opens a draft PR with the title, base and labels" {
+	publish_fixture
+	run_publish
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$COMMIT" ]
+	local pr
+	pr=$(created_pr)
+	[ "$(jq -r .title <<<"$pr")" = "feat: update to upstream v1.0.1" ]
+	[ "$(jq -r .baseRefName <<<"$pr")" = main ]
+	[ "$(jq -r .isDraft <<<"$pr")" = true ]
+	[ "$(jq -c '[.labels[].name]' <<<"$pr")" = '["upstream-sync","build-packages"]' ]
+	[[ "$(jq -r .body <<<"$pr")" == *'`source/src/core.c`'* ]]
+	[[ "$(jq -r .body <<<"$pr")" == *"compare/v1.0.0...v1.0.1"* ]]
+	# the body went through a file and is kept in the output directory
+	[ "$(jq -r .body <<<"$pr")" = "$(cat "$OUT/pr-body.md")" ]
+	[[ "$output" == *"https://github.com/test/agent/pull/"* ]]
+	# the body is never on a command line
+	[ -z "$(jq -r 'select(.args | index("--body")) | .args | join(" ")' "$GH/calls.jsonl")" ]
+}
+
+@test "publish: links the workflow run as the report when run in a workflow" {
+	publish_fixture
+	GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=test/agent GITHUB_RUN_ID=42 run_publish
+	[ "$status" -eq 0 ]
+	[[ "$(jq -r .body <<<"$(created_pr)")" == *"https://github.com/test/agent/actions/runs/42"* ]]
+}
+
+@test "publish: scheduled does nothing when the branch exists" {
+	publish_fixture
+	git -C "$BARE" branch "$BRANCH" main
+	local before
+	before=$(refs "$BARE")
+	run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"$BRANCH"*"exists"* ]]
+	[ "$(refs "$BARE")" = "$before" ]
+	only_gh_reads
+}
+
+@test "publish: scheduled does nothing when an open or a closed PR exists for the version" {
+	publish_fixture
+	local state
+	for state in OPEN CLOSED MERGED; do
+		echo '[]' >"$GH/prs.json"
+		add_pr 3 "$state" "$BRANCH" main
+		run_publish --scheduled
+		[ "$status" -eq 0 ]
+		[[ "$output" == *"#3"* ]]
+		[ -z "$(refs "$BARE" | grep "$BRANCH")" ]
+		only_gh_reads
+	done
+}
+
+@test "publish: a manual run stops on an existing branch or open PR, not on a closed PR" {
+	publish_fixture
+	git -C "$BARE" branch "$BRANCH" main
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"$BRANCH"*"exists"* ]]
+	only_gh_reads
+	git -C "$BARE" branch -D "$BRANCH" >/dev/null
+	add_pr 3 OPEN "$BRANCH" main
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"#3"* ]]
+	only_gh_reads
+	echo '[]' >"$GH/prs.json"
+	add_pr 3 CLOSED "$BRANCH" main
+	run_publish
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$COMMIT" ]
+	[ "$(jq -r .state <<<"$(created_pr | jq -c . ; jq -c '[.[] | select(.number != 3)][0]' "$GH/prs.json")" | tail -1)" = OPEN ]
+}
+
+@test "publish: an older open PR of the series gets one comment, and a second run adds none" {
+	publish_fixture
+	add_pr 3 OPEN sync/upstream-main-v1.0.0 main
+	add_pr 4 OPEN sync/upstream-main-v1.1.0 main
+	add_pr 5 OPEN sync/upstream-release-1.0-lts-v1.0.0 release/1.0-lts
+	run_publish
+	[ "$status" -eq 0 ]
+	local url comments
+	url=$(jq -r .url <<<"$(created_pr)")
+	comments=$(pr_comments 3)
+	[[ "$comments" == *"$url"* ]]
+	[[ "$comments" == *"<!-- upstream-sync-newer: v1.0.1 -->"* ]]
+	# another series and another base branch are left alone
+	[ -z "$(pr_comments 4)" ]
+	[ -z "$(pr_comments 5)" ]
+	run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[ "$(pr_comments 3)" = "$comments" ]
+}
+
+@test "publish: an older PR that has the marker already gets no comment" {
+	publish_fixture
+	add_pr 3 OPEN sync/upstream-main-v1.0.0 main $'Some text\n<!-- upstream-sync-newer: v1.0.1 -->'
+	run_publish
+	[ "$status" -eq 0 ]
+	[ "$(gh_calls | grep -c '^pr comment')" -eq 0 ]
+}
+
+@test "publish: an open PR of another series does not block" {
+	publish_fixture
+	add_pr 4 OPEN sync/upstream-main-v1.1.0 main
+	run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[ "$(jq -r .title <<<"$(created_pr)")" = "feat: update to upstream v1.0.1" ]
+}
+
+@test "publish: a rejected push fails with status 1, is not forced, and opens no PR" {
+	publish_fixture
+	printf '#!/bin/sh\necho "rejected by hook" >&2\nexit 1\n' >"$BARE/hooks/pre-receive"
+	chmod +x "$BARE/hooks/pre-receive"
+	git -C "$BARE" config core.hooksPath "$BARE/hooks"
+	# a git that logs every push it is asked to do
+	cat >"$BATS_TEST_TMPDIR/bin/git" <<-STUB
+		#!/bin/bash
+		for a in "\$@"; do [ "\$a" != push ] || echo "\$*" >>"$BATS_TEST_TMPDIR/push.log"; done
+		exec $(command -v git) "\$@"
+	STUB
+	chmod +x "$BATS_TEST_TMPDIR/bin/git"
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"push"* ]]
+	[ "$(wc -l <"$BATS_TEST_TMPDIR/push.log")" -eq 1 ]
+	! grep -qE -- '--force|\+' "$BATS_TEST_TMPDIR/push.log"
+	grep -qF "origin $COMMIT:refs/heads/$BRANCH" "$BATS_TEST_TMPDIR/push.log"
+	[ "$(gh_calls | grep -c '^pr create')" -eq 0 ]
+	[ -z "$(refs "$BARE" | grep "$BRANCH")" ]
+}
+
+@test "publish: a dry run prints the plan and the body and makes no write call" {
+	publish_fixture
+	add_pr 3 OPEN sync/upstream-main-v1.0.0 main
+	echo '[]' >"$GH/labels.json"
+	local before
+	before=$(refs "$BARE")
+	run_publish --dry-run
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"feat: update to upstream v1.0.1"* ]]
+	[[ "$output" == *'`source/src/core.c`'* ]]
+	[[ "$output" == *"#3"* ]]
+	[[ "$output" == *"upstream-sync"* ]]
+	[ "$(refs "$BARE")" = "$before" ]
+	only_gh_reads
+}
+
+@test "publish: creates a missing label" {
+	publish_fixture
+	echo '[{"name": "build-packages"}]' >"$GH/labels.json"
+	run_publish
+	[ "$status" -eq 0 ]
+	[ "$(jq -c '[.labels[].name]' <<<"$(created_pr)")" = '["upstream-sync","build-packages"]' ]
+}
+
+@test "publish: goes on without a missing label that it cannot create" {
+	publish_fixture
+	echo '[{"name": "build-packages"}]' >"$GH/labels.json"
+	GH_STUB_DENY="label create" run_publish
+	[ "$status" -eq 0 ]
+	[[ "$stderr" == *"WARNING:"*"upstream-sync"* ]]
+	[ "$(jq -c '[.labels[].name]' <<<"$(created_pr)")" = '["build-packages"]' ]
+}
+
+@test "publish: refuses a commit that is not the sync of the version" {
+	publish_fixture
+	COMMIT=$(git -C "$DOWN" rev-parse origin/main)
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	[ ! -e "$GH/calls.jsonl" ]
+}
+
+@test "publish: rejects bad options" {
+	fake_gh
+	run --separate-stderr "$SCRIPTS/publish-upstream-sync.sh" --branch main --version 'v1.0.1;x' --commit abc --output x
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	run --separate-stderr "$SCRIPTS/publish-upstream-sync.sh" --branch main --version v1.0.1
+	[ "$status" -eq 1 ]
+	run --separate-stderr "$SCRIPTS/publish-upstream-sync.sh" --bogus
+	[ "$status" -eq 1 ]
+	[ ! -e "$GH/calls.jsonl" ]
+}
+
+# The candidates fixture of upstream-sync.bats, small: one later series with two fixes
+issue_fixture() {
+	new_upstream v1.0.0
+	git -C "$UPSTREAM" commit -q --allow-empty -m "in_tail: fix crash for @someone"
+	git -C "$UPSTREAM" commit -q --allow-empty -m "docs: update"
+	upstream_release v1.1.0
+	new_downstream release/1.0-lts:1.0:v1.0.0
+	CHECK=$BATS_TEST_TMPDIR/check.json
+	cat >"$CHECK" <<-'JSON'
+		[{"branch": "release/1.0-lts", "series": "1.0", "baseline": "v1.0.0", "target": null,
+		  "newer_series": ["v1.1.0"], "series_change": false}]
+	JSON
+	fake_gh
+}
+
+run_issue() {
+	cd "$DOWN" || return 1
+	REPO_ROOT=$DOWN run --separate-stderr "$SCRIPTS/upstream-series-issue.sh" --check "$CHECK" "$@"
+	echo "status: $status"
+	echo "stdout: $output"
+	echo "stderr: $stderr"
+	echo "gh: $(gh_calls | tr '\n' ';')"
+}
+
+issue_field() {
+	jq -r ".[0].$1" "$GH/issues.json"
+}
+
+@test "issue: creates the issue with its title and label" {
+	issue_fixture
+	run_issue
+	[ "$status" -eq 0 ]
+	[ "$(jq length "$GH/issues.json")" -eq 1 ]
+	[ "$(issue_field title)" = "Newer upstream Fluent Bit releases" ]
+	[ "$(jq -c '[.[0].labels[].name]' "$GH/issues.json")" = '["upstream-sync"]' ]
+	[[ "$(issue_field body)" == *"v1.1.0"* ]]
+	[[ "$(issue_field body)" == *'`@someone`'* ]]
+	[[ "$(issue_field body)" != *"docs: update"* ]]
+}
+
+@test "issue: updates the issue in place, and a second run changes nothing" {
+	issue_fixture
+	run_issue
+	git -C "$UPSTREAM" commit -q --allow-empty -m "out_http: fix leak"
+	upstream_release v1.1.1
+	sed -i.bak 's/v1.1.0/v1.1.1/' "$CHECK"
+	run_issue
+	[ "$status" -eq 0 ]
+	[ "$(jq length "$GH/issues.json")" -eq 1 ]
+	[[ "$(issue_field body)" == *'out\_http: fix leak'* ]]
+	[ "$(gh_calls | grep -c '^issue edit')" -eq 1 ]
+	run_issue
+	[ "$status" -eq 0 ]
+	[ "$(gh_calls | grep -c '^issue edit')" -eq 1 ]
+	[ "$(gh_calls | grep -c '^issue create')" -eq 1 ]
+}
+
+@test "issue: a closed issue is not reopened for known versions, and is for a new one" {
+	issue_fixture
+	run_issue
+	python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d[0]["state"] = "CLOSED"; json.dump(d, open(sys.argv[1], "w"))' "$GH/issues.json"
+	run_issue
+	[ "$status" -eq 0 ]
+	[ "$(issue_field state)" = CLOSED ]
+	[ "$(gh_calls | grep -c '^issue reopen')" -eq 0 ]
+	git -C "$UPSTREAM" commit -q --allow-empty -m "other"
+	upstream_release v1.1.1
+	sed -i.bak 's/v1.1.0/v1.1.1/' "$CHECK"
+	run_issue
+	[ "$status" -eq 0 ]
+	[ "$(issue_field state)" = OPEN ]
+	[ "$(gh_calls | grep -c '^issue reopen')" -eq 1 ]
+	[ "$(jq length "$GH/issues.json")" -eq 1 ]
+}
+
+@test "issue: no newer series creates nothing" {
+	issue_fixture
+	sed -i.bak 's/"v1.1.0"//' "$CHECK"
+	run_issue
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"No newer"* ]]
+	only_gh_reads
+	[ "$(jq length "$GH/issues.json")" -eq 0 ]
+}
+
+@test "issue: a dry run prints the body and makes no write call" {
+	issue_fixture
+	echo '[]' >"$GH/labels.json"
+	run_issue --dry-run
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Newer upstream Fluent Bit releases"* ]]
+	[[ "$output" == *"<!-- upstream-sync-issue versions: v1.1.0 -->"* ]]
+	only_gh_reads
+}
+
+@test "issue: fails without creating an issue when its label is missing and cannot be created" {
+	issue_fixture
+	echo '[]' >"$GH/labels.json"
+	GH_STUB_DENY="label create" run_issue
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: label upstream-sync"* ]]
+	[ "$(jq length "$GH/issues.json")" -eq 0 ]
+}
+
+@test "issue: a failing gh read is an error" {
+	issue_fixture
+	GH_STUB_DENY="issue list" run_issue
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"* ]]
+	[ "$(jq length "$GH/issues.json")" -eq 0 ]
+}
+
+@test "publish and issue scripts are the only upstream sync scripts that use gh" {
+	cd "$ROOT"
+	run git grep --untracked -lE '(^|[^[:alnum:]_./-])gh (pr|issue|label|api|release|repo|run|auth)' -- \
+		'scripts/*upstream*.sh' 'scripts/upstream-sync-*' 'scripts/upstream_sync.py'
+	echo "$output"
+	[ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' scripts/publish-upstream-sync.sh scripts/upstream-series-issue.sh)" ]
+}

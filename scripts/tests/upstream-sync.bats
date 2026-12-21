@@ -1345,3 +1345,346 @@ agent_test() {
 	[ "$status" -eq 0 ]
 	lacks_path upstream-sync-todo.txt
 }
+
+# ---------------------------------------------------------------------------
+# candidates, pr-body and issue-body
+
+# Add an empty upstream commit with a subject and an optional body
+upstream_commit() {
+	if [ $# -gt 1 ]; then
+		git -C "$UPSTREAM" commit -q --allow-empty -m "$1" -m "$2"
+	else
+		git -C "$UPSTREAM" commit -q --allow-empty -m "$1"
+	fi
+}
+
+# The full SHA of the upstream commit with this exact subject on a ref
+upstream_sha() {
+	git -C "$UPSTREAM" log --format='%H %s' "${2:-v2.0.0}" | sed -n "s/^\([0-9a-f]*\) $1\$/\1/p" | head -1
+}
+
+# Upstream series 1.0 on its own branch, later series 1.1 and 2.0 on main.
+# Downstream release/1.0-lts follows 1.0 from v1.0.0.
+candidates_fixture() {
+	new_upstream v1.0.0
+	git -C "$UPSTREAM" checkout -q -b series-1.0
+	upstream_commit "in_tail: fix crash on rotation"
+	upstream_release v1.0.1
+	git -C "$UPSTREAM" checkout -q main
+	upstream_commit "in_tail: fix crash on rotation"
+	upstream_commit "out_http: fix memory LEAK"
+	upstream_commit "in_x: add an option" "This avoids a NULL pointer dereference."
+	upstream_commit "docs: update the readme"
+	upstream_commit "core: fix use after free for @someone, fixes #12 and fluent/fluent-bit#3 <!-- x -->"
+	git -C "$UPSTREAM" checkout -q -b side
+	upstream_commit "side: plain change"
+	git -C "$UPSTREAM" checkout -q main
+	git -C "$UPSTREAM" merge -q --no-ff -m "Merge pull request #5 from someone/fix-crash" side
+	upstream_release v1.1.0
+	upstream_commit "out_s3: fix out-of-bounds read"
+	upstream_commit "filter_lua: fix double free"
+	upstream_release v2.0.0
+	upstream_commit "unreleased: fix crash"
+	new_downstream release/1.0-lts:1.0:v1.0.0
+	ORIGIN=$BATS_TEST_TMPDIR/origin
+}
+
+run_candidates() {
+	run --separate-stderr python3 -B "$SYNC" candidates --repo "$DOWN" --upstream "$UPSTREAM" "$@"
+	echo "$output"
+	echo "$stderr"
+}
+
+@test "candidates: lists keyword commits of later series only, once each" {
+	candidates_fixture
+	run_candidates --branch origin/release/1.0-lts
+	[ "$status" -eq 0 ]
+	# every line is a full SHA and a subject
+	[ -z "$(grep -vE '^[0-9a-f]{40} .' <<<"$output")" ]
+	[ "$(cut -d' ' -f2- <<<"$output" | sort)" = "$(printf '%s\n' \
+		"core: fix use after free for @someone, fixes #12 and fluent/fluent-bit#3 <!-- x -->" \
+		"filter_lua: fix double free" "in_x: add an option" "out_http: fix memory LEAK" \
+		"out_s3: fix out-of-bounds read" | sort)" ]
+	grep -q "^$(upstream_sha 'out_http: fix memory LEAK') out_http" <<<"$output"
+}
+
+@test "candidates: leaves out commits recorded in an Upstream-Ref, full or abbreviated" {
+	candidates_fixture
+	local leak s3
+	leak=$(upstream_sha 'out_http: fix memory LEAK')
+	s3=$(upstream_sha 'out_s3: fix out-of-bounds read')
+	git -C "$ORIGIN" checkout -q release/1.0-lts
+	git -C "$ORIGIN" commit -q --allow-empty -m "fix(out_http): backport" -m "Upstream-Ref: ${leak:0:7}"
+	git -C "$ORIGIN" commit -q --allow-empty -m "fix(out_s3): backport" \
+		-m "Upstream-Ref: https://github.com/fluent/fluent-bit/commit/$s3"
+	git -C "$DOWN" fetch -q
+	run_candidates --branch origin/release/1.0-lts
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"out_http"* ]]
+	[[ "$output" != *"out_s3"* ]]
+	[[ "$output" == *"filter_lua"* ]]
+}
+
+@test "candidates: a branch with no later series lists nothing" {
+	candidates_fixture
+	git -C "$ORIGIN" checkout -q release/1.0-lts
+	echo v2.0.0 >"$ORIGIN/source/oss_version.txt"
+	git -C "$ORIGIN" commit -q -am "to 2.0"
+	git -C "$DOWN" fetch -q
+	run_candidates --branch origin/release/1.0-lts
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
+@test "candidates: does not change the refs of the repository" {
+	candidates_fixture
+	local before
+	before=$(git -C "$DOWN" for-each-ref --format='%(refname) %(objectname)')
+	run_candidates --branch origin/release/1.0-lts
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$DOWN" for-each-ref --format='%(refname) %(objectname)')" = "$before" ]
+}
+
+@test "candidates: fails clearly for a shallow clone or an unknown branch" {
+	candidates_fixture
+	run_candidates --branch origin/nope
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	git clone -q --depth 1 --no-single-branch "file://$BATS_TEST_TMPDIR/origin" "$BATS_TEST_TMPDIR/shallow"
+	run --separate-stderr python3 -B "$SYNC" candidates --repo "$BATS_TEST_TMPDIR/shallow" --upstream "$UPSTREAM" \
+		--branch origin/release/1.0-lts
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"shallow"* ]]
+}
+
+# A merge.json as merge writes it
+merge_json() {
+	python3 - "$BATS_TEST_TMPDIR/merge.json" "$@" <<-'PY'
+		import json, sys
+		path, conflicts, deleted = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+		json.dump({
+		    "commit": "a" * 40, "parent": "b" * 40, "from": "v1.0.0", "to": sys.argv[4] if len(sys.argv) > 4 else "v1.0.1",
+		    "conflicts": [{"path": "source/plugins/in_%d/x.c" % i, "kind": "content", "markers": True} for i in range(conflicts)],
+		    "kept_deleted": ["source/gone/%d.c" % i for i in range(deleted)],
+		    "kept_type": [], "untested": ["in_tail", "core"],
+		}, open(path, "w"))
+	PY
+}
+
+run_pr_body() {
+	run --separate-stderr python3 -B "$SYNC" pr-body --merge "$BATS_TEST_TMPDIR/merge.json" "$@"
+	echo "$output"
+	echo "$stderr"
+}
+
+# No emoji, em dash or AI attribution
+plain_text() {
+	python3 -c '
+import re, sys
+t = sys.stdin.read()
+assert not re.search("[—☀-➿\U0001f300-\U0001faff]", t), "emoji or em dash"
+for bad in ("Co-authored-by", "Generated with", "Claude", " AI ", "agent wrote"):
+    assert bad.lower() not in t.lower(), bad
+'
+}
+
+@test "pr-body: says what changed, links the comparison, release and report, and counts" {
+	merge_json 2 1
+	run_pr_body --branch release/1.0-lts --report-url https://example.test/runs/1
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'This updates `release/1.0-lts` from upstream Fluent Bit v1.0.0 to v1.0.1'* ]]
+	[[ "$output" == *"https://github.com/fluent/fluent-bit/compare/v1.0.0...v1.0.1"* ]]
+	[[ "$output" == *"https://github.com/fluent/fluent-bit/releases/tag/v1.0.1"* ]]
+	[[ "$output" == *"https://example.test/runs/1"* ]]
+	[[ "$output" == *'- `source/plugins/in_0/x.c` (conflict markers in the file)'* ]]
+	[[ "$output" == *'- `source/gone/0.c`'* ]]
+	[[ "$output" == *"2 areas"* ]]
+	[[ "$output" == *"upstream-sync-todo.txt"* ]]
+	plain_text <<<"$output"
+}
+
+@test "pr-body: lists at most 50 items and says that the rest is in the report" {
+	merge_json 40 30
+	run_pr_body --branch main
+	[ "$status" -eq 0 ]
+	[ "$(grep -c '^- `source/' <<<"$output")" -eq 50 ]
+	[[ "$output" == *"20 more"* ]]
+	# without a report link, it says how to produce the report
+	[[ "$output" == *"upstream_sync.py areas --commit $(printf 'a%.0s' $(seq 40))"* ]]
+}
+
+@test "pr-body: stays well under the GitHub limit with long paths" {
+	python3 - "$BATS_TEST_TMPDIR/merge.json" <<-'PY'
+		import json, sys
+		json.dump({"commit": "a" * 40, "parent": "b" * 40, "from": "v1.0.0", "to": "v1.0.1",
+		           "conflicts": [{"path": "source/" + "x" * 5000 + str(i), "kind": "k" * 5000, "markers": True} for i in range(500)],
+		           "kept_deleted": [], "kept_type": [], "untested": ["a" * 5000] * 500}, open(sys.argv[1], "w"))
+	PY
+	run_pr_body --branch main
+	[ "$status" -eq 0 ]
+	[ "${#output}" -lt 30000 ]
+}
+
+@test "pr-body: untrusted paths cannot mention, reference, or inject HTML" {
+	python3 - "$BATS_TEST_TMPDIR/merge.json" <<-'PY'
+		import json, sys
+		json.dump({"commit": "a" * 40, "parent": "b" * 40, "from": "v1.0.0", "to": "v1.0.1",
+		           "conflicts": [{"path": "source/a`@team/x #1 <!-- -->\n\n# head", "kind": "content", "markers": True}],
+		           "kept_deleted": [], "kept_type": [], "untested": []}, open(sys.argv[1], "w"))
+	PY
+	run_pr_body --branch main
+	[ "$status" -eq 0 ]
+	# the path is one code span on one line, with no backtick of its own
+	grep -qF -- "- \`source/a'@team/x #1 <!-- -->\\n\\n# head\` (conflict markers in the file)" <<<"$output"
+	[ "$(grep -c '^# head' <<<"$output")" -eq 0 ]
+}
+
+@test "pr-body: a conflict without markers says that our version was kept" {
+	python3 - "$BATS_TEST_TMPDIR/merge.json" <<-'PY'
+		import json, sys
+		json.dump({"commit": "a" * 40, "parent": "b" * 40, "from": "v1.0.0", "to": "v1.0.1",
+		           "conflicts": [{"path": "source/x.c", "kind": "modify/delete", "markers": False}],
+		           "kept_deleted": [], "kept_type": [], "untested": []}, open(sys.argv[1], "w"))
+	PY
+	run_pr_body --branch main
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'- `source/x.c` (our version kept, modify/delete conflict)'* ]]
+	[[ "$output" == *"None: every changed area"* ]]
+}
+
+@test "pr-body: a series change says so" {
+	merge_json 0 0 v1.1.0
+	run_pr_body --branch main
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"from the 1.0 series to the 1.1 series"* ]]
+	[[ "$output" == *"upstream-tracking.json"* ]]
+	[[ "$output" != *"Unresolved conflicts"* ]]
+}
+
+@test "pr-body: rejects a merge.json that is not one" {
+	echo '{"to": "main; rm -rf /"}' >"$BATS_TEST_TMPDIR/merge.json"
+	run_pr_body --branch main
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+}
+
+# The check output for the candidates fixture
+check_json() {
+	cat >"$BATS_TEST_TMPDIR/check.json" <<-JSON
+		[{"branch": "release/1.0-lts", "series": "1.0", "baseline": "v1.0.0", "target": "v1.0.1",
+		  "newer_series": [${1-\"v1.1.0\", \"v2.0.0\"}], "series_change": false}]
+	JSON
+}
+
+# Run issue-body with the given gh issue list output
+run_issue_body() {
+	printf '%s\n' "${1:-[]}" >"$BATS_TEST_TMPDIR/issues.json"
+	run --separate-stderr python3 -B "$SYNC" issue-body --repo "$DOWN" --upstream "$UPSTREAM" \
+		--check "$BATS_TEST_TMPDIR/check.json" --issues "$BATS_TEST_TMPDIR/issues.json" --output "$BATS_TEST_TMPDIR/issue"
+	echo "$output"
+	echo "$stderr"
+	BODY=$(cat "$BATS_TEST_TMPDIR/issue/issue.md" 2>/dev/null || true)
+}
+
+# An issue as gh issue list prints it
+issue() {
+	python3 -c 'import json, sys; print(json.dumps([{"number": int(sys.argv[1]), "title": sys.argv[2], "state": sys.argv[3], "body": sys.argv[4], "labels": [{"name": "upstream-sync"}]}]))' "$@"
+}
+
+@test "issue-body: creates a body with the record, the series and neutral candidates" {
+	candidates_fixture
+	check_json
+	run_issue_body
+	[ "$status" -eq 0 ]
+	[ "$output" = create ]
+	[ "$(head -1 <<<"$BODY")" = "<!-- upstream-sync-issue versions: v1.1.0 v2.0.0 -->" ]
+	[[ "$BODY" == *"https://github.com/fluent/fluent-bit/releases/tag/v2.0.0"* ]]
+	[[ "$BODY" == *"Upstream fixes to consider backporting"* ]]
+	[[ "$BODY" == *"scripts/sync-upstream.sh --branch main --version"* ]]
+	[[ "$BODY" == *"https://github.com/fluent/fluent-bit/commit/$(upstream_sha 'filter_lua: fix double free')"* ]]
+	[[ "$BODY" != *"vulnerab"* ]]
+	[[ "$BODY" != *"affected"* ]]
+	plain_text <<<"$BODY"
+}
+
+@test "issue-body: an upstream subject cannot mention, reference or inject HTML" {
+	candidates_fixture
+	check_json
+	run_issue_body
+	[ "$status" -eq 0 ]
+	[[ "$BODY" == *'`@someone`'* ]]
+	[[ "$BODY" == *'fixes `#12` and `fluent/fluent-bit#3` &lt;!-- x --&gt;'* ]]
+	# the only HTML comment is the record on the first line
+	[ "$(grep -c -- '<!--' <<<"$BODY")" -eq 1 ]
+	[ "$(grep -c -- '-->' <<<"$BODY")" -eq 1 ]
+}
+
+@test "issue-body: lists at most 30 candidates per branch and says how many more" {
+	candidates_fixture
+	local i
+	for i in $(seq 1 35); do upstream_commit "plugin_$i: fix leak"; done
+	upstream_release v2.0.1
+	check_json '"v1.1.0", "v2.0.1"'
+	run_issue_body
+	[ "$status" -eq 0 ]
+	[ "$(grep -c '^- \[`' <<<"$BODY")" -eq 30 ]
+	[[ "$BODY" == *"11 more"* ]]
+	[[ "$BODY" == *"upstream_sync.py candidates --branch origin/release/1.0-lts"* ]]
+}
+
+@test "issue-body: updates an open issue in place" {
+	candidates_fixture
+	check_json
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' OPEN 'old body')"
+	[ "$status" -eq 0 ]
+	[ "$output" = "edit 7" ]
+}
+
+@test "issue-body: an unchanged issue is left alone" {
+	candidates_fixture
+	check_json
+	run_issue_body
+	cp "$BATS_TEST_TMPDIR/issue/issue.md" "$BATS_TEST_TMPDIR/body.md"
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' OPEN "$(cat "$BATS_TEST_TMPDIR/body.md")")"
+	[ "$status" -eq 0 ]
+	[ "$output" = "unchanged 7" ]
+}
+
+@test "issue-body: a closed issue is reopened only for a version it does not have" {
+	candidates_fixture
+	check_json
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'<!-- upstream-sync-issue versions: v1.1.0 v2.0.0 -->\nold')"
+	[ "$status" -eq 0 ]
+	[ "$output" = "edit 7" ]
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'<!-- upstream-sync-issue versions: v1.1.0 -->\nold')"
+	[ "$status" -eq 0 ]
+	[ "$output" = "edit 7 reopen" ]
+	# a record that is not on the first line does not count
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'text\n<!-- upstream-sync-issue versions: v1.1.0 v2.0.0 -->')"
+	[ "$output" = "edit 7 reopen" ]
+}
+
+@test "issue-body: ignores issues with another title" {
+	candidates_fixture
+	check_json
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases?' OPEN 'x')"
+	[ "$status" -eq 0 ]
+	[ "$output" = create ]
+}
+
+@test "issue-body: no newer series gives none and no body" {
+	candidates_fixture
+	check_json ''
+	run_issue_body
+	[ "$status" -eq 0 ]
+	[ "$output" = none ]
+	[ ! -e "$BATS_TEST_TMPDIR/issue/issue.md" ]
+}
+
+@test "issue-body: rejects a version in the check output that is not a release tag" {
+	candidates_fixture
+	check_json '"v2.0.0 -->"'
+	run_issue_body
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+}

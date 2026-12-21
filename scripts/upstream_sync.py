@@ -7,6 +7,9 @@ Subcommands:
   verify  Check that the newest sync in a history is complete.
   areas   List the upstream changes of a sync by area, with their tests.
   diff    Write the upstream diff of the files that we also modified.
+  candidates   List upstream fixes in later series to consider backporting to a branch.
+  pr-body      Write the description of a sync pull request.
+  issue-body   Write the issue about newer series and decide how to update it.
 """
 
 import argparse
@@ -18,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1439,6 +1443,442 @@ def cmd_diff(args):
     print(commit)
 
 
+# ---------------------------------------------------------------------------
+# Text for GitHub: the pull request body, the issue about newer series and its candidates
+#
+# Everything that comes from upstream or from a path is untrusted: in Markdown it must not
+# mention people, reference or close issues, or inject HTML, and it is cut to a short length.
+
+UPSTREAM_WEB = "https://github.com/fluent/fluent-bit"
+GITHUB_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+PR_LIST_LIMIT = 50
+ISSUE_CANDIDATE_LIMIT = 30
+SUBJECT_LIMIT = 120
+PATH_LIMIT = 200
+ISSUE_TITLE = "Newer upstream Fluent Bit releases"
+ISSUE_RECORD = "<!-- upstream-sync-issue versions:"
+ISSUE_RECORD_RE = re.compile(r"\A<!-- upstream-sync-issue versions:((?: v[0-9]+\.[0-9]+\.[0-9]+)*) -->(?:\n|\Z)")
+CANDIDATE_RE = re.compile(
+    r"CVE-|overflow|use-after-free|use after free|double free|out-of-bounds|leak|crash|null pointer", re.I
+)
+UPSTREAM_REF_RE = re.compile(r"^Upstream-Ref:(.*)$", re.M | re.I)
+HEX_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
+# Text that GitHub would turn into a mention, a reference or a link to another issue
+GITHUB_TOKEN_RE = re.compile(
+    r"https?://[^\s<>]+"
+    r"|(?<![A-Za-z0-9])@[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9_.-]+)?"
+    r"|(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+"
+    r"|(?<![A-Za-z0-9])GH-[0-9]+",
+    re.I,
+)
+MARKDOWN_SPECIAL_RE = re.compile(r"([\\*_\[\]|~#])")
+
+
+def one_line(text, limit):
+    """Text on one line without control or format characters and without backticks, cut to limit."""
+    out = []
+    for ch in text:
+        category = unicodedata.category(ch)
+        if ch in "\n\r\t":
+            out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}[ch])
+        elif category[0] == "C" or category in ("Zl", "Zp"):
+            out.append("?")
+        else:
+            out.append(ch)
+    text = "".join(out).replace("`", "'")
+    if len(text) > limit:
+        text = text[:limit - 3] + "..."
+    return text
+
+
+def md_code(text, limit=PATH_LIMIT):
+    """An untrusted value, such as a path, as a code span: shown as it is, with nothing active."""
+    return "`" + (one_line(text, limit) or " ") + "`"
+
+
+def md_text(text, limit=SUBJECT_LIMIT):
+    """Untrusted prose, such as a commit subject: mentions, references and links become code spans,
+    HTML and Markdown are escaped."""
+    text = " ".join(one_line(text, limit).replace("\\n", " ").split())
+    out, pos = [], 0
+
+    def escape(part):
+        part = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return MARKDOWN_SPECIAL_RE.sub(r"\\\1", part)
+
+    for m in GITHUB_TOKEN_RE.finditer(text):
+        out.append(escape(text[pos:m.start()]))
+        out.append("`" + m.group(0) + "`")
+        pos = m.end()
+    out.append(escape(text[pos:]))
+    return "".join(out)
+
+
+def upstream_web(upstream):
+    m = GITHUB_URL_RE.match(upstream)
+    return f"https://github.com/{m.group(1)}" if m else UPSTREAM_WEB
+
+
+def require_tag(value, what):
+    if not isinstance(value, str) or parse_version(value) is None:
+        raise SyncError(f"{what} is not a vX.Y.Z release: {value!r}")
+    return value
+
+
+def read_json_file(path, what):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError) as exc:
+        raise SyncError(f"cannot read {what} {path}: {exc}")
+
+
+def check_shallow(repo):
+    if caller_git(repo, ["rev-parse", "--is-shallow-repository"]).strip() == b"true":
+        raise SyncError(f"{repo} is a shallow clone, so Upstream-Ref lines in the missing history "
+                        "cannot be read; fetch the full history (git fetch --unshallow)")
+
+
+def recorded_upstream_refs(repo, ref):
+    """The abbreviated or full upstream SHAs in Upstream-Ref lines of the history of ref, lower case."""
+    out = caller_git(repo, ["log", "--no-show-signature", "--format=%B%x00", "--end-of-options", ref])
+    refs = set()
+    for m in UPSTREAM_REF_RE.finditer(out.decode("utf-8", "replace")):
+        refs.update(h.lower() for h in HEX_RE.findall(m.group(1)))
+    return refs
+
+
+def fetch_commits(tmp, upstream, tags):
+    """Fetch the history of upstream tags into the temporary repository, commits only."""
+    for key, value in (("remote.upstream.url", upstream), ("remote.upstream.promisor", "true"),
+                       ("remote.upstream.partialclonefilter", "tree:0"),
+                       ("core.repositoryformatversion", "1"), ("extensions.partialClone", "upstream")):
+        tmp.git(["config", key, value])
+    refspecs = sorted({f"+refs/tags/{tag}:{UPSTREAM_REFS}{tag}" for tag in tags})
+    tmp.git(["fetch", "--quiet", "--filter=tree:0", "--no-tags", "--no-write-fetch-head",
+             "--no-recurse-submodules", "upstream", *refspecs])
+
+
+def log_messages(tmp, revs):
+    """(sha, subject, message) of each non-merge commit selected by revs, newest first."""
+    out = tmp.git(["log", "--no-show-signature", "--no-merges", "-z", "--format=%H%x1f%s%x1f%B", "--stdin"],
+                  input="".join(rev + "\n" for rev in revs).encode())
+    commits = []
+    for record in out.decode("utf-8", "replace").split("\0"):
+        fields = record.lstrip("\n").split("\x1f")
+        if len(fields) == 3:
+            commits.append(tuple(fields))
+    return commits
+
+
+def find_candidates(tmp, own_tag, later_tags, recorded):
+    """Upstream commits in later_tags but not in own_tag that mention a keyword, newest first.
+
+    Left out: commits named in an Upstream-Ref (recorded), commits whose subject is already
+    a commit of the branch's own series since the series split, and repeated subjects.
+    """
+    tips = [f"{UPSTREAM_REFS}{tag}" for tag in later_tags]
+    own = f"{UPSTREAM_REFS}{own_tag}"
+    seen = {subject.strip() for _, subject, _ in log_messages(tmp, [own] + ["^" + t for t in tips])}
+    lengths = sorted({len(r) for r in recorded})
+    candidates = []
+    for sha, subject, message in log_messages(tmp, tips + ["^" + own]):
+        if not CANDIDATE_RE.search(message) or subject.strip() in seen:
+            continue
+        if any(sha[:n] in recorded for n in lengths):
+            continue
+        seen.add(subject.strip())
+        candidates.append((sha, subject))
+    return candidates
+
+
+def series_plan(releases, series, floor):
+    """Return (own_tag, [newest tag of each later series]) for a series."""
+    own = [v for v in releases if v[:2] == series]
+    later = {}
+    for v in releases:
+        if v[:2] > series:
+            later[v[:2]] = max(later.get(v[:2], v), v)
+    own_tag = tag_name(max(own)) if own else floor
+    return own_tag, [tag_name(later[s]) for s in sorted(later)]
+
+
+def resolve_ref(repo, ref):
+    proc = git_call(["-C", repo], ["rev-parse", "--verify", "--quiet", "--end-of-options",
+                                   f"{ref}^{{commit}}"], ok=(0, 1))
+    if proc.returncode != 0:
+        raise SyncError(f"cannot find {ref}; fetch it first")
+    return proc.stdout.decode().strip()
+
+
+def cmd_candidates(args):
+    commit = resolve_ref(args.repo, args.branch)
+    check_shallow(args.repo)
+    baseline = read_baseline_at(args.repo, commit)
+    version = parse_version(baseline)
+    if version is None:
+        raise SyncError(f"baseline '{baseline}' of {args.branch} is not a vX.Y.Z release")
+    own_tag, later = series_plan(list_upstream_releases(args.upstream), version[:2], baseline)
+    if not later:
+        return 0
+    recorded = recorded_upstream_refs(args.repo, commit)
+    with TempRepo(args.repo) as tmp:
+        fetch_commits(tmp, args.upstream, [own_tag] + later)
+        candidates = find_candidates(tmp, own_tag, later, recorded)
+    for sha, subject in candidates:
+        print(sha, one_line(subject, 1000))
+    return 0
+
+
+def cmd_pr_body(args):
+    data = read_json_file(args.merge, "merge output")
+    try:
+        from_tag = require_tag(data["from"], "from")
+        to_tag = require_tag(data["to"], "to")
+        commit = data["commit"]
+        lists = [(data["conflicts"], "conflicts"), (data["kept_deleted"], "kept_deleted"),
+                 (data["kept_type"], "kept_type")]
+        untested = data["untested"]
+    except (KeyError, TypeError) as exc:
+        raise SyncError(f"{args.merge} is not the output of merge: {exc}")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise SyncError(f"{args.merge}: commit is not a SHA")
+    if not all(isinstance(items, list) for items, _ in lists) or not isinstance(untested, list):
+        raise SyncError(f"{args.merge} is not the output of merge")
+    if args.report_url and not re.fullmatch(r"https://[^\s<>()\[\]`]+", args.report_url):
+        raise SyncError(f"--report-url must be an https URL: {args.report_url!r}")
+    print(render_pr_body(args.branch, from_tag, to_tag, commit, data, upstream_web(args.upstream),
+                         args.report_url), end="")
+    return 0
+
+
+def render_pr_body(branch, from_tag, to_tag, commit, data, web, report_url):
+    old, new = parse_version(from_tag)[:2], parse_version(to_tag)[:2]
+    lines = [f"This updates {md_code(branch)} from upstream Fluent Bit {from_tag} to {to_tag}."]
+    if old == new:
+        lines += ["", f"{to_tag} is a patch release of the {'%d.%d' % new} series, which this branch follows. "
+                  "We chose that series for its stability, and take its patch releases after review."]
+    else:
+        lines += ["", f"This also moves {md_code(branch)} from the {'%d.%d' % old} series to the "
+                  f"{'%d.%d' % new} series, as recorded in `upstream-tracking.json`. "
+                  "Moving to a newer series is a deliberate decision, made after review and testing."]
+    lines += [
+        "",
+        f"- Upstream changes: {web}/compare/{from_tag}...{to_tag}",
+        f"- Release notes: {web}/releases/tag/{to_tag} (releases in between: {web}/releases)",
+    ]
+    if report_url:
+        lines.append(f"- Full report: {report_url}")
+    else:
+        lines.append(f"- Full report: run `python3 scripts/upstream_sync.py areas --commit {commit} "
+                     "--output DIR` to write it to DIR/report.md")
+    lines += [
+        "",
+        f"The sync commit {commit} merges the release into the branch. Files that we have not "
+        "changed take the upstream version, and our changes are kept.",
+    ]
+
+    budget = [PR_LIST_LIMIT]
+
+    def section(title, intro, items):
+        if not items:
+            return []
+        shown = items[:budget[0]]
+        budget[0] -= len(shown)
+        out = ["", f"## {title} ({len(items)})", "", intro, ""] + shown
+        if len(items) > len(shown):
+            out += ["", f"{len(items) - len(shown)} more are listed in the full report."]
+        return out
+
+    def conflict(c):
+        if not isinstance(c, dict):
+            return f"- {md_code(str(c))}"
+        if c.get("markers"):
+            how = "conflict markers in the file"
+        else:
+            how = f"our version kept, {md_text(str(c.get('kind', '')), 60)} conflict"
+        return f"- {md_code(str(c.get('path', '')))} ({how})"
+
+    lines += section("Unresolved conflicts", "Each of these files needs a decision. A file with conflict "
+                     "markers has both versions in it; the others keep our version.",
+                     [conflict(c) for c in data["conflicts"]])
+    lines += section("Files we deleted that upstream changed", "These stay deleted. Upstream changed "
+                     "or added them in this range.", [f"- {md_code(str(p))}" for p in data["kept_deleted"]])
+    lines += section("Files where we kept our file type", "Upstream has a different file type at "
+                     "these paths, such as a file where we have a symbolic link.",
+                     [f"- {md_code(str(p))}" for p in data["kept_type"]])
+    count = len(data["untested"])
+    lines += ["", "## Untested areas", ""]
+    if count:
+        lines.append(f"{count} {'area' if count == 1 else 'areas'} changed upstream without an upstream "
+                     "test or an agent test that uses them. Each is a line in `upstream-sync-todo.txt` "
+                     "and is described in the full report.")
+    else:
+        lines.append("None: every changed area has an upstream test or an agent test.")
+    lines += [
+        "",
+        "## Before this is merged",
+        "",
+        "- Each line of `upstream-sync-todo.txt` is dealt with: by resolving the conflict, by adding a "
+        "test, or by recording why none is needed. The line is removed and the decision explained in "
+        "the commit message. The file is deleted when it is empty.",
+        "- The sync check passes. It runs `python3 scripts/upstream_sync.py verify` on every push.",
+        "- The PR is marked ready for review once that is done.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def parse_check(data):
+    """Validate the output of check and return its entries."""
+    if not isinstance(data, list):
+        raise SyncError("the check output must be a list")
+    for entry in data:
+        if not isinstance(entry, dict) or not isinstance(entry.get("branch"), str) \
+                or not isinstance(entry.get("newer_series"), list):
+            raise SyncError("the check output has an entry without branch or newer_series")
+        parse_series(str(entry.get("series")))
+        require_tag(entry.get("baseline"), f"{entry['branch']}: baseline")
+        if entry.get("target") is not None:
+            require_tag(entry["target"], f"{entry['branch']}: target")
+        for version in entry["newer_series"]:
+            require_tag(version, f"{entry['branch']}: newer series")
+    return data
+
+
+def find_issue(issues):
+    """The issue with the exact title: the open one with the lowest number, else the newest closed one."""
+    if not isinstance(issues, list):
+        raise SyncError("the issue list must be a list")
+    matching = [i for i in issues if isinstance(i, dict) and i.get("title") == ISSUE_TITLE
+                and isinstance(i.get("number"), int)]
+    open_issues = sorted((i for i in matching if i.get("state") == "OPEN"), key=lambda i: i["number"])
+    if open_issues:
+        return open_issues[0]
+    closed = sorted(matching, key=lambda i: i["number"])
+    return closed[-1] if closed else None
+
+
+def issue_record(body):
+    m = ISSUE_RECORD_RE.match((body or "").replace("\r\n", "\n"))
+    return set(m.group(1).split()) if m else set()
+
+
+def render_issue_body(entries, candidates, web, remote):
+    versions = sorted({v for e in entries for v in e["newer_series"]}, key=parse_version)
+    lines = [
+        f"{ISSUE_RECORD} {' '.join(versions)} -->",
+        "",
+        "Upstream Fluent Bit has released versions in series newer than the series that some of our "
+        "branches follow. Each branch follows a series that we chose for its stability, so these "
+        "releases are not applied automatically. Moving to a newer series is a deliberate decision, "
+        "made after review and testing.",
+        "",
+        "This issue is updated in place when the releases or the candidates below change.",
+        "",
+        "## Newer series",
+        "",
+        "| Branch | Series | Upstream version now | Newer series (newest release of each) |",
+        "|---|---|---|---|",
+    ]
+    for e in entries:
+        links = ", ".join(f"[{v}]({web}/releases/tag/{v})" for v in e["newer_series"]) or "none"
+        lines.append(f"| {md_code(e['branch'], 80)} | {e['series']} | {e['baseline']} | {links} |")
+    lines += ["", "## Starting an upgrade", ""]
+    main = [e for e in entries if e["branch"] == "main" and e["newer_series"]]
+    if main:
+        lines += [
+            "Only `main` moves to a newer series. To start, run this in a checkout of this repository "
+            "and follow what it prints. It creates a sync branch in a new worktree and pushes nothing:",
+            "",
+            "```sh",
+            f"scripts/sync-upstream.sh --branch main --version {main[0]['newer_series'][-1]}",
+            "```",
+        ]
+    elif any(e["branch"] == "main" for e in entries):
+        lines.append("Only `main` moves to a newer series, and it already follows the newest one.")
+    else:
+        lines += [
+            "Only `main` moves to a newer series. To start, run this in a checkout of this repository, "
+            "with the version to move to, and follow what it prints:",
+            "",
+            "```sh",
+            "scripts/sync-upstream.sh --branch main --version vX.Y.Z",
+            "```",
+        ]
+    lines += [
+        "",
+        "LTS branches stay on their series for their whole lifetime. Fixes from newer series reach "
+        "them as backports, each recorded with an `Upstream-Ref:` line in its commit message.",
+        "",
+        "## Upstream fixes to consider backporting",
+        "",
+        "Upstream commits in newer series whose message contains one of the words "
+        "`CVE-`, `overflow`, `use-after-free`, `use after free`, `double free`, `out-of-bounds`, "
+        "`leak`, `crash` or `null pointer`, and that the branch does not record in an `Upstream-Ref:` "
+        "line. They are matched by keyword only, so each needs a review to decide whether it "
+        "applies to the branch.",
+    ]
+    for e in entries:
+        if not e["newer_series"]:
+            continue
+        found = candidates[e["branch"]]
+        lines += ["", f"### {md_code(e['branch'], 80)} (series {e['series']})", ""]
+        if not found:
+            lines.append("None.")
+            continue
+        for sha, subject in found[:ISSUE_CANDIDATE_LIMIT]:
+            lines.append(f"- [`{sha[:10]}`]({web}/commit/{sha}) {md_text(subject)}")
+        if len(found) > ISSUE_CANDIDATE_LIMIT:
+            ref = md_code(f"{remote}/{e['branch']}", 100).strip("`")
+            lines += ["", f"{len(found) - ISSUE_CANDIDATE_LIMIT} more are not listed. To list them all: "
+                      f"`python3 scripts/upstream_sync.py candidates --branch {ref}`"]
+    return "\n".join(lines) + "\n"
+
+
+def normalised(body):
+    return "\n".join(line.rstrip() for line in (body or "").replace("\r\n", "\n").strip().split("\n"))
+
+
+def cmd_issue_body(args):
+    entries = parse_check(read_json_file(args.check, "check output"))
+    issue = find_issue(read_json_file(args.issues, "issue list"))
+    wanted = [e for e in entries if e["newer_series"]]
+    if not wanted:
+        print("none")
+        return 0
+
+    candidates = {}
+    check_shallow(args.repo)
+    for e in wanted:
+        e["_commit"] = resolve_ref(args.repo, f"{args.remote}/{e['branch']}")
+    with TempRepo(args.repo) as tmp:
+        tags = set()
+        for e in wanted:
+            tags.add(e["target"] or e["baseline"])
+            tags.update(e["newer_series"])
+        fetch_commits(tmp, args.upstream, tags)
+        for e in wanted:
+            recorded = recorded_upstream_refs(args.repo, e["_commit"])
+            candidates[e["branch"]] = find_candidates(tmp, e["target"] or e["baseline"], e["newer_series"],
+                                                      recorded)
+    body = render_issue_body(entries, candidates, upstream_web(args.upstream), args.remote)
+    try:
+        os.makedirs(args.output, exist_ok=True)
+        with open(os.path.join(args.output, "issue.md"), "w", encoding="utf-8") as f:
+            f.write(body)
+    except OSError as exc:
+        raise SyncError(f"cannot write {args.output}/issue.md: {exc}")
+
+    if issue is None:
+        print("create")
+        return 0
+    action = "unchanged" if normalised(issue.get("body")) == normalised(body) else "edit"
+    versions = {v for e in entries for v in e["newer_series"]}
+    reopen = issue.get("state") != "OPEN" and not versions <= issue_record(issue.get("body"))
+    print(f"{action} {issue['number']}" + (" reopen" if reopen else ""))
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1497,6 +1937,37 @@ def build_parser():
     diff.add_argument("--head", default="HEAD", help="commit to read (default: HEAD)")
     diff.add_argument("--output", required=True, help="directory for upstream.diff")
     diff.set_defaults(func=cmd_diff)
+
+    candidates = sub.add_parser(
+        "candidates",
+        help="print '<sha> <subject>' for each upstream commit in a later series than the one of --branch "
+        "whose message has a keyword (CVE-, overflow, leak, crash, ...) and that no Upstream-Ref line of "
+        "the branch names; newest first",
+    )
+    common(candidates)
+    candidates.add_argument("--branch", required=True, help="ref of the branch, such as origin/release/26.4-lts")
+    candidates.set_defaults(func=cmd_candidates)
+
+    pr_body = sub.add_parser("pr-body", help="print the description of the PR of a sync")
+    common(pr_body)
+    pr_body.add_argument("--merge", required=True, help="merge.json written by merge")
+    pr_body.add_argument("--branch", required=True, help="base branch of the PR")
+    pr_body.add_argument("--report-url", help="https link to the full report")
+    pr_body.set_defaults(func=cmd_pr_body)
+
+    issue_body = sub.add_parser(
+        "issue-body",
+        help="write OUTPUT/issue.md about newer series and print what to do with the issue: "
+        "'none', 'create', or 'edit N' or 'unchanged N', followed by ' reopen' when a closed issue "
+        "lacks a listed version",
+    )
+    common(issue_body)
+    issue_body.add_argument("--check", required=True, help="output of check, for all branches")
+    issue_body.add_argument("--issues", required=True,
+                            help="JSON list of the issues, each with number, title, state and body")
+    issue_body.add_argument("--output", required=True, help="directory for issue.md")
+    issue_body.add_argument("--remote", default="origin")
+    issue_body.set_defaults(func=cmd_issue_body)
     return parser
 
 
