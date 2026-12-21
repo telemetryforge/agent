@@ -70,11 +70,12 @@ check_args=(--branch "$BRANCH")
 checked=$(upstream_sync check "${check_args[@]}") || exit 1
 
 # Print: target (or -), series_change, newer series (comma separated, or -)
-IFS=$'\t' read -r TARGET SERIES_CHANGE NEWER < <(python3 -c '
+parsed=$(python3 -c '
 import json, sys
 r = json.load(sys.stdin)[0]
 print("\t".join([r["target"] or "-", "true" if r["series_change"] else "false", ",".join(r["newer_series"]) or "-"]))
-' <<<"$checked")
+' <<<"$checked") || fail "cannot read the output of check: $checked"
+IFS=$'\t' read -r TARGET SERIES_CHANGE NEWER <<<"$parsed"
 
 if [ "$TARGET" = "-" ]; then
 	echo "Nothing to sync: $BRANCH has the newest release of its series."
@@ -99,7 +100,8 @@ fi
 if [ -e "$WORKTREE" ]; then
 	fail "$WORKTREE already exists; nothing was changed. Remove it or pass --worktree"
 fi
-if git -C "$REPO_ROOT" worktree list --porcelain | grep -Fxq "worktree $WORKTREE"; then
+registered=$(git -C "$REPO_ROOT" worktree list --porcelain)
+if grep -Fxq "worktree $WORKTREE" <<<"$registered"; then
 	fail "$WORKTREE is already a registered worktree; nothing was changed. Run 'git worktree prune' or pass --worktree"
 fi
 

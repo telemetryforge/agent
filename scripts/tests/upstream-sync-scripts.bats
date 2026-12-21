@@ -279,6 +279,19 @@ refs() {
 	[ -z "$(ls -A "$TMPDIR")" ]
 }
 
+@test "fails with an error when the output of check cannot be read" {
+	sync_fixture
+	upstream_clean_release
+	mkdir "$BATS_TEST_TMPDIR/bin"
+	printf '#!/bin/bash\nif [ "${3:-}" = check ]; then echo "[]"; exit 0; fi\nexec %s "$@"\n' "$(command -v python3)" \
+		>"$BATS_TEST_TMPDIR/bin/python3"
+	chmod +x "$BATS_TEST_TMPDIR/bin/python3"
+	PATH="$BATS_TEST_TMPDIR/bin:$PATH" run_sync
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: cannot read the output of check"* ]]
+	[ ! -e "$WT" ]
+}
+
 @test "rejects unknown options and options without a value" {
 	run_sync --bogus
 	[ "$status" -eq 1 ]
