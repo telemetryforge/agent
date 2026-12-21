@@ -38,7 +38,7 @@ jobs:
       TAG: ${{ inputs.version }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
@@ -97,7 +97,7 @@ jobs:
       - promote-ghcr-images
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
@@ -133,6 +133,9 @@ jobs:
         run: |
           preflight check container \
               --certification-component-id 68e14199529ca9e0c382582c \
-              --pyxis-api-token '${{ steps.get-secrets.outputs.redhat-api-key }}' \
-              --submit $RHEL_SOURCE_IMAGE:${{ inputs.version }}
+              --pyxis-api-token "$PYXIS_API_TOKEN" \
+              --submit "$RHEL_SOURCE_IMAGE:$VERSION"
         shell: bash
+        env:
+          PYXIS_API_TOKEN: ${{ steps.get-secrets.outputs.redhat-api-key }}
+          VERSION: ${{ inputs.version }}

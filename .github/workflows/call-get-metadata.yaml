@@ -15,6 +15,13 @@ on:
         required: false
         type: boolean
         default: false
+      tag:
+        description: >-
+          The release tag to take the version from, e.g. v26.12.4 or refs/tags/v26.12.4. Defaults to ref.
+          Releases pass the commit being released as ref, so that the OSS version and targets come from it even if the tag moves.
+        required: false
+        type: string
+        default: ""
       use-full-linux-targets:
         description: If true, use .linux_targets from build-config.json (for PR builds); if false, use .release.linux_targets (for staging/releases).
         required: false
@@ -22,7 +29,7 @@ on:
         default: true
     outputs:
       date:
-        description: Nightly build date/timestamp, or empty string for releases.
+        description: Build date and time. Always set, releases do not pass it on as the nightly build information.
         value: ${{ jobs.get-metadata.outputs.date }}
       linux-targets:
         description: JSON array of Linux build targets (full set for PRs, reduced set for staging/releases).
@@ -66,7 +73,7 @@ jobs:
       oss-version: ${{ steps.set-oss-version.outputs.oss-version }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
@@ -83,15 +90,20 @@ jobs:
         # May not be used for releases, but we still set it to a value for consistency
         id: set-date
         run: |
-          echo "date=$(date '+%Y-%m-%d-%H_%M_%S')" >> $GITHUB_OUTPUT
+          echo "date=$(date '+%Y-%m-%d-%H_%M_%S')" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Determine version output
         id: set-version
         run: |
-          if [[ "${{ inputs.get-version-from-tag }}" == "true" ]]; then
+          if [[ "$GET_VERSION_FROM_TAG" == "true" ]]; then
             # For releases we use the tag
-            TAG_NAME=${INPUT_REF#refs/tags/}
+            TAG_NAME=${INPUT_TAG:-$INPUT_REF}
+            TAG_NAME=${TAG_NAME#refs/tags/}
+            if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Expected a release tag such as v26.12.4, got '$TAG_NAME'. Pass the tag with the tag input."
+              exit 1
+            fi
             echo "Found tag: $TAG_NAME"
             # Strip first character (the 'v')
             VERSION=${TAG_NAME:1}
@@ -106,21 +118,23 @@ jobs:
             fi
           fi
           echo "version=$VERSION"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
         shell: bash
         env:
           INPUT_REF: ${{ inputs.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          GET_VERSION_FROM_TAG: ${{ inputs.get-version-from-tag }}
 
       - name: Determine Linux targets output
         id: set-linux-targets
         run: |
           if [[ "${{ inputs.use-full-linux-targets }}" == "true" ]]; then
-            LINUX_TARGETS=$(cat "$JSON_FILE_NAME"|jq -c .linux_targets )
+            LINUX_TARGETS=$(jq -c .linux_targets "$JSON_FILE_NAME")
           else
-            LINUX_TARGETS=$(cat "$JSON_FILE_NAME"|jq -c .release.linux_targets )
+            LINUX_TARGETS=$(jq -c .release.linux_targets "$JSON_FILE_NAME")
           fi
           echo "linux-targets=$LINUX_TARGETS"
-          echo "linux-targets=$LINUX_TARGETS" >> $GITHUB_OUTPUT
+          echo "linux-targets=$LINUX_TARGETS" >> "$GITHUB_OUTPUT"
         shell: bash
         env:
           JSON_FILE_NAME: build-config.json
@@ -130,5 +144,5 @@ jobs:
         run: |
           OSS_VERSION=$(cat source/oss_version.txt)
           echo "oss-version=$OSS_VERSION"
-          echo "oss-version=$OSS_VERSION" >> $GITHUB_OUTPUT
+          echo "oss-version=$OSS_VERSION" >> "$GITHUB_OUTPUT"
         shell: bash

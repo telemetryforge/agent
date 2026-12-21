@@ -52,7 +52,7 @@ jobs:
       VCPKG_LIBRARY_LINKAGE: static
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
@@ -94,14 +94,14 @@ jobs:
           arch: ${{ matrix.config.arch }}
 
       - name: Get gzip command and nsis w/ chocolatey
-        uses: crazy-max/ghaction-chocolatey@dfdcf5bba9c0a16358a21c13a06ec5c89024b3ac # v4.1.0
+        uses: crazy-max/ghaction-chocolatey@643cbda1037b5d642c6a9e3929b929dbf6a859eb # v4.2.0
         with:
           args: install gzip nsis -y
 
       - name: Get Date
         id: get-date
         run: |
-          echo "date=$(/bin/date -u "+%Y%m%d")" >> $GITHUB_OUTPUT
+          echo "date=$(/bin/date -u "+%Y%m%d")" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Ensure we have the build directory
@@ -217,7 +217,8 @@ jobs:
         working-directory: source/build
 
       - name: Test Windows event log input
-        if: ${{ inputs.run-tests }}
+        # LTS branches use this workflow but do not have this test
+        if: ${{ inputs.run-tests && hashFiles('source/tests/runtime/in_winevtlog.c') != '' }}
         run: |
           cmake -DFLB_TESTS_RUNTIME=On .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -15,6 +15,19 @@ PACKAGE_DIR=${1:-${PACKAGE_DIR:-output}}
 MARKER=${MARKER:-NIGHTLY_BUILD=}
 # The full hash of the commit the packages must report
 GIT_COMMIT=${GIT_COMMIT:-}
+# The packaging files of the branch being released, which is the one checked out
+PACKAGING_DIR=${PACKAGING_DIR:-$(dirname "${BASH_SOURCE[0]}")/../source/packaging}
+
+# A missing folder would otherwise look like a branch that cannot report the commit
+if [[ -n "$GIT_COMMIT" ]] && [[ ! -d "$PACKAGING_DIR" ]]; then
+	echo "ERROR: packaging folder $PACKAGING_DIR not found, so the commit cannot be checked" >&2
+	exit 1
+fi
+# LTS branches get this script from main, but their packages may not support reporting the commit
+if [[ -n "$GIT_COMMIT" ]] && ! grep -rqs 'ARG FLB_GIT_HASH' "$PACKAGING_DIR"; then
+	echo "WARNING: packages of this branch do not report their commit, so it is not checked" >&2
+	GIT_COMMIT=
+fi
 
 if ! command -v bsdtar >/dev/null 2>&1; then
 	echo "ERROR: bsdtar is required, install libarchive-tools" >&2
@@ -37,9 +50,18 @@ while IFS= read -r -d '' package; do
 		continue
 	fi
 	# DEB and macOS packages hold the files in another archive
+	nested_failed=0
 	while IFS= read -r -d '' nested; do
-		bsdtar -xf "$nested" -C "$(dirname "$nested")"
+		if ! bsdtar -xf "$nested" -C "$(dirname "$nested")"; then
+			echo "ERROR: cannot extract ${nested#"$contents"/} from $package" >&2
+			nested_failed=1
+		fi
 	done < <(find "$contents" -type f \( -name 'data.tar*' -o -name Payload \) -print0)
+	if [[ $nested_failed -ne 0 ]]; then
+		FAILED=$((FAILED + 1))
+		rm -rf "${contents:?}"
+		continue
+	fi
 
 	binaries=0
 	nightly=0

@@ -24,6 +24,11 @@ on:
         required: false
         default: true
         type: boolean
+      allow-repeat:
+        description: Release a commit of main again even if it was already released, e.g. to refresh the base images
+        required: false
+        default: false
+        type: boolean
 env:
   # Set once from repo variable or override here for testing
   STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
@@ -40,55 +45,62 @@ jobs:
     outputs:
       sha: ${{ steps.get-commit.outputs.sha }}
       branch: ${{ steps.detect-branch.outputs.branch || 'main' }}
-      prefix: ${{ steps.detect-prefix.outputs.prefix || 'v*' }}
+      tag-name: ${{ steps.get-tag.outputs.tag-name }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # All tags and their commits are needed to find the next tag
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: 25.10 run
         if: github.event_name == 'schedule' && github.event.schedule=='0 14 1 * *'
         run: |
-          echo "BRANCH=release/25.10-lts" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v25.10*" >> $GITHUB_ENV
+          echo "BRANCH=release/25.10-lts" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v25.10*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: 26.4 run
         if: github.event_name == 'schedule' && github.event.schedule=='0 14 15 * *'
         run: |
-          echo "BRANCH=release/26.4-lts" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v26.4*" >> $GITHUB_ENV
+          echo "BRANCH=release/26.4-lts" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v26.4*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: main run
         if: github.event_name == 'schedule' && github.event.schedule=='0 10 * * 1'
         run: |
-          echo "BRANCH=main" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v*" >> $GITHUB_ENV
+          echo "BRANCH=main" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Manual run
         if: github.event_name == 'workflow_dispatch'
         run: |
-          echo "BRANCH=${{ github.event.inputs.branch }}" >> $GITHUB_ENV
-          echo "TAG_PREFIX=${{ github.event.inputs.tag-prefix }}" >> $GITHUB_ENV
+          echo "BRANCH=$INPUT_BRANCH" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=$INPUT_TAG_PREFIX" >> "$GITHUB_ENV"
         shell: bash
+        env:
+          INPUT_BRANCH: ${{ github.event.inputs.branch }}
+          INPUT_TAG_PREFIX: ${{ github.event.inputs.tag-prefix }}
 
       - name: Figure out branch we are running for
         id: detect-branch
         run: |
           echo "branch=$BRANCH"
-          echo "branch=$BRANCH" >> $GITHUB_OUTPUT
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Figure out branch we are running for
         id: detect-prefix
         run: |
           echo "prefix=$TAG_PREFIX"
-          echo "prefix=$TAG_PREFIX" >> $GITHUB_OUTPUT
+          echo "prefix=$TAG_PREFIX" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Find matching workflow
@@ -107,6 +119,17 @@ jobs:
           echo "Run URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.get-commit.outputs.run-id }}"
         shell: bash
 
+      # Done in this job as the other one checks out the commit to release, which can have older scripts
+      - name: Get the tag name
+        id: get-tag
+        run: ./scripts/get-next-release-tag.sh
+        shell: bash
+        env:
+          BRANCH: ${{ steps.detect-branch.outputs.branch }}
+          TAG_PREFIX: ${{ steps.detect-prefix.outputs.prefix }}
+          SHA: ${{ steps.get-commit.outputs.sha }}
+          ALLOW_REPEAT: ${{ inputs.allow-repeat }}
+
   create-tag:
     name: Create tag for ${{ needs.find-last-good.outputs.branch }}
     runs-on: ubuntu-latest
@@ -116,10 +139,10 @@ jobs:
       contents: write
       id-token: write
     outputs:
-      tag_name: ${{ steps.tag_name.outputs.tag_name }}
+      tag_name: ${{ needs.find-last-good.outputs.tag-name }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
@@ -148,34 +171,6 @@ jobs:
           # Need full history
           fetch-depth: 0
 
-      - name: Tag name
-        id: tag_name
-        run: |
-          if [[ "$BRANCH" != 'main' ]]; then
-            echo "Creating next tag name in sequence"
-            # Get last tag for glob
-            LAST_TAG=$(git tag -n 1 "${{ needs.find-last-good.outputs.prefix }}" --format='%(refname:strip=2)' --sort='-version:refname' | head -n 1)
-            echo "Found last tag=$LAST_TAG"
-            VNUM1=$(echo "$LAST_TAG" | cut -d"." -f1)
-            VNUM2=$(echo "$LAST_TAG" | cut -d"." -f2)
-            VNUM3=$(echo "$LAST_TAG" | cut -d"." -f3)
-            VNUM3=$((VNUM3+1))
-            NEW_TAG="$VNUM1.$VNUM2.$VNUM3"
-            echo "tag_name=$NEW_TAG"
-            echo "tag_name=$NEW_TAG" >> $GITHUB_OUTPUT
-          else
-            echo "Create a tag name based on the current date"
-            # Format: vYY.M.W
-            YEAR=$(date +%y)
-            MONTH=$(date +%-m)
-            WEEK=$((($(date +%-d)-1)/7+1))
-            echo "tag_name=v${YEAR}.${MONTH}.${WEEK}"
-            echo "tag_name=v${YEAR}.${MONTH}.${WEEK}" >> $GITHUB_OUTPUT
-          fi
-        shell: bash
-        env:
-          BRANCH: ${{ needs.find-last-good.outputs.branch }}
-
       - name: Check if tag already exists
         run: |
           # Check if the tag already exists on the remote
@@ -186,16 +181,16 @@ jobs:
           fi
         shell: bash
         env:
-          TAG_NAME: ${{ steps.tag_name.outputs.tag_name }}
+          TAG_NAME: ${{ needs.find-last-good.outputs.tag-name }}
 
       # The tag must be pushed using a PAT to ensure workflows then run.
       - name: Create tag
         run: |
-          git tag ${{ steps.tag_name.outputs.tag_name }}
+          git tag ${{ needs.find-last-good.outputs.tag-name }}
         shell: bash
 
       - name: Push tag
-        if: ${{ github.event_name != 'workflow_dispatch' || !github.event.inputs.dry-run }}
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry-run }}
         run: |
-          git push origin ${{ steps.tag_name.outputs.tag_name }}
+          git push origin ${{ needs.find-last-good.outputs.tag-name }}
         shell: bash

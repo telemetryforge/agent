@@ -2,6 +2,7 @@ name: Trigger build on PR comment
 # Trigger a build when a comment is made on a PR with /build in the comment body
 # We can do the following builds: container, linux, windows, macos
 # e.g. /build container=amd64
+# Keywords and container platforms are case-insensitive, an unknown platform gets a reply and builds nothing
 # e.g. /build container=arm64,s390x
 # e.g. /build container=all
 # e.g. /build linux=<targets>
@@ -25,6 +26,8 @@ name: Trigger build on PR comment
 # If no platform is specified then nothing is done
 on:
   issue_comment:
+    # Not edits or deletions, which would start the build or the reply again
+    types: [created]
 
 env:
   # Set once from repo variable or override here for testing
@@ -52,9 +55,13 @@ jobs:
       linux-targets-json: ${{ steps.parse.outputs.linux_targets_json }}
       # Whether to use full linux targets from build-config.json (linux=all was specified)
       use-full-linux-targets: ${{ steps.parse.outputs.use_full_linux_targets }}
+      # A problem with the comment to reply with
+      error: ${{ steps.parse.outputs.error }}
+      # The branch the pull request targets
+      base-ref: ${{ steps.pr.outputs.base_ref }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
       - name: Log useful info
@@ -69,85 +76,42 @@ jobs:
       - name: Debug
         uses: raven-actions/debug@9dbdeb7eea607a7d73411895c65987e71d59a466 # v1.2.0
 
+      # Runs the script of the default branch, never code from the pull request
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Parse /build comment
         id: parse
+        run: ./scripts/ci-parse-build-comment.sh
+        shell: bash
+        env:
+          BODY: ${{ github.event.comment.body }}
+
+      - name: Check access and get the base branch
+        id: pr
+        if: steps.parse.outputs.requested == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const body = (context.payload.comment?.body || '').trim();
-            const firstLine = body.split('\n')[0].trim();
-            const out = {
-              windows: false,
-              macos: false,
-              containerPlatforms: [],
-              linuxTargets: [],
-              useFullLinuxTargets: false,
-            };
-
-            // Must start with '/build'
-            if (!/^\/build\b/i.test(firstLine)) {
-              core.setOutput('should_run', 'false');
-              core.setOutput('container', 'false');
-              core.setOutput('windows', 'false');
-              core.setOutput('macos', 'false');
-              core.setOutput('linux', 'false');
-              core.setOutput('container_platforms_json', '[]');
-              core.setOutput('linux_targets_json', '[]');
-              core.setOutput('use_full_linux_targets', 'false');
+            // The builds run code from the PR with secrets, so only people who could push it may start them
+            const username = context.payload.sender.login;
+            const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
+              ...context.repo,
+              username,
+            });
+            if (!['admin', 'write'].includes(access.permission)) {
+              core.setFailed(`${username} needs write access to this repository to use /build`);
               return;
             }
 
-            const tail = firstLine.replace(/^\/build\b/i, '').trim();
-            if (tail.length > 0) {
-              const tokens = tail.split(/\s+/).filter(Boolean);
-              for (const raw of tokens) {
-                  const lower = raw.toLowerCase();
-                  if (lower === 'windows') {
-                      out.windows = true;
-                  } else if (lower === 'macos' || lower === 'macosx' || lower === 'osx') {
-                      out.macos = true;
-                  } else if (lower.startsWith('container=')) {
-                      // Parse container platforms: e.g. container=amd64 or container=arm64,s390x or container=all
-                      const rhs = raw.slice(raw.indexOf('=') + 1);
-                      const platforms = rhs.split(',').map(s => s.trim()).filter(Boolean);
-                      for (const p of platforms) {
-                        if (p === 'all') {
-                          out.containerPlatforms.push('amd64', 'arm64', 's390x');
-                        } else if (['amd64', 'arm64', 's390x'].includes(p)) {
-                          out.containerPlatforms.push(p);
-                        }
-                      }
-                      // Deduplicate
-                      out.containerPlatforms = [...new Set(out.containerPlatforms)];
-                    } else if (lower.startsWith('linux=')) {
-                      // Parse linux targets: e.g. linux=ubuntu/20.04 or linux=ubuntu/20.04,centos/7 or linux=all
-                      const rhs = raw.slice(raw.indexOf('=') + 1);
-                      const arr = rhs.split(',').map(s => s.trim()).filter(Boolean);
-                      if (arr.length === 1 && arr[0].toLowerCase() === 'all') {
-                        // Special case: linux=all means use full targets from build-config.json
-                        out.useFullLinuxTargets = true;
-                        out.linuxTargets = ['all'];
-                      } else {
-                        out.linuxTargets.push(...arr);
-                        // Ensure package testing always includes the required ubuntu/24.04 target for integration testing, even if not specified in the comment
-                        if (!out.linuxTargets.some(t => t.toLowerCase() === 'ubuntu/24.04')) {
-                          out.linuxTargets.push('ubuntu/24.04');
-                        }
-                      }
-                  }
-              }
-            }
-
-            const shouldRun = out.windows || out.macos || out.containerPlatforms.length > 0 || out.linuxTargets.length > 0 || out.useFullLinuxTargets;
-
-            core.setOutput('should_run', shouldRun ? 'true' : 'false');
-            core.setOutput('container', out.containerPlatforms.length > 0 ? 'true' : 'false');
-            core.setOutput('windows', out.windows ? 'true' : 'false');
-            core.setOutput('macos', out.macos ? 'true' : 'false');
-            core.setOutput('linux', out.linuxTargets.length > 0 || out.useFullLinuxTargets ? 'true' : 'false');
-            core.setOutput('container_platforms_json', JSON.stringify(out.containerPlatforms));
-            core.setOutput('linux_targets_json', JSON.stringify(out.linuxTargets));
-            core.setOutput('use_full_linux_targets', out.useFullLinuxTargets ? 'true' : 'false');
+            // The package tests depend on the branch the pull request targets
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: context.issue.number,
+            });
+            core.setOutput('base_ref', pr.base.ref);
 
   get-metadata:
     name: Get build metadata
@@ -238,6 +202,7 @@ jobs:
       build-matrix: ${{ needs.pr-build-comment.outputs.use-full-linux-targets == 'true' && needs.get-metadata.outputs.linux-targets || needs.pr-build-comment.outputs.linux-targets-json }}
       version: ${{ needs.get-metadata.outputs.version }}
       ref: refs/pull/${{ needs.pr-build-comment.outputs.pr-number }}/merge
+      base-ref: ${{ needs.pr-build-comment.outputs.base-ref }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
       dockerhub-token: ${{ secrets.DOCKERHUB_PUBLIC_READ_TOKEN }}
@@ -256,12 +221,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
+      - name: Reply to an invalid /build comment
+        if: needs.pr-build-comment.result == 'success' && needs.pr-build-comment.outputs.error != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ needs.pr-build-comment.outputs.pr-number }}
+          ERROR: ${{ needs.pr-build-comment.outputs.error }}
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              ...context.repo,
+              issue_number: Number(process.env.PR_NUMBER),
+              body: `Nothing was built for /build on PR #${process.env.PR_NUMBER}: ${process.env.ERROR}`,
+            });
+
       - name: Post results as PR comment
-        if: needs.pr-build-comment.outputs.should-run == 'true'
+        # Not when the access check failed, as nothing was built
+        if: needs.pr-build-comment.result == 'success' && needs.pr-build-comment.outputs.should-run == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ needs.pr-build-comment.outputs.pr-number }}
