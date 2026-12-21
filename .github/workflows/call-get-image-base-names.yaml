@@ -23,7 +23,7 @@ permissions:
 jobs:
   get-image-bases:
     name: Get image base names
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_AMD_RUNNER || 'ubuntu-24.04' }}
     permissions:
       contents: read
     outputs:
@@ -31,7 +31,7 @@ jobs:
       debian-image-base: ${{ steps.set-image-bases.outputs.debian-image-base }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
@@ -42,6 +42,6 @@ jobs:
           DEBIAN_IMAGE_BASE="ghcr.io/telemetryforge/agent/debian"
           echo "ubi-image-base=$UBI_IMAGE_BASE"
           echo "debian-image-base=$DEBIAN_IMAGE_BASE"
-          echo "ubi-image-base=$UBI_IMAGE_BASE" >> $GITHUB_OUTPUT
-          echo "debian-image-base=$DEBIAN_IMAGE_BASE" >> $GITHUB_OUTPUT
+          echo "ubi-image-base=$UBI_IMAGE_BASE" >> "$GITHUB_OUTPUT"
+          echo "debian-image-base=$DEBIAN_IMAGE_BASE" >> "$GITHUB_OUTPUT"
         shell: bash

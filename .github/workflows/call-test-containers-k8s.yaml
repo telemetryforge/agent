@@ -41,7 +41,7 @@ jobs:
       FLUENTDO_AGENT_TAG: ${{ inputs.image-tag }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
@@ -78,6 +78,9 @@ jobs:
       - name: Install BATS
         uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e # 4.1.0
         with:
+          # Releases after 1.12 wait for the whole BATS_TEST_TIMEOUT when a test fails.
+          # Keep in step with testing/Dockerfile.bats.
+          bats-version: 1.12.0
           github-token: ${{ secrets.GITHUB_TOKEN }}
           assert-install: false
           detik-install: false

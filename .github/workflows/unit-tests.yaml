@@ -27,7 +27,8 @@ jobs:
     # No support for env here
     runs-on: ${{ vars.LINUX_AMD_RUNNER || 'ubuntu-24.04' }}
 
-    timeout-minutes: 30
+    # The address sanitiser build alone can take 25 minutes
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +53,7 @@ jobs:
           #       SANITIZE_THREAD=On
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
@@ -70,7 +71,8 @@ jobs:
             libsystemd-dev \
             flex bison \
             libsasl2-2 libsasl2-dev libssl-dev libssl3 libcurl4-openssl-dev \
-            libyaml-dev pkg-config zlib1g-dev libgit2-dev
+            libyaml-dev pkg-config zlib1g-dev libgit2-dev \
+            ninja-build
         shell: bash
 
       - name: Install cmake
@@ -120,6 +122,8 @@ jobs:
 
             TELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest
             TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE
+            FLUENTDO_AGENT_DISTRO=ubuntu/latest
+            FLUENTDO_AGENT_PACKAGE_TYPE=PACKAGE
 
             ${{ matrix.config.options }}
           run-build: false
@@ -136,6 +140,10 @@ jobs:
         run: |
           ctest -j 16 --build-run-dir "$PWD" --output-on-failure
         working-directory: source/build
+
+      - name: Test the discovery of runtime test cases
+        run: python3 source/tests/runtime/cmake/test_acutest_discovery.py
+        shell: bash
 
       - name: Remove vendored library coverage info
         working-directory: source/build
@@ -201,7 +209,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
 
