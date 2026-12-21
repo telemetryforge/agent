@@ -375,6 +375,65 @@ lacks_path() {
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
 }
 
+# Upstream turns README.md, a regular file in v1.0.0, into a symlink
+upstream_readme_link() {
+	printf 'doc\n' >"$UPSTREAM/doc.md"
+	ln -sf doc.md "$UPSTREAM/README.md"
+	upstream_release v1.0.1
+}
+
+@test "merge: takes an upstream type change of a file we did not change" {
+	merge_fixture
+	upstream_readme_link
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$DOWN" ls-tree "$COMMIT" source/README.md | cut -c1-6)" = 120000 ]
+	[ "$(merged source/README.md)" = doc.md ]
+	[ "$(jq -c .kept_type "$OUT/merge.json")" = '[]' ]
+	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
+	lacks_path upstream-sync-todo.txt
+	# verify passes on the sync, and fails when our old regular file is put back
+	git -C "$DOWN" config core.hooksPath /dev/null
+	git -C "$DOWN" checkout -q -B sync "$COMMIT"
+	run_verify
+	[ "$status" -eq 0 ]
+	[ -z "$stderr" ]
+	rm "$DOWN/source/README.md"
+	printf 'readme\n' >"$DOWN/source/README.md"
+	commit_down "put the regular file back"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: "*"source/README.md"* ]]
+}
+
+@test "merge: an upstream type change of a file we changed is a listed conflict" {
+	merge_fixture
+	echo ours >>"$ORIGIN/source/README.md"
+	commit_ours "ours"
+	upstream_readme_link
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$DOWN" ls-tree "$COMMIT" source/README.md | cut -c1-6)" = 100644 ]
+	[ "$(merged source/README.md)" = "$(printf 'readme\nours')" ]
+	[ "$(jq -c .kept_type "$OUT/merge.json")" = '[]' ]
+	[ "$(jq -r '.conflicts | length' "$OUT/merge.json")" = 1 ]
+	[ "$(jq -r '.conflicts[0].path' "$OUT/merge.json")" = source/README.md ]
+	[ "$(jq -r '.conflicts[0].markers' "$OUT/merge.json")" = false ]
+	merged upstream-sync-todo.txt | grep -q '^conflict: source/README.md ('
+	[ -z "$(git -C "$DOWN" ls-tree -r --name-only "$COMMIT" source | grep '~')" ]
+	# verify fails while the item is open, and passes with a warning once it is decided
+	git -C "$DOWN" config core.hooksPath /dev/null
+	git -C "$DOWN" checkout -q -B sync "$COMMIT"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: "*"upstream-sync-todo.txt"* ]]
+	git -C "$DOWN" rm -q upstream-sync-todo.txt
+	commit_down "keep our README.md"
+	run_verify
+	[ "$status" -eq 0 ]
+	[[ "$stderr" == "WARNING: "*"source/README.md"* ]]
+}
+
 @test "merge: leaves markers in a text conflict" {
 	merge_fixture
 	sed -i.bak 's/^5$/ours/' "$ORIGIN/source/src/core.c"

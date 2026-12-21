@@ -474,12 +474,16 @@ def merge_source(tmp, parent, label, from_tag, to_tag):
         theirs[old] = base[old]
         moved_into_deleted.append(our_renames.get(old, old))
 
-    # Where the file type differs, such as our symlink against upstream's file, keep ours
+    # Where we chose another file type, such as our symlink against upstream's file, keep ours.
+    # When only upstream changed the type, the merge takes it for a file we did not change, and
+    # reports a conflict for a file whose content we changed.
     kept_type = []
     for path, entry in ours.items():
         if path in theirs and entry[0][:3] != theirs[path][0][:3]:
-            base[path] = theirs[path] = entry
-            kept_type.append(path)
+            old = base.get(path)
+            if old is None or old[0][:3] != entry[0][:3]:
+                base[path] = theirs[path] = entry
+                kept_type.append(path)
     kept_type.sort()
 
     copy_version_lines(tmp, ours, (base, theirs))
