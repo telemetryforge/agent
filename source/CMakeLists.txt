@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.12)
 project(fluent-bit C)
 
+# Remember options set on the command line before any option is defined
+include(cmake/explicit-options.cmake)
+
 include(CheckCCompilerFlag)
 
 # CMP0069 ensures that LTO is enabled for all compilers
