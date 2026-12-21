@@ -1456,8 +1456,13 @@ ISSUE_CANDIDATE_LIMIT = 30
 SUBJECT_LIMIT = 120
 PATH_LIMIT = 200
 ISSUE_TITLE = "Newer upstream Fluent Bit releases"
-ISSUE_RECORD = "<!-- upstream-sync-issue versions:"
-ISSUE_RECORD_RE = re.compile(r"\A<!-- upstream-sync-issue versions:((?: v[0-9]+\.[0-9]+\.[0-9]+)*) -->(?:\n|\Z)")
+ISSUE_RECORD = "<!-- upstream-sync-issue series:"
+# The record of the listed series; an older form listed versions, which are read as their series
+ISSUE_RECORD_RE = re.compile(
+    r"\A<!-- upstream-sync-issue (?:series:((?: [0-9]+\.[0-9]+)*)|versions:((?: v[0-9]+\.[0-9]+\.[0-9]+)*)) -->(?:\n|\Z)"
+)
+# A candidate must change something under one of these top-level directories of upstream
+CODE_DIRS = (b"plugins", b"src", b"include", b"lib", b"cmake")
 CANDIDATE_RE = re.compile(
     r"CVE-|overflow|use-after-free|use after free|double free|out-of-bounds|leak|crash|null pointer", re.I
 )
@@ -1549,46 +1554,52 @@ def recorded_upstream_refs(repo, ref):
 
 
 def fetch_commits(tmp, upstream, tags):
-    """Fetch the history of upstream tags into the temporary repository, commits only."""
+    """Fetch the history of upstream tags into the temporary repository: commits and trees, no file contents."""
     for key, value in (("remote.upstream.url", upstream), ("remote.upstream.promisor", "true"),
-                       ("remote.upstream.partialclonefilter", "tree:0"),
+                       ("remote.upstream.partialclonefilter", "blob:none"),
                        ("core.repositoryformatversion", "1"), ("extensions.partialClone", "upstream")):
         tmp.git(["config", key, value])
     refspecs = sorted({f"+refs/tags/{tag}:{UPSTREAM_REFS}{tag}" for tag in tags})
-    tmp.git(["fetch", "--quiet", "--filter=tree:0", "--no-tags", "--no-write-fetch-head",
+    tmp.git(["fetch", "--quiet", "--filter=blob:none", "--no-tags", "--no-write-fetch-head",
              "--no-recurse-submodules", "upstream", *refspecs])
 
 
 def log_messages(tmp, revs):
-    """(sha, subject, message) of each non-merge commit selected by revs, newest first."""
-    out = tmp.git(["log", "--no-show-signature", "--no-merges", "-z", "--format=%H%x1f%s%x1f%B", "--stdin"],
-                  input="".join(rev + "\n" for rev in revs).encode())
+    """(sha, subject, message, commit time) of each non-merge commit selected by revs, newest first."""
+    out = tmp.git(["log", "--no-show-signature", "--no-merges", "-z", "--format=%H%x1f%ct%x1f%s%x1f%B",
+                   "--stdin"], input="".join(rev + "\n" for rev in revs).encode())
     commits = []
     for record in out.decode("utf-8", "replace").split("\0"):
-        fields = record.lstrip("\n").split("\x1f")
-        if len(fields) == 3:
-            commits.append(tuple(fields))
+        fields = record.lstrip("\n").split("\x1f", 3)
+        if len(fields) == 4:
+            sha, when, subject, message = fields
+            commits.append((sha, subject, message, int(when)))
     return commits
 
 
 def find_candidates(tmp, own_tag, later_tags, recorded):
-    """Upstream commits in later_tags but not in own_tag that mention a keyword, newest first.
+    """Upstream commits in later_tags but not in own_tag that mention a keyword and change code.
 
-    Left out: commits named in an Upstream-Ref (recorded), commits whose subject is already
-    a commit of the branch's own series since the series split, and repeated subjects.
+    Returns (sha, subject, commit time), newest first. Left out: commits that change nothing
+    under CODE_DIRS, commits named in an Upstream-Ref (recorded) and any commit with the
+    subject of one, commits whose subject is already a commit of the branch's own series
+    since the series split, and repeated subjects.
     """
     tips = [f"{UPSTREAM_REFS}{tag}" for tag in later_tags]
     own = f"{UPSTREAM_REFS}{own_tag}"
-    seen = {subject.strip() for _, subject, _ in log_messages(tmp, [own] + ["^" + t for t in tips])}
+    revs = tips + ["^" + own]
+    seen = {c[1].strip() for c in log_messages(tmp, [own] + ["^" + t for t in tips])}
     lengths = sorted({len(r) for r in recorded})
+    commits = log_messages(tmp, revs)
+    seen.update(c[1].strip() for c in commits if any(c[0][:n] in recorded for n in lengths))
+    code = {sha for sha, paths in range_changes(tmp, "".join(r + "\n" for r in revs).encode())
+            if any(p.split(b"/", 1)[0] in CODE_DIRS for p in paths)}
     candidates = []
-    for sha, subject, message in log_messages(tmp, tips + ["^" + own]):
-        if not CANDIDATE_RE.search(message) or subject.strip() in seen:
-            continue
-        if any(sha[:n] in recorded for n in lengths):
+    for sha, subject, message, when in commits:
+        if sha not in code or not CANDIDATE_RE.search(message) or subject.strip() in seen:
             continue
         seen.add(subject.strip())
-        candidates.append((sha, subject))
+        candidates.append((sha, subject, when))
     return candidates
 
 
@@ -1625,7 +1636,7 @@ def cmd_candidates(args):
     with TempRepo(args.repo) as tmp:
         fetch_commits(tmp, args.upstream, [own_tag] + later)
         candidates = find_candidates(tmp, own_tag, later, recorded)
-    for sha, subject in candidates:
+    for sha, subject, _ in candidates:
         print(sha, one_line(subject, 1000))
     return 0
 
@@ -1758,22 +1769,32 @@ def find_issue(issues):
     return closed[-1] if closed else None
 
 
+def series_of(version):
+    return "%d.%d" % parse_version(version)[:2]
+
+
 def issue_record(body):
+    """The series that an issue body records on its first line."""
     m = ISSUE_RECORD_RE.match((body or "").replace("\r\n", "\n"))
-    return set(m.group(1).split()) if m else set()
+    if not m:
+        return set()
+    if m.group(1) is not None:
+        return set(m.group(1).split())
+    return {series_of(v) for v in m.group(2).split()}
 
 
 def render_issue_body(entries, candidates, web, remote):
-    versions = sorted({v for e in entries for v in e["newer_series"]}, key=parse_version)
+    series = sorted({series_of(v) for e in entries for v in e["newer_series"]}, key=parse_series)
     lines = [
-        f"{ISSUE_RECORD} {' '.join(versions)} -->",
+        f"{ISSUE_RECORD} {' '.join(series)} -->",
         "",
         "Upstream Fluent Bit has released versions in series newer than the series that some of our "
         "branches follow. Each branch follows a series that we chose for its stability, so these "
         "releases are not applied automatically. Moving to a newer series is a deliberate decision, "
         "made after review and testing.",
         "",
-        "This issue is updated in place when the releases or the candidates below change.",
+        "This issue is updated in place when the releases or the candidates below change. When it is "
+        "closed, it is reopened only for a new series, not for a patch release of a series listed here.",
         "",
         "## Newer series",
         "",
@@ -1812,26 +1833,35 @@ def render_issue_body(entries, candidates, web, remote):
         "",
         "## Upstream fixes to consider backporting",
         "",
-        "Upstream commits in newer series whose message contains one of the words "
+        "Upstream commits in newer series, newest first, with the branches each is listed for. "
+        "The list is not complete: it only has commits whose message contains one of the words "
         "`CVE-`, `overflow`, `use-after-free`, `use after free`, `double free`, `out-of-bounds`, "
-        "`leak`, `crash` or `null pointer`, and that the branch does not record in an `Upstream-Ref:` "
-        "line. They are matched by keyword only, so each needs a review to decide whether it "
-        "applies to the branch.",
+        "`leak`, `crash` or `null pointer` and that change `plugins`, `src`, `include`, `lib` or "
+        "`cmake`, and it leaves out commits that a branch records in an `Upstream-Ref:` line or "
+        "whose subject is already in the branch's own series. Each needs a review to decide "
+        "whether it applies.",
+        "",
     ]
-    for e in entries:
-        if not e["newer_series"]:
-            continue
+    branches = [e for e in entries if e["newer_series"]]
+    shown, listed_for, when = set(), {}, {}
+    for e in branches:
         found = candidates[e["branch"]]
-        lines += ["", f"### {md_code(e['branch'], 80)} (series {e['series']})", ""]
-        if not found:
-            lines.append("None.")
-            continue
-        for sha, subject in found[:ISSUE_CANDIDATE_LIMIT]:
-            lines.append(f"- [`{sha[:10]}`]({web}/commit/{sha}) {md_text(subject)}")
-        if len(found) > ISSUE_CANDIDATE_LIMIT:
-            ref = md_code(f"{remote}/{e['branch']}", 100).strip("`")
-            lines += ["", f"{len(found) - ISSUE_CANDIDATE_LIMIT} more are not listed. To list them all: "
-                      f"`python3 scripts/upstream_sync.py candidates --branch {ref}`"]
+        shown.update(sha for sha, _, _ in found[:ISSUE_CANDIDATE_LIMIT])
+        for sha, subject, time in found:
+            listed_for.setdefault(sha, []).append(e["branch"])
+            when[sha] = (time, subject)
+    if not shown:
+        lines.append("None.")
+    for sha in sorted(shown, key=lambda s: (-when[s][0], s)):
+        names = ", ".join(md_code(b, 80) for b in listed_for[sha])
+        lines.append(f"- [`{sha[:10]}`]({web}/commit/{sha}) {md_text(when[sha][1])} ({names})")
+    lines += ["", "| Branch | Candidates | Not shown above | To list them all |", "|---|---|---|---|"]
+    for e in branches:
+        found = candidates[e["branch"]]
+        hidden = sum(1 for sha, _, _ in found if sha not in shown)
+        ref = one_line(f"{remote}/{e['branch']}", 100).replace("|", "\\|")
+        lines.append(f"| {md_code(e['branch'], 80)} | {len(found)} | {hidden} | "
+                     f"`python3 scripts/upstream_sync.py candidates --branch {ref}` |")
     return "\n".join(lines) + "\n"
 
 
@@ -1873,8 +1903,8 @@ def cmd_issue_body(args):
         print("create")
         return 0
     action = "unchanged" if normalised(issue.get("body")) == normalised(body) else "edit"
-    versions = {v for e in entries for v in e["newer_series"]}
-    reopen = issue.get("state") != "OPEN" and not versions <= issue_record(issue.get("body"))
+    series = {series_of(v) for e in entries for v in e["newer_series"]}
+    reopen = issue.get("state") != "OPEN" and not series <= issue_record(issue.get("body"))
     print(f"{action} {issue['number']}" + (" reopen" if reopen else ""))
     return 0
 
@@ -1941,8 +1971,8 @@ def build_parser():
     candidates = sub.add_parser(
         "candidates",
         help="print '<sha> <subject>' for each upstream commit in a later series than the one of --branch "
-        "whose message has a keyword (CVE-, overflow, leak, crash, ...) and that no Upstream-Ref line of "
-        "the branch names; newest first",
+        "whose message has a keyword (CVE-, overflow, leak, crash, ...), that changes plugins, src, include, "
+        "lib or cmake, and that no Upstream-Ref line of the branch names; newest first",
     )
     common(candidates)
     candidates.add_argument("--branch", required=True, help="ref of the branch, such as origin/release/26.4-lts")
@@ -1959,7 +1989,7 @@ def build_parser():
         "issue-body",
         help="write OUTPUT/issue.md about newer series and print what to do with the issue: "
         "'none', 'create', or 'edit N' or 'unchanged N', followed by ' reopen' when a closed issue "
-        "lacks a listed version",
+        "lacks a listed series",
     )
     common(issue_body)
     issue_body.add_argument("--check", required=True, help="output of check, for all branches")

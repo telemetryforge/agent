@@ -17,23 +17,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)
 SYNC_PY=$SCRIPT_DIR/upstream_sync.py
 PROMPT=$SCRIPT_DIR/upstream-sync-review.md
-
-fail() {
-	echo "ERROR: $*" >&2
-	exit 1
-}
-
-usage() {
-	sed -n '/^# Usage:/,/^# Environment:/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
-}
-
-# Make a path absolute without requiring it to exist
-absolute() {
-	case $1 in
-	/*) printf '%s\n' "$1" ;;
-	*) printf '%s/%s\n' "$PWD" "$1" ;;
-	esac
-}
+# shellcheck source=SCRIPTDIR/upstream-sync-lib.sh
+source "$SCRIPT_DIR/upstream-sync-lib.sh"
 
 WORKTREE=
 OUTPUT=

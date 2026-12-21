@@ -1349,12 +1349,17 @@ agent_test() {
 # ---------------------------------------------------------------------------
 # candidates, pr-body and issue-body
 
-# Add an empty upstream commit with a subject and an optional body
+# Add an upstream commit with a subject and an optional body. It changes $COMMIT_PATH,
+# plugins/x/x.c by default.
 upstream_commit() {
+	local path=${COMMIT_PATH:-plugins/x/x.c}
+	mkdir -p "$(dirname "$UPSTREAM/$path")"
+	echo "$1" >>"$UPSTREAM/$path"
+	git -C "$UPSTREAM" add -A
 	if [ $# -gt 1 ]; then
-		git -C "$UPSTREAM" commit -q --allow-empty -m "$1" -m "$2"
+		git -C "$UPSTREAM" commit -q -m "$1" -m "$2"
 	else
-		git -C "$UPSTREAM" commit -q --allow-empty -m "$1"
+		git -C "$UPSTREAM" commit -q -m "$1"
 	fi
 }
 
@@ -1383,6 +1388,10 @@ candidates_fixture() {
 	upstream_release v1.1.0
 	upstream_commit "out_s3: fix out-of-bounds read"
 	upstream_commit "filter_lua: fix double free"
+	COMMIT_PATH=documentation/x.md upstream_commit "docs: explain the crash report"
+	COMMIT_PATH=tests/runtime/x.c upstream_commit "tests: cover the leak"
+	COMMIT_PATH=src/flb_x.c upstream_commit "core: fix overflow in src"
+	COMMIT_PATH=cmake/x.cmake upstream_commit "build: fix crash with old cmake"
 	upstream_release v2.0.0
 	upstream_commit "unreleased: fix crash"
 	new_downstream release/1.0-lts:1.0:v1.0.0
@@ -1404,7 +1413,7 @@ run_candidates() {
 	[ "$(cut -d' ' -f2- <<<"$output" | sort)" = "$(printf '%s\n' \
 		"core: fix use after free for @someone, fixes #12 and fluent/fluent-bit#3 <!-- x -->" \
 		"filter_lua: fix double free" "in_x: add an option" "out_http: fix memory LEAK" \
-		"out_s3: fix out-of-bounds read" | sort)" ]
+		"out_s3: fix out-of-bounds read" "core: fix overflow in src" "build: fix crash with old cmake" | sort)" ]
 	grep -q "^$(upstream_sha 'out_http: fix memory LEAK') out_http" <<<"$output"
 }
 
@@ -1422,6 +1431,31 @@ run_candidates() {
 	[ "$status" -eq 0 ]
 	[[ "$output" != *"out_http"* ]]
 	[[ "$output" != *"out_s3"* ]]
+	[[ "$output" == *"filter_lua"* ]]
+}
+
+@test "candidates: leaves out commits that change nothing under plugins, src, include, lib or cmake" {
+	candidates_fixture
+	run_candidates --branch origin/release/1.0-lts
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"docs: explain the crash report"* ]]
+	[[ "$output" != *"tests: cover the leak"* ]]
+	[[ "$output" == *"core: fix overflow in src"* ]]
+}
+
+@test "candidates: the subject of a commit in an Upstream-Ref leaves out its copies" {
+	candidates_fixture
+	# the same fix again, later, under another SHA
+	upstream_commit "out_http: fix memory LEAK"
+	upstream_release v2.0.1
+	local leak
+	leak=$(upstream_sha 'out_http: fix memory LEAK' v1.1.0)
+	git -C "$ORIGIN" checkout -q release/1.0-lts
+	git -C "$ORIGIN" commit -q --allow-empty -m "fix(out_http): backport" -m "Upstream-Ref: $leak"
+	git -C "$DOWN" fetch -q
+	run_candidates --branch origin/release/1.0-lts
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"out_http"* ]]
 	[[ "$output" == *"filter_lua"* ]]
 }
 
@@ -1597,7 +1631,8 @@ issue() {
 	run_issue_body
 	[ "$status" -eq 0 ]
 	[ "$output" = create ]
-	[ "$(head -1 <<<"$BODY")" = "<!-- upstream-sync-issue versions: v1.1.0 v2.0.0 -->" ]
+	[ "$(head -1 <<<"$BODY")" = "<!-- upstream-sync-issue series: 1.1 2.0 -->" ]
+	[[ "$BODY" == *"The list is not complete"* ]]
 	[[ "$BODY" == *"https://github.com/fluent/fluent-bit/releases/tag/v2.0.0"* ]]
 	[[ "$BODY" == *"Upstream fixes to consider backporting"* ]]
 	[[ "$BODY" == *"scripts/sync-upstream.sh --branch main --version"* ]]
@@ -1628,8 +1663,8 @@ issue() {
 	run_issue_body
 	[ "$status" -eq 0 ]
 	[ "$(grep -c '^- \[`' <<<"$BODY")" -eq 30 ]
-	[[ "$BODY" == *"11 more"* ]]
-	[[ "$BODY" == *"upstream_sync.py candidates --branch origin/release/1.0-lts"* ]]
+	# 7 in the fixture, the unreleased one and 35 new ones; 13 not shown
+	[[ "$BODY" == *'| `release/1.0-lts` | 43 | 13 | `python3 scripts/upstream_sync.py candidates --branch origin/release/1.0-lts` |'* ]]
 }
 
 @test "issue-body: updates an open issue in place" {
@@ -1650,18 +1685,55 @@ issue() {
 	[ "$output" = "unchanged 7" ]
 }
 
-@test "issue-body: a closed issue is reopened only for a version it does not have" {
+@test "issue-body: a closed issue is reopened only for a series it does not have" {
 	candidates_fixture
 	check_json
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'<!-- upstream-sync-issue series: 1.1 2.0 -->\nold')"
+	[ "$status" -eq 0 ]
+	[ "$output" = "edit 7" ]
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'<!-- upstream-sync-issue series: 1.1 -->\nold')"
+	[ "$status" -eq 0 ]
+	[ "$output" = "edit 7 reopen" ]
+	# a new patch release of a listed series does not reopen it
+	git -C "$UPSTREAM" tag v2.0.9
+	check_json '"v1.1.0", "v2.0.9"'
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'<!-- upstream-sync-issue series: 1.1 2.0 -->\nold')"
+	[ "$output" = "edit 7" ]
+	# a record that is not on the first line does not count
+	check_json
+	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'text\n<!-- upstream-sync-issue series: 1.1 2.0 -->')"
+	[ "$output" = "edit 7 reopen" ]
+}
+
+@test "issue-body: reads a record in the older form with versions as their series" {
+	candidates_fixture
+	git -C "$UPSTREAM" tag v2.0.9
+	check_json '"v1.1.0", "v2.0.9"'
 	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'<!-- upstream-sync-issue versions: v1.1.0 v2.0.0 -->\nold')"
 	[ "$status" -eq 0 ]
 	[ "$output" = "edit 7" ]
-	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'<!-- upstream-sync-issue versions: v1.1.0 -->\nold')"
+}
+
+@test "issue-body: one list, each line with the branches it is listed for" {
+	candidates_fixture
+	git -C "$BATS_TEST_TMPDIR/origin" checkout -q -B main release/1.0-lts
+	echo v1.1.0 >"$BATS_TEST_TMPDIR/origin/source/oss_version.txt"
+	git -C "$BATS_TEST_TMPDIR/origin" commit -q -am "main on 1.1"
+	git -C "$DOWN" fetch -q
+	cat >"$BATS_TEST_TMPDIR/check.json" <<-'JSON'
+		[{"branch": "main", "series": "1.1", "baseline": "v1.1.0", "target": null,
+		  "newer_series": ["v2.0.0"], "series_change": false},
+		 {"branch": "release/1.0-lts", "series": "1.0", "baseline": "v1.0.0", "target": "v1.0.1",
+		  "newer_series": ["v1.1.0", "v2.0.0"], "series_change": false}]
+	JSON
+	run_issue_body
 	[ "$status" -eq 0 ]
-	[ "$output" = "edit 7 reopen" ]
-	# a record that is not on the first line does not count
-	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'text\n<!-- upstream-sync-issue versions: v1.1.0 v2.0.0 -->')"
-	[ "$output" = "edit 7 reopen" ]
+	# a commit of 2.0 is listed for both branches, one of 1.1 only for the LTS branch, each once
+	[ "$(grep -c 'filter\\_lua: fix double free (`main`, `release/1.0-lts`)$' <<<"$BODY")" -eq 1 ]
+	[ "$(grep -c 'out\\_http: fix memory LEAK (`release/1.0-lts`)$' <<<"$BODY")" -eq 1 ]
+	[[ "$BODY" == *'| `main` | 4 | 0 |'* ]]
+	[[ "$BODY" == *'| `release/1.0-lts` | 7 | 0 |'* ]]
+	[[ "$BODY" == *"scripts/sync-upstream.sh --branch main --version v2.0.0"* ]]
 }
 
 @test "issue-body: ignores issues with another title" {

@@ -15,6 +15,7 @@ setup() {
 	mkdir -p "$TMPDIR"
 	WT=$BATS_TEST_TMPDIR/down-sync-v1.0.1
 	BRANCH=sync/upstream-main-v1.0.1
+	unset GH_REPO
 }
 
 teardown() {
@@ -632,10 +633,11 @@ diff_files() {
 # ---------------------------------------------------------------------------
 # publish-upstream-sync.sh and upstream-series-issue.sh
 
-# A gh that records every call in $GH/calls.jsonl (with the content of any --body-file) and answers
-# from the fixture files $GH/prs.json, $GH/issues.json and $GH/labels.json, which it updates as
-# GitHub would. GH_STUB_DENY lists "group command" pairs, such as "label create", that fail as if
-# the token lacked the permission.
+# A gh that records every call in $GH/calls.jsonl (with GH_REPO and the content of any --body-file)
+# and answers from the fixture files $GH/prs.json, $GH/issues.json and $GH/labels.json, which it
+# updates as GitHub would. Every call fails without GH_REPO, as gh could then pick another remote.
+# GH_STUB_DENY lists "group command" pairs, such as "label create", that fail with HTTP 403;
+# GH_STUB_FAIL_ONCE names one pair that fails the first time only.
 fake_gh() {
 	GH=$BATS_TEST_TMPDIR/gh
 	mkdir -p "$GH" "$BATS_TEST_TMPDIR/bin"
@@ -648,7 +650,7 @@ fake_gh() {
 	STUB
 	chmod +x "$BATS_TEST_TMPDIR/bin/gh"
 	cat >"$BATS_TEST_TMPDIR/gh-stub.py" <<-'PY'
-		import json, os, sys
+		import json, os, re, sys
 		state, args = sys.argv[1], sys.argv[2:]
 		def load(name):
 		    return json.load(open(os.path.join(state, name + ".json")))
@@ -658,15 +660,22 @@ fake_gh() {
 		    return args[args.index(name) + 1] if name in args else default
 		def opts(name):
 		    return [args[i + 1] for i, a in enumerate(args) if a == name]
-		record = {"args": args}
+		record = {"args": args, "repo": os.environ.get("GH_REPO")}
 		if "--body-file" in args:
 		    record["body"] = open(opt("--body-file")).read()
 		with open(os.path.join(state, "calls.jsonl"), "a") as f:
 		    f.write(json.dumps(record) + "\n")
+		if not record["repo"]:
+		    sys.exit("gh stub: GH_REPO is not set, so gh would guess the repository from the remotes")
 		cmd = " ".join(args[:2])
 		if cmd in os.environ.get("GH_STUB_DENY", "").split(","):
 		    sys.exit("HTTP 403: Resource not accessible by integration")
+		once = os.path.join(state, "failed-once")
+		if cmd == os.environ.get("GH_STUB_FAIL_ONCE") and not os.path.exists(once):
+		    open(once, "w").close()
+		    sys.exit("HTTP 502: Bad Gateway")
 		prs, issues = load("prs"), load("issues")
+		limit = int(opt("--limit", "30"))
 		def next_number():
 		    return max([p["number"] for p in prs + issues] + [0]) + 1
 		def by_number(items, n):
@@ -675,9 +684,7 @@ fake_gh() {
 		    want = opt("--state", "open").upper()
 		    out = [p for p in prs if (want == "ALL" or p["state"] == want)
 		           and opt("--head") in (None, p["headRefName"]) and opt("--base") in (None, p["baseRefName"])]
-		    print(json.dumps(out))
-		elif cmd == "pr view":
-		    print(json.dumps(by_number(prs, args[2])))
+		    print(json.dumps(out[:limit]))
 		elif cmd == "pr create":
 		    labels = [l["name"] for l in load("labels")]
 		    for label in opts("--label"):
@@ -686,22 +693,27 @@ fake_gh() {
 		    n = next_number()
 		    url = f"https://github.com/test/agent/pull/{n}"
 		    prs.append({"number": n, "state": "OPEN", "isDraft": "--draft" in args, "url": url,
-		                "headRefName": opt("--head"), "baseRefName": opt("--base"), "title": opt("--title"),
-		                "body": record["body"], "labels": [{"name": l} for l in opts("--label")], "comments": []})
+		                "isCrossRepository": False, "headRefName": opt("--head"), "baseRefName": opt("--base"),
+		                "title": opt("--title"), "body": record["body"],
+		                "labels": [{"name": l} for l in opts("--label")], "comments": []})
 		    save("prs", prs)
 		    print(url)
 		elif cmd == "pr comment":
 		    by_number(prs, args[2])["comments"].append({"body": record["body"]})
 		    save("prs", prs)
+		elif args[0] == "api":
+		    m = re.fullmatch(r"repos/[^/]+/[^/]+/issues/([0-9]+)/comments", [a for a in args if a.startswith("repos/")][0])
+		    for c in by_number(prs, m.group(1))["comments"]:
+		        print(json.dumps(c["body"]))
 		elif cmd == "label list":
-		    print(json.dumps(load("labels")))
+		    print(json.dumps(load("labels")[:limit]))
 		elif cmd == "label create":
 		    save("labels", load("labels") + [{"name": args[2]}])
 		elif cmd == "issue list":
 		    want = opt("--state", "open").upper()
 		    out = [i for i in issues if (want == "ALL" or i["state"] == want)
 		           and (opt("--label") is None or opt("--label") in [l["name"] for l in i["labels"]])]
-		    print(json.dumps(out))
+		    print(json.dumps(out[:limit]))
 		elif cmd == "issue create":
 		    n = next_number()
 		    issues.append({"number": n, "state": "OPEN", "title": opt("--title"), "body": record["body"],
@@ -720,28 +732,51 @@ fake_gh() {
 	PATH=$BATS_TEST_TMPDIR/bin:$PATH
 }
 
-# The gh calls as "group command" lines, in order
+# The gh calls as "group command" lines, in order; "api" for an API call
 gh_calls() {
 	python3 -c 'import json, sys
 for line in open(sys.argv[1]):
-    print(" ".join(json.loads(line)["args"][:2]))' "$GH/calls.jsonl" 2>/dev/null || true
+    args = json.loads(line)["args"]
+    print("api" if args[0] == "api" else " ".join(args[:2]))' "$GH/calls.jsonl" 2>/dev/null || true
 }
 
-# Fail if gh saw any call that writes
+# Fail if gh saw any call that writes; an API call reads only without a method or fields
 only_gh_reads() {
 	local writes
-	writes=$(gh_calls | grep -vE '^(pr list|pr view|issue list|issue view|label list)$' || true)
+	writes=$(python3 -c 'import json, sys
+reads = {"pr list", "pr view", "issue list", "issue view", "label list"}
+for line in open(sys.argv[1]):
+    args = json.loads(line)["args"]
+    if args[0] == "api":
+        if not set(args) & {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}:
+            continue
+    elif " ".join(args[:2]) in reads:
+        continue
+    print(" ".join(args))' "$GH/calls.jsonl" 2>/dev/null || true)
 	echo "write calls: $writes"
 	[ -z "$writes" ]
 }
 
-# Add a PR to the gh fixture: number state head base [comment body]
+# Fail unless every gh call was for the repository given
+gh_repo_was() {
+	local others
+	others=$(python3 -c 'import json, sys
+for line in open(sys.argv[1]):
+    r = json.loads(line)
+    if r["repo"] != sys.argv[2]:
+        print(r["repo"], " ".join(r["args"]))' "$GH/calls.jsonl" "$1")
+	echo "other repositories: $others"
+	[ -s "$GH/calls.jsonl" ] && [ -z "$others" ]
+}
+
+# Add a PR to the gh fixture: number state head base [comment body]. CROSS=true makes it a fork's PR.
 add_pr() {
-	python3 - "$GH/prs.json" "$@" <<-'PY'
-		import json, sys
+	CROSS=${CROSS:-false} python3 - "$GH/prs.json" "$@" <<-'PY'
+		import json, os, sys
 		path, n, state, head, base = sys.argv[1:6]
 		prs = json.load(open(path))
 		prs.append({"number": int(n), "state": state, "isDraft": True, "headRefName": head, "baseRefName": base,
+		            "isCrossRepository": os.environ["CROSS"] == "true",
 		            "title": "x", "body": "", "labels": [], "url": "https://github.com/test/agent/pull/" + n,
 		            "comments": [{"body": b} for b in sys.argv[6:]]})
 		json.dump(prs, open(path, "w"))
@@ -756,15 +791,23 @@ for p in json.load(open(sys.argv[1])):
         print("\n---\n".join(c["body"] for c in p["comments"]))' "$GH/prs.json" "$1"
 }
 
-# A sync ready to publish: origin is a bare repository, the sync commit exists in the clone
-# and its merge.json is in $OUT. Upstream v1.0.1 has a conflict.
+# Point origin of the clone at a GitHub URL, while git itself reaches the bare repository
+github_origin() {
+	git -C "$DOWN" remote set-url origin "$1"
+	git -C "$DOWN" config "url.$BARE.insteadOf" "$1"
+}
+
+# A sync ready to publish: origin is https://github.com/test/agent.git, reached as a bare repository,
+# and the clone also has an upstream remote for fluent/fluent-bit, as maintainers' clones do. The sync
+# commit exists in the clone and its merge.json is in $OUT. Upstream v1.0.1 has a conflict.
 publish_fixture() {
 	sync_fixture
 	upstream_conflict_release
 	BARE=$BATS_TEST_TMPDIR/bare.git
 	git clone -q --bare "$ORIGIN" "$BARE"
-	git -C "$DOWN" remote set-url origin "$BARE"
-	git -C "$DOWN" fetch -q
+	github_origin https://github.com/test/agent.git
+	git -C "$DOWN" remote add upstream https://github.com/fluent/fluent-bit.git
+	git -C "$DOWN" fetch -q origin
 	OUT=$BATS_TEST_TMPDIR/out
 	python3 -B "$SCRIPTS/upstream_sync.py" merge --repo "$DOWN" --upstream "$UPSTREAM" --branch main \
 		--version v1.0.1 --output "$OUT" >/dev/null
@@ -784,7 +827,11 @@ run_publish() {
 
 # The PR that pr create made, as JSON
 created_pr() {
-	jq -c '[.[] | select(.headRefName == "'"$BRANCH"'")][0]' "$GH/prs.json"
+	jq -c '[.[] | select(.headRefName == "'"$BRANCH"'" and .isCrossRepository == false)][0]' "$GH/prs.json"
+}
+
+pr_creates() {
+	gh_calls | grep -c '^pr create' || true
 }
 
 @test "publish: pushes the commit and opens a draft PR with the title, base and labels" {
@@ -805,6 +852,8 @@ created_pr() {
 	[[ "$output" == *"https://github.com/test/agent/pull/"* ]]
 	# the body is never on a command line
 	[ -z "$(jq -r 'select(.args | index("--body")) | .args | join(" ")' "$GH/calls.jsonl")" ]
+	# every gh call was for origin's repository, not for the upstream remote
+	gh_repo_was test/agent
 }
 
 @test "publish: links the workflow run as the report when run in a workflow" {
@@ -814,14 +863,66 @@ created_pr() {
 	[[ "$(jq -r .body <<<"$(created_pr)")" == *"https://github.com/test/agent/actions/runs/42"* ]]
 }
 
-@test "publish: scheduled does nothing when the branch exists" {
+@test "lib: reads owner/repo from each form of a GitHub URL" {
+	# shellcheck source=../upstream-sync-lib.sh
+	source "$SCRIPTS/upstream-sync-lib.sh"
+	local url
+	for url in https://github.com/test/agent.git https://github.com/test/agent https://github.com/test/agent/ \
+		https://user@github.com/test/agent.git git@github.com:test/agent.git git@github.com:test/agent \
+		ssh://git@github.com/test/agent.git ssh://git@github.com:22/test/agent; do
+		[ "$(github_repo_of_url "$url")" = test/agent ] || {
+			echo "failed for $url"
+			return 1
+		}
+	done
+	run github_repo_of_url https://gitlab.com/test/agent.git
+	[ "$status" -ne 0 ]
+	run github_repo_of_url /tmp/repo.git
+	[ "$status" -ne 0 ]
+}
+
+@test "publish: uses origin's repository given as ssh, and an explicit GH_REPO" {
+	publish_fixture
+	github_origin git@github.com:test/agent
+	run_publish --dry-run
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Repository: test/agent"* ]]
+	gh_repo_was test/agent
+	rm "$GH/calls.jsonl"
+	GH_REPO=other/fork run_publish --dry-run
+	[ "$status" -eq 0 ]
+	gh_repo_was other/fork
+}
+
+@test "publish: refuses fluent/fluent-bit, an origin it cannot read and a bad GH_REPO, before any gh call" {
+	publish_fixture
+	github_origin git@github.com:fluent/fluent-bit.git
+	run_publish --dry-run
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"fluent/fluent-bit"* ]]
+	github_origin https://github.com/test/agent.git
+	GH_REPO=Fluent/Fluent-Bit run_publish --dry-run
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"fluent/fluent-bit"* ]]
+	GH_REPO='test/agent; x' run_publish --dry-run
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: GH_REPO"* ]]
+	git -C "$DOWN" remote set-url origin "$BARE"
+	run_publish --dry-run
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"origin"* ]]
+	[ ! -e "$GH/calls.jsonl" ]
+}
+
+@test "publish: scheduled does nothing when the branch and its PR exist" {
 	publish_fixture
 	git -C "$BARE" branch "$BRANCH" main
+	add_pr 3 OPEN "$BRANCH" main
 	local before
 	before=$(refs "$BARE")
 	run_publish --scheduled
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"$BRANCH"*"exists"* ]]
+	[[ "$output" == *"Nothing to do"*"#3"* ]]
 	[ "$(refs "$BARE")" = "$before" ]
 	only_gh_reads
 }
@@ -840,14 +941,8 @@ created_pr() {
 	done
 }
 
-@test "publish: a manual run stops on an existing branch or open PR, not on a closed PR" {
+@test "publish: a manual run stops on an open PR, or a branch whose PR was closed" {
 	publish_fixture
-	git -C "$BARE" branch "$BRANCH" main
-	run_publish
-	[ "$status" -eq 1 ]
-	[[ "$stderr" == "ERROR:"*"$BRANCH"*"exists"* ]]
-	only_gh_reads
-	git -C "$BARE" branch -D "$BRANCH" >/dev/null
 	add_pr 3 OPEN "$BRANCH" main
 	run_publish
 	[ "$status" -eq 1 ]
@@ -855,38 +950,91 @@ created_pr() {
 	only_gh_reads
 	echo '[]' >"$GH/prs.json"
 	add_pr 3 CLOSED "$BRANCH" main
+	git -C "$BARE" branch "$BRANCH" main
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"$BRANCH"*"#3"* ]]
+	only_gh_reads
+}
+
+@test "publish: a manual run publishes again after a closed PR" {
+	publish_fixture
+	add_pr 3 CLOSED "$BRANCH" main
 	run_publish
 	[ "$status" -eq 0 ]
 	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$COMMIT" ]
-	[ "$(jq -r .state <<<"$(created_pr | jq -c . ; jq -c '[.[] | select(.number != 3)][0]' "$GH/prs.json")" | tail -1)" = OPEN ]
+	[ "$(jq -r .state <<<"$(jq -c '[.[] | select(.number != 3)][0]' "$GH/prs.json")")" = OPEN ]
 }
 
-@test "publish: an older open PR of the series gets one comment, and a second run adds none" {
+@test "publish: a failed PR creation is retried for the pushed branch, without a second push" {
+	publish_fixture
+	GH_STUB_FAIL_ONCE="pr create" run_publish --scheduled
+	[ "$status" -eq 1 ]
+	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$COMMIT" ]
+	# the hint opens the PR as the script would, with the labels
+	[[ "$stderr" == *"gh pr create --draft"*"--label upstream-sync --label build-packages"* ]]
+	# someone pushed a fix to the branch meanwhile: it must survive
+	local fix
+	fix=$(git -C "$BARE" -c commit.gpgsign=false -c user.name=Test -c user.email=test@example.com \
+		commit-tree -p "$COMMIT" -m fix "$COMMIT^{tree}")
+	git -C "$BARE" update-ref "refs/heads/$BRANCH" "$fix"
+	run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"already"* ]]
+	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$fix" ]
+	[ "$(pr_creates)" -eq 2 ]
+	[ "$(jq -r .title <<<"$(created_pr)")" = "feat: update to upstream v1.0.1" ]
+	# a manual run on a branch without a PR does the same
+	echo '[]' >"$GH/prs.json"
+	run_publish
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"already"* ]]
+	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$fix" ]
+}
+
+@test "publish: scheduled, an older open PR of the series gets one comment per new version, and no PR or push" {
 	publish_fixture
 	add_pr 3 OPEN sync/upstream-main-v1.0.0 main
 	add_pr 4 OPEN sync/upstream-main-v1.1.0 main
 	add_pr 5 OPEN sync/upstream-release-1.0-lts-v1.0.0 release/1.0-lts
-	run_publish
+	local before
+	before=$(refs "$BARE")
+	run_publish --scheduled
 	[ "$status" -eq 0 ]
-	local url comments
-	url=$(jq -r .url <<<"$(created_pr)")
+	[[ "$output" == *"#3"* ]]
+	[ "$(refs "$BARE")" = "$before" ]
+	[ "$(pr_creates)" -eq 0 ]
+	local comments
 	comments=$(pr_comments 3)
-	[[ "$comments" == *"$url"* ]]
-	[[ "$comments" == *"<!-- upstream-sync-newer: v1.0.1 -->"* ]]
+	[[ "$comments" == "<!-- upstream-sync-newer: v1.0.1 -->"* ]]
+	[[ "$comments" == *"v1.0.1"*"close"* ]]
+	[[ "$comments" == *"scripts/sync-upstream.sh --branch main --version v1.0.1"* ]]
 	# another series and another base branch are left alone
 	[ -z "$(pr_comments 4)" ]
 	[ -z "$(pr_comments 5)" ]
 	run_publish --scheduled
 	[ "$status" -eq 0 ]
 	[ "$(pr_comments 3)" = "$comments" ]
+	[ "$(gh_calls | grep -c '^pr comment')" -eq 1 ]
 }
 
 @test "publish: an older PR that has the marker already gets no comment" {
 	publish_fixture
 	add_pr 3 OPEN sync/upstream-main-v1.0.0 main $'Some text\n<!-- upstream-sync-newer: v1.0.1 -->'
-	run_publish
+	run_publish --scheduled
 	[ "$status" -eq 0 ]
-	[ "$(gh_calls | grep -c '^pr comment')" -eq 0 ]
+	only_gh_reads
+	[ "$(gh_calls | grep -c '^api')" -eq 1 ]
+}
+
+@test "publish: a manual run stops on an older open PR of the series, without a comment" {
+	publish_fixture
+	add_pr 3 OPEN sync/upstream-main-v1.0.0 main
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"#3"* ]]
+	only_gh_reads
+	[ -z "$(refs "$BARE" | grep "$BRANCH")" ]
 }
 
 @test "publish: an open PR of another series does not block" {
@@ -895,6 +1043,32 @@ created_pr() {
 	run_publish --scheduled
 	[ "$status" -eq 0 ]
 	[ "$(jq -r .title <<<"$(created_pr)")" = "feat: update to upstream v1.0.1" ]
+}
+
+@test "publish: PRs from forks with our branch names are ignored" {
+	publish_fixture
+	CROSS=true add_pr 3 OPEN "$BRANCH" main
+	CROSS=true add_pr 4 CLOSED "$BRANCH" main
+	CROSS=true add_pr 5 OPEN sync/upstream-main-v1.0.0 main
+	run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$COMMIT" ]
+	[ "$(jq -r .title <<<"$(created_pr)")" = "feat: update to upstream v1.0.1" ]
+	[ -z "$(pr_comments 5)" ]
+}
+
+@test "publish: a PR list as long as its limit is an error, not a silently cut list" {
+	publish_fixture
+	add_pr 3 OPEN x main
+	add_pr 4 OPEN y main
+	add_pr 5 OPEN z main
+	UPSTREAM_SYNC_GH_LIMIT=3 run_publish --scheduled
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"limit"* ]]
+	[ "$(pr_creates)" -eq 0 ]
+	UPSTREAM_SYNC_GH_LIMIT=4 run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[ "$(pr_creates)" -eq 1 ]
 }
 
 @test "publish: a rejected push fails with status 1, is not forced, and opens no PR" {
@@ -915,24 +1089,30 @@ created_pr() {
 	[ "$(wc -l <"$BATS_TEST_TMPDIR/push.log")" -eq 1 ]
 	! grep -qE -- '--force|\+' "$BATS_TEST_TMPDIR/push.log"
 	grep -qF "origin $COMMIT:refs/heads/$BRANCH" "$BATS_TEST_TMPDIR/push.log"
-	[ "$(gh_calls | grep -c '^pr create')" -eq 0 ]
+	[ "$(pr_creates)" -eq 0 ]
 	[ -z "$(refs "$BARE" | grep "$BRANCH")" ]
 }
 
-@test "publish: a dry run prints the plan and the body and makes no write call" {
+@test "publish: a dry run prints the repository, the plan and the body and makes no write call" {
 	publish_fixture
-	add_pr 3 OPEN sync/upstream-main-v1.0.0 main
 	echo '[]' >"$GH/labels.json"
 	local before
 	before=$(refs "$BARE")
 	run_publish --dry-run
 	[ "$status" -eq 0 ]
+	[[ "$output" == *"Repository: test/agent"* ]]
 	[[ "$output" == *"feat: update to upstream v1.0.1"* ]]
 	[[ "$output" == *'`source/src/core.c`'* ]]
-	[[ "$output" == *"#3"* ]]
 	[[ "$output" == *"upstream-sync"* ]]
 	[ "$(refs "$BARE")" = "$before" ]
 	only_gh_reads
+	# also when it would comment on an older PR
+	add_pr 3 OPEN sync/upstream-main-v1.0.0 main
+	run_publish --dry-run --scheduled
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Would comment on PR #3"* ]]
+	only_gh_reads
+	[ -z "$(pr_comments 3)" ]
 }
 
 @test "publish: creates a missing label" {
@@ -973,19 +1153,42 @@ created_pr() {
 	[ ! -e "$GH/calls.jsonl" ]
 }
 
-# The candidates fixture of upstream-sync.bats, small: one later series with two fixes
+# One later series with two fixes in plugins; the downstream origin is https://github.com/test/agent.git
 issue_fixture() {
 	new_upstream v1.0.0
-	git -C "$UPSTREAM" commit -q --allow-empty -m "in_tail: fix crash for @someone"
-	git -C "$UPSTREAM" commit -q --allow-empty -m "docs: update"
+	mkdir -p "$UPSTREAM/plugins/x" "$UPSTREAM/documentation"
+	echo 1 >"$UPSTREAM/plugins/x/x.c"
+	git -C "$UPSTREAM" add -A
+	git -C "$UPSTREAM" commit -q -m "in_tail: fix crash for @someone"
+	echo 1 >"$UPSTREAM/documentation/x.md"
+	git -C "$UPSTREAM" add -A
+	git -C "$UPSTREAM" commit -q -m "docs: update"
 	upstream_release v1.1.0
 	new_downstream release/1.0-lts:1.0:v1.0.0
+	git -C "$DOWN" remote set-url origin https://github.com/test/agent.git
+	git -C "$DOWN" config "url.$BATS_TEST_TMPDIR/origin.insteadOf" https://github.com/test/agent.git
+	git -C "$DOWN" remote add upstream https://github.com/fluent/fluent-bit.git
 	CHECK=$BATS_TEST_TMPDIR/check.json
-	cat >"$CHECK" <<-'JSON'
-		[{"branch": "release/1.0-lts", "series": "1.0", "baseline": "v1.0.0", "target": null,
-		  "newer_series": ["v1.1.0"], "series_change": false}]
-	JSON
+	check_with v1.1.0
 	fake_gh
+}
+
+# Write the check output with these newer series for the LTS branch
+check_with() {
+	local list
+	list=$(printf '"%s", ' "$@")
+	cat >"$CHECK" <<-JSON
+		[{"branch": "release/1.0-lts", "series": "1.0", "baseline": "v1.0.0", "target": null,
+		  "newer_series": [${list%, }], "series_change": false}]
+	JSON
+}
+
+# An upstream release in plugins/x
+upstream_fix_release() {
+	echo "$1" >>"$UPSTREAM/plugins/x/x.c"
+	git -C "$UPSTREAM" add -A
+	git -C "$UPSTREAM" commit -q -m "$1"
+	upstream_release "$2"
 }
 
 run_issue() {
@@ -1001,7 +1204,11 @@ issue_field() {
 	jq -r ".[0].$1" "$GH/issues.json"
 }
 
-@test "issue: creates the issue with its title and label" {
+close_issue() {
+	python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d[0]["state"] = "CLOSED"; json.dump(d, open(sys.argv[1], "w"))' "$GH/issues.json"
+}
+
+@test "issue: creates the issue with its title and label, in origin's repository" {
 	issue_fixture
 	run_issue
 	[ "$status" -eq 0 ]
@@ -1011,14 +1218,23 @@ issue_field() {
 	[[ "$(issue_field body)" == *"v1.1.0"* ]]
 	[[ "$(issue_field body)" == *'`@someone`'* ]]
 	[[ "$(issue_field body)" != *"docs: update"* ]]
+	gh_repo_was test/agent
+}
+
+@test "issue: refuses fluent/fluent-bit before any gh call" {
+	issue_fixture
+	git -C "$DOWN" remote set-url origin git@github.com:fluent/fluent-bit.git
+	run_issue --dry-run
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"fluent/fluent-bit"* ]]
+	[ ! -e "$GH/calls.jsonl" ]
 }
 
 @test "issue: updates the issue in place, and a second run changes nothing" {
 	issue_fixture
 	run_issue
-	git -C "$UPSTREAM" commit -q --allow-empty -m "out_http: fix leak"
-	upstream_release v1.1.1
-	sed -i.bak 's/v1.1.0/v1.1.1/' "$CHECK"
+	upstream_fix_release "out_http: fix leak" v1.1.1
+	check_with v1.1.1
 	run_issue
 	[ "$status" -eq 0 ]
 	[ "$(jq length "$GH/issues.json")" -eq 1 ]
@@ -1030,27 +1246,31 @@ issue_field() {
 	[ "$(gh_calls | grep -c '^issue create')" -eq 1 ]
 }
 
-@test "issue: a closed issue is not reopened for known versions, and is for a new one" {
+@test "issue: a closed issue is not reopened for a patch release, and is for a new series, before its edit" {
 	issue_fixture
 	run_issue
-	python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d[0]["state"] = "CLOSED"; json.dump(d, open(sys.argv[1], "w"))' "$GH/issues.json"
+	close_issue
+	upstream_fix_release "out_http: fix leak" v1.1.1
+	check_with v1.1.1
 	run_issue
 	[ "$status" -eq 0 ]
 	[ "$(issue_field state)" = CLOSED ]
+	[[ "$(issue_field body)" == *'out\_http: fix leak'* ]]
 	[ "$(gh_calls | grep -c '^issue reopen')" -eq 0 ]
-	git -C "$UPSTREAM" commit -q --allow-empty -m "other"
-	upstream_release v1.1.1
-	sed -i.bak 's/v1.1.0/v1.1.1/' "$CHECK"
+	upstream_fix_release "out_s3: fix crash" v2.0.0
+	check_with v1.1.1 v2.0.0
 	run_issue
 	[ "$status" -eq 0 ]
 	[ "$(issue_field state)" = OPEN ]
-	[ "$(gh_calls | grep -c '^issue reopen')" -eq 1 ]
 	[ "$(jq length "$GH/issues.json")" -eq 1 ]
+	# reopened first, so that a failed edit cannot lose the reopening
+	[ "$(gh_calls | grep -E '^issue (reopen|edit)' | tail -2 | tr '\n' ';')" = "issue reopen;issue edit;" ]
 }
 
 @test "issue: no newer series creates nothing" {
 	issue_fixture
-	sed -i.bak 's/"v1.1.0"//' "$CHECK"
+	check_with
+	sed -i.bak 's/\[""\]/[]/' "$CHECK"
 	run_issue
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"No newer"* ]]
@@ -1058,13 +1278,14 @@ issue_field() {
 	[ "$(jq length "$GH/issues.json")" -eq 0 ]
 }
 
-@test "issue: a dry run prints the body and makes no write call" {
+@test "issue: a dry run prints the repository and the body and makes no write call" {
 	issue_fixture
 	echo '[]' >"$GH/labels.json"
 	run_issue --dry-run
 	[ "$status" -eq 0 ]
+	[[ "$output" == *"Repository: test/agent"* ]]
 	[[ "$output" == *"Newer upstream Fluent Bit releases"* ]]
-	[[ "$output" == *"<!-- upstream-sync-issue versions: v1.1.0 -->"* ]]
+	[[ "$output" == *"<!-- upstream-sync-issue series: 1.1 -->"* ]]
 	only_gh_reads
 }
 
@@ -1085,10 +1306,15 @@ issue_field() {
 	[ "$(jq length "$GH/issues.json")" -eq 0 ]
 }
 
-@test "publish and issue scripts are the only upstream sync scripts that use gh" {
+@test "upstream sync scripts: only publish, issue and the lib use gh" {
 	cd "$ROOT"
 	run git grep --untracked -lE '(^|[^[:alnum:]_./-])gh (pr|issue|label|api|release|repo|run|auth)' -- \
 		'scripts/*upstream*.sh' 'scripts/upstream-sync-*' 'scripts/upstream_sync.py'
 	echo "$output"
-	[ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' scripts/publish-upstream-sync.sh scripts/upstream-series-issue.sh)" ]
+	[ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' scripts/publish-upstream-sync.sh \
+		scripts/upstream-series-issue.sh scripts/upstream-sync-lib.sh)" ]
+	# the scripts without a login call none of the lib's gh functions
+	run grep -nE 'use_our_github_repo|our_prs|label_names|create_sync_label' "$SCRIPTS/sync-upstream.sh" \
+		"$SCRIPTS/review-upstream-sync.sh"
+	[ "$status" -eq 1 ]
 }
