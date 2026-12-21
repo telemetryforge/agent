@@ -85,9 +85,12 @@ refs() {
 	publish_fixture
 	run_sync
 	[ "$status" -eq 0 ]
-	local out_dir
+	local out_dir run_commit
 	out_dir=$(sed -n 's/^Output: *//p' <<<"$output")
-	[ "$(jq -r .commit "$out_dir/merge.json")" = "$COMMIT" ]
+	# This run made its own sync commit: the same tree as the fixture's, but its commit time can differ
+	run_commit=$(jq -r .commit "$out_dir/merge.json")
+	[ "$(git -C "$DOWN" rev-parse "$run_commit^{tree}")" = "$(git -C "$DOWN" rev-parse "$COMMIT^{tree}")" ]
+	[[ "$output" == *"Commit:   $run_commit"* ]]
 	local verify review dry publish push
 	verify=$(grep -n 'upstream_sync.py verify' <<<"$output" | cut -d: -f1 | head -n1)
 	review=$(grep -n 'review-upstream-sync.sh' <<<"$output" | cut -d: -f1 | head -n1)
@@ -100,7 +103,7 @@ refs() {
 	line=$(grep 'publish-upstream-sync.sh.*--dry-run' <<<"$output" | head -n1)
 	[[ "$line" == *"--branch main"* ]]
 	[[ "$line" == *"--version v1.0.1"* ]]
-	[[ "$line" == *"--commit $COMMIT"* ]]
+	[[ "$line" == *"--commit $run_commit"* ]]
 	[[ "$line" == *"--output"* ]]
 	# the printed publish line runs as printed
 	cd "$DOWN"
