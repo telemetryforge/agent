@@ -5,6 +5,7 @@ Subcommands:
   check   Report the release each branch should move to, and newer series.
   merge   Merge an upstream release into a branch as a new commit object.
   verify  Check that the newest sync in a history is complete.
+  areas   List the upstream changes of a sync by area, with their tests.
 """
 
 import argparse
@@ -651,7 +652,9 @@ def cmd_merge(args):
                 tracking_data = update_tracking(
                     json.dumps({"branches": tracking}, indent=2).encode() + b"\n", args.branch, new_series
                 )
-        tree = build_sync_tree(tmp, parent, merged["tree"], todo_lines(merged["conflicts"]), tracking_data)
+        areas = sync_areas(tmp, args.upstream, parent, merged["tree"], baseline, args.version)
+        todo = todo_lines(merged["conflicts"]) + untested_lines(areas)
+        tree = build_sync_tree(tmp, parent, merged["tree"], todo, tracking_data)
         commit = create_sync_commit(tmp, tree, parent, baseline, args.version)
 
     report = {
@@ -662,16 +665,21 @@ def cmd_merge(args):
         "conflicts": [dict(c, path=path_text(c["path"])) for c in merged["conflicts"]],
         "kept_deleted": [path_text(p) for p in merged["kept_deleted"]],
         "kept_type": [path_text(p) for p in merged["kept_type"]],
+        "untested": areas["untested"],
     }
+    write_json(args.output, "merge.json", report)
+    print(commit)
+
+
+def write_json(directory, name, data):
     try:
-        os.makedirs(args.output, exist_ok=True)
-        with open(os.path.join(args.output, "merge.json"), "wb") as f:
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, name), "wb") as f:
             # Undecodable path bytes appear as \udcXX escapes instead of invalid UTF-8
-            f.write(json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace"))
+            f.write(json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace"))
             f.write(b"\n")
     except OSError as exc:
-        raise SyncError(f"cannot write {args.output}/merge.json: {exc}")
-    print(commit)
+        raise SyncError(f"cannot write {directory}/{name}: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -855,6 +863,396 @@ def cmd_verify(args):
     return 1 if errors else 0
 
 
+# ---------------------------------------------------------------------------
+# areas
+#
+# The upstream changes of a sync, grouped into areas: one per plugin, and one per core
+# file or module. An area needs a test unless an upstream test changed in the same range
+# or an agent test uses it. Paths are bytes relative to source/ as in merge.
+
+NO_TEST_DIRS = {
+    ".github": "upstream CI",
+    "benchmarks": "benchmarks",
+    "dockerfiles": "packaging",
+    "documentation": "documentation",
+    "examples": "documentation",
+    "lib": "vendored libraries",
+    "packaging": "packaging",
+    "tests": "upstream tests",
+}
+MARKDOWN = "Markdown files"
+NOT_OURS = "not in our tree"
+PLUGIN_PREFIXES = ("in_", "out_", "filter_", "processor_", "custom_")
+PLUGIN_OPTIONS = b"cmake/plugins_options.cmake"
+OPTION_RE = re.compile(rb'DEFINE_OPTION\(\s*(FLB_[A-Za-z0-9_]+)\s+"[^"]*"\s+([A-Za-z0-9_]+)\s*\)')
+PLATFORM_SETUPS = (b"cmake/windows-setup.cmake", b"cmake/macos-setup.cmake")
+PLATFORM_ON_RE = re.compile(rb"(?m)^\s*set\(\s*(FLB_[A-Za-z0-9_]+)\s+(?i:yes|on|true|1)\s*\)")
+CONFIG_MAP_RE = re.compile(rb'FLB_CONFIG_MAP_[A-Z_]+,\s*"([^"]+)"')
+
+
+def area_of(path):
+    """Return (kind, name) of a path: kind is "plugin", "core" or "none" (name is then the group)."""
+    text = os.fsdecode(path)
+    parts = text.split("/")
+    if text.lower().endswith(".md"):
+        return "none", MARKDOWN
+    if len(parts) > 1 and parts[0] in NO_TEST_DIRS:
+        return "none", parts[0]
+    if parts[0] == "plugins" and len(parts) > 2:
+        return "plugin", parts[1]
+    for prefix in (["src"], ["include", "fluent-bit"]):
+        rest = parts[len(prefix):]
+        if parts[:len(prefix)] == prefix and rest:
+            if len(rest) > 1:
+                return "core", rest[0]
+            name = rest[0][len("flb_"):] if rest[0].startswith("flb_") else rest[0]
+            return "core", name.rsplit(".", 1)[0] if "." in name[1:] else name
+    # Anything else, such as cmake/ or a top-level file, is grouped by its top-level name
+    return "core", parts[0]
+
+
+def fetch_range(tmp, upstream, from_tag, to_tag):
+    """Fetch the upstream history from_tag..to_tag into the temporary repository only.
+
+    Both tags must have been fetched with fetch_tags. Returns the revisions, one per
+    line for `--stdin`, that select exactly the commits of that range.
+    """
+    to_ref = f"{UPSTREAM_REFS}{to_tag}"
+    refspec = f"+refs/tags/{to_tag}:{to_ref}"
+    fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"]
+    tmp.git(fetch + [f"--shallow-exclude=refs/tags/{from_tag}", upstream, refspec])
+    # One more generation, so that the oldest commits of the range can be compared with their parents
+    tmp.git(fetch + ["--deepen=1", upstream, refspec])
+    # The history below from_tag is cut off, so the commits at the cut are excluded explicitly
+    revs = [to_ref, f"^{UPSTREAM_REFS}{from_tag}"]
+    try:
+        with open(os.path.join(tmp.git_dir, "shallow"), encoding="ascii") as f:
+            revs += ["^" + line.strip() for line in f if line.strip()]
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise SyncError(f"cannot read the shallow commits of the temporary repository: {exc}")
+    return "".join(rev + "\n" for rev in revs).encode()
+
+
+def range_changes(tmp, revs):
+    """Return (commit, [paths]) for each non-merge commit selected by revs."""
+    out = tmp.git(["log", "--no-show-signature", "--no-merges", "--no-renames", "--name-only",
+                   "-z", "--format=%x01%H", "--stdin"], input=revs)
+    changes = []
+    for record in out.split(b"\x01")[1:]:
+        fields = record.split(b"\0")
+        paths = fields[1:]
+        if paths and paths[0].startswith(b"\n"):
+            paths[0] = paths[0][1:]
+        changes.append((fields[0].decode(), [p for p in paths if p]))
+    return changes
+
+
+def plugin_options(tmp, tree):
+    """Map each FLB_ option defined in cmake/plugins_options.cmake of tree to its default.
+
+    An option that a platform setup file turns on, such as in_winevtlog in
+    windows-setup.cmake, is ON: the packages of that platform build the plugin.
+    """
+    def read(path):
+        entry = tree.get(path)
+        return tmp.blob(entry[1]) if entry and is_file(entry[0]) else b""
+
+    options = {}
+    for m in OPTION_RE.finditer(read(PLUGIN_OPTIONS)):
+        options.setdefault(m.group(1).decode(), m.group(2).decode())
+    for path in PLATFORM_SETUPS:
+        for m in PLATFORM_ON_RE.finditer(read(path)):
+            options[m.group(1).decode()] = "ON"
+    return options
+
+
+def new_options(tmp, base_tree, their_tree):
+    """Map each upstream path to the config map option names in its added lines."""
+    out = tmp.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", "-G", "FLB_CONFIG_MAP_",
+                   base_tree, their_tree])
+    found = {}
+    for path in (p for p in out.split(b"\0") if p):
+        diff = tmp.git(["diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                        base_tree, their_tree, "--", ":(literal)" + os.fsdecode(path)])
+        names = []
+        for line in diff.split(b"\n"):
+            if line.startswith(b"+") and not line.startswith(b"+++"):
+                names += [m.group(1).decode("utf-8", "replace") for m in CONFIG_MAP_RE.finditer(line)]
+        if names:
+            found[path] = names
+    return found
+
+
+def subtree(tmp, commit, parts):
+    """Return the files below a directory of commit as path -> (mode, oid), or {} if it has none."""
+    oid = f"{commit}^{{tree}}"
+    for part in parts:
+        entry = tmp.ls_tree(oid, recursive=False).get(part)
+        if entry is None or entry[0] != b"040000":
+            return {}
+        oid = entry[1].decode()
+    return tmp.ls_tree(oid)
+
+
+def read_blobs(tmp, oids):
+    """Return the contents of the given blobs, in order."""
+    if not oids:
+        return []
+    out = tmp.git(["cat-file", "--batch"], input=b"".join(oid + b"\n" for oid in oids))
+    contents, pos = [], 0
+    for oid in oids:
+        end = out.index(b"\n", pos)
+        header = out[pos:end].split(b" ")
+        if len(header) != 3 or header[1] != b"blob":
+            raise SyncError(f"cannot read blob {oid.decode()}: {out[pos:end].decode('utf-8', 'replace')}")
+        size = int(header[2])
+        contents.append(out[end + 1:end + 1 + size])
+        pos = end + 1 + size + 1
+    return contents
+
+
+def name_pattern(name, longer):
+    """Match name between non-alphanumeric characters, unless it is the start of a longer known name."""
+    tails = sorted((n[len(name):] for n in longer), key=len, reverse=True)
+    exclude = b"(?!(?:" + b"|".join(re.escape(t) for t in tails) + b")(?![A-Za-z0-9]))" if tails else b""
+    return rb"(?<![A-Za-z0-9])" + re.escape(name) + exclude + rb"(?![A-Za-z0-9])"
+
+
+def coverage_patterns(kind, name, known):
+    """Return the regexes for upstream test paths and for agent test contents that cover an area."""
+    raw = os.fsencode(name)
+    longer = [os.fsencode(n) for n in known if n.startswith(name + "_")]
+    path_re = re.compile(name_pattern(raw, longer))
+    if kind != "plugin":
+        return path_re, re.compile(rb"\b" + re.escape(raw) + rb"\b")
+    short = raw
+    for prefix in PLUGIN_PREFIXES:
+        if name.startswith(prefix):
+            short = raw[len(prefix):]
+            break
+    usage = (rb"(?:(?<!\S)-[ioF][ \t]+|\b(?i:name):[ \t]*)[\"']?" + re.escape(short) + rb"(?![\w-])")
+    return path_re, re.compile(name_pattern(raw, longer) + b"|" + usage)
+
+
+def sync_areas(tmp, upstream, parent, merged_tree, from_tag, to_tag):
+    """Group the upstream changes from_tag..to_tag into areas and find their tests.
+
+    parent is the branch commit before the sync and merged_tree the merged source/ tree.
+    Both tags must have been fetched with fetch_tags; the history between them is fetched
+    into the temporary repository. Returns a dict with repository-relative paths.
+    """
+    changes = range_changes(tmp, fetch_range(tmp, upstream, from_tag, to_tag))
+    base_tree = tmp.oid(f"{UPSTREAM_REFS}{from_tag}^{{tree}}")
+    their_tree = tmp.oid(f"{UPSTREAM_REFS}{to_tag}^{{tree}}")
+    merged, theirs = tmp.ls_tree(merged_tree), tmp.ls_tree(their_tree)
+    options = plugin_options(tmp, merged)
+
+    # Upstream changes to files in neither our tree nor the merged one, such as files we
+    # deleted, do not reach us. A file we renamed is not one of them: the merge applies
+    # the upstream change to our copy.
+    our_tree = source_tree(tmp, parent)
+    ours = tmp.ls_tree(our_tree)
+    our_renames = {}
+
+    def renamed_by_us():
+        if "map" not in our_renames:
+            our_renames["map"] = tmp.renames(base_tree, our_tree)
+        return our_renames["map"]
+
+    absent = {p for _, paths in changes for p in paths if p not in merged and p not in ours}
+    if absent:
+        absent -= set(renamed_by_us())
+
+    groups = {}
+    test_paths = set()
+    for commit, paths in changes:
+        for path in paths:
+            kind, name = area_of(path)
+            reason = NO_TEST_DIRS.get(name, "documentation") if kind == "none" else None
+            if path in absent:
+                kind, name = "none", NOT_OURS
+                reason = "not in our tree before or after the merge, such as files we deleted"
+            elif kind == "plugin":
+                option = "FLB_" + name.upper()
+                state = options.get(option)
+                if state != "ON":
+                    kind, reason = "none", f"plugin not built: {option} is {state or 'missing'}"
+            group = groups.setdefault((kind, name), {"commits": set(), "files": set(), "reason": reason})
+            group["commits"].add(commit)
+            group["files"].add(path)
+            if path.startswith(b"tests/") and path in merged:
+                test_paths.add(path)
+
+    # Agent tests, and tests in source/tests that upstream does not have
+    tests = [("testing/bats/" + os.fsdecode(p), e[1])
+             for p, e in sorted(subtree(tmp, parent, [b"testing", b"bats"]).items()) if is_file(e[0])]
+    tests += [(path_text(p), e[1]) for p, e in sorted(merged.items())
+              if p.startswith(b"tests/") and p not in theirs and is_file(e[0])]
+    contents = read_blobs(tmp, [oid for _, oid in tests])
+
+    known = {name for kind, name in map(area_of, set(merged) | set(theirs)) if kind != "none"}
+    added_options = new_options(tmp, base_tree, their_tree)
+    areas, no_test = [], []
+    for (kind, name), group in sorted(groups.items(), key=lambda item: item[0][1]):
+        files = sorted(group["files"])
+        entry = {"name": name, "commits": len(group["commits"]), "files": [path_text(p) for p in files]}
+        if kind == "none":
+            no_test.append(dict(entry, reason=group["reason"]))
+            continue
+        path_re, content_re = coverage_patterns(kind, name, known)
+        upstream_tests = [path_text(p) for p in sorted(test_paths) if path_re.search(p)]
+        agent_tests = [path for (path, _), data in zip(tests, contents) if content_re.search(data)]
+        options_added = []
+        for p in files:
+            options_added += [o for o in added_options.get(p, []) if o not in options_added]
+        areas.append(dict(entry, kind=kind, new_options=options_added, upstream_tests=upstream_tests,
+                          agent_tests=agent_tests, untested=not upstream_tests and not agent_tests))
+
+    return {
+        "parent": parent,
+        "from": from_tag,
+        "to": to_tag,
+        "upstream_commits": len(changes),
+        "areas": areas,
+        "no_test_needed": no_test,
+        "untested": [a["name"] for a in areas if a["untested"]],
+        "removed": removed_by_upstream(tmp, ours, merged, base_tree, their_tree, renamed_by_us),
+    }
+
+
+def removed_by_upstream(tmp, ours, merged, base_tree, their_tree, renamed_by_us):
+    """Files of ours that the merge removed because upstream deleted them (not renamed to a merged path).
+
+    renamed_by_us returns the map of base paths to the paths we renamed them to.
+    """
+    gone = sorted(p for p in ours if p not in merged)
+    if not gone:
+        return []
+    base = tmp.ls_tree(base_tree)
+    their_renames = tmp.renames(base_tree, their_tree)
+    our_sources = None
+    removed = []
+    for path in gone:
+        origin = path
+        if path not in base:
+            if our_sources is None:
+                our_sources = {new: old for old, new in renamed_by_us().items()}
+            origin = our_sources.get(path, path)
+        if their_renames.get(origin) in merged:
+            continue
+        removed.append(path_text(path))
+    return removed
+
+
+def untested_lines(areas):
+    return [f"untested: {a['name']} ({a['commits']} upstream commits)".encode("utf-8", "surrogateescape")
+            for a in areas["areas"] if a["untested"]]
+
+
+def render_report(data):
+    """Return report.md for an areas.json dict."""
+    def code(text):
+        return "`" + text.replace("`", "'") + "`"
+
+    def items(values, empty="None."):
+        return [f"- {v}" for v in values] if values else [empty]
+
+    areas, untested = data["areas"], data["untested"]
+    lines = [f"# Upstream sync report: {data['from']} to {data['to']}", "", "## Summary", ""]
+    lines += [
+        f"- Upstream range: {code(data['from'] + '..' + data['to'])}, "
+        f"{data['upstream_commits']} commits (merge commits not counted)",
+        f"- Branch before the sync: {code(data['parent'])}",
+    ]
+    if data.get("commit"):
+        lines.append(f"- Sync commit: {code(data['commit'])}")
+    lines += [
+        f"- Conflicts: {len(data['conflicts'])}",
+        f"- Kept deleted: {len(data['kept_deleted'])}",
+        f"- Removed by upstream: {len(data['removed'])}",
+        f"- Areas: {len(areas)}, untested: {len(untested)}",
+        f"- Groups that need no test: {len(data['no_test_needed'])}",
+        "",
+        "Untested areas are listed in upstream-sync-todo.txt. An area is covered when an upstream test",
+        "changed in the range or an agent test uses it, matched by name only: check that the tests",
+        "are good enough.",
+        "",
+        "## Conflicts",
+        "",
+    ]
+    lines += items([f"{code(c['path'])} ({c['kind']})" for c in data["conflicts"]])
+    lines += ["", "## Kept deleted", "", "Files we deleted that upstream changed or added.", ""]
+    lines += items([code(p) for p in data["kept_deleted"]])
+    if data["kept_type"]:
+        lines += ["", "## Kept our file type", ""] + items([code(p) for p in data["kept_type"]])
+    if data["removed"]:
+        lines += ["", "## Removed by upstream", "", "Files of ours that upstream deleted.", ""]
+        lines += items([code(p) for p in data["removed"]])
+    lines += ["", "## Areas", ""]
+    if not areas:
+        lines.append("None.")
+    for area in sorted(areas, key=lambda a: (not a["untested"], a["name"])):
+        status = "untested" if area["untested"] else "covered"
+        lines += [
+            f"### {area['name']} ({area['kind']}, {status})",
+            "",
+            f"- Upstream commits: {area['commits']}",
+            "- New options: " + (", ".join(code(o) for o in area["new_options"]) or "none"),
+            "- Upstream tests: " + (", ".join(code(p) for p in area["upstream_tests"]) or "none"),
+            "- Agent tests: " + (", ".join(code(p) for p in area["agent_tests"]) or "none"),
+            "- Files: " + ", ".join(code(p) for p in area["files"]),
+            "",
+        ]
+    if lines[-1] != "":
+        lines.append("")
+    lines += ["## No test needed", ""]
+    lines += items([f"{group['name']}: {group['reason']} ({group['commits']} commits, "
+                    f"{len(group['files'])} files)" for group in data["no_test_needed"]])
+    return "\n".join(lines) + "\n"
+
+
+def cmd_areas(args):
+    proc = git_call(["-C", args.repo], ["rev-parse", "--verify", "--quiet", "--end-of-options",
+                                        f"{args.commit}^{{commit}}"], ok=(0, 1))
+    if proc.returncode != 0:
+        raise SyncError(f"cannot find commit {args.commit}")
+    commit = proc.stdout.decode().strip()
+    found = find_sync_commit(args.repo, commit)
+    if found is None or found[0] != commit:
+        raise SyncError(f"{args.commit} is not a sync commit "
+                        "(feat: update to upstream V, with an Upstream-To trailer)")
+    _, from_tag, to_tag = found
+    parent = sync_parent(args.repo, commit)
+    if from_tag is None:
+        from_tag = read_baseline_at(args.repo, parent)
+    if parse_version(from_tag) is None:
+        raise SyncError(f"sync commit {commit}: Upstream-From '{from_tag}' is not a vX.Y.Z release")
+
+    with TempRepo(args.repo) as tmp:
+        fetch_tags(tmp, args.upstream, [from_tag, to_tag])
+        # Repeat the merge for its lists; the areas use the source tree of the sync commit
+        merged = merge_source(tmp, parent, "ours", from_tag, to_tag)
+        data = sync_areas(tmp, args.upstream, parent, source_tree(tmp, commit), from_tag, to_tag)
+    data = dict(
+        data,
+        commit=commit,
+        conflicts=[dict(c, path=path_text(c["path"])) for c in merged["conflicts"]],
+        kept_deleted=[path_text(p) for p in merged["kept_deleted"]],
+        kept_type=[path_text(p) for p in merged["kept_type"]],
+    )
+    write_json(args.output, "areas.json", data)
+    try:
+        with open(os.path.join(args.output, "report.md"), "wb") as f:
+            f.write(render_report(data).encode("utf-8", "backslashreplace"))
+    except OSError as exc:
+        raise SyncError(f"cannot write {args.output}/report.md: {exc}")
+    for line in untested_lines(data):
+        sys.stdout.buffer.write(line + b"\n")
+    sys.stdout.flush()
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -892,6 +1290,16 @@ def build_parser():
     common(verify)
     verify.add_argument("--head", default="HEAD", help="commit to verify (default: HEAD)")
     verify.set_defaults(func=cmd_verify)
+
+    areas = sub.add_parser(
+        "areas",
+        help="list the upstream changes of a sync commit by area and their tests; writes areas.json "
+        "and report.md, and prints one 'untested:' line per area without a test",
+    )
+    common(areas)
+    areas.add_argument("--commit", required=True, help="sync commit created by merge")
+    areas.add_argument("--output", required=True, help="directory for areas.json and report.md")
+    areas.set_defaults(func=cmd_areas)
     return parser
 
 

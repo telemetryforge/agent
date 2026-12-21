@@ -358,18 +358,26 @@ commit_ours() {
 	git -C "$DOWN" fetch -q
 }
 
+# Upstream builds in_tail and not out_off; in_x has no option. Our agent test covers src/core.c.
 merge_fixture() {
 	new_upstream
-	mkdir -p "$UPSTREAM/src" "$UPSTREAM/plugins/in_x"
+	mkdir -p "$UPSTREAM/src" "$UPSTREAM/plugins/in_x" "$UPSTREAM/plugins/in_tail" "$UPSTREAM/plugins/out_off" \
+		"$UPSTREAM/cmake" "$UPSTREAM/examples"
 	printf 'project(fluent-bit)\nset(FLB_VERSION_MAJOR  1)\nset(FLB_VERSION_MINOR\t0)\nset( FLB_VERSION_PATCH 0 )\nadd_subdirectory(src)\n' >"$UPSTREAM/CMakeLists.txt"
 	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n' >"$UPSTREAM/src/core.c"
 	printf 'in_x\n' >"$UPSTREAM/plugins/in_x/in_x.c"
+	printf 'in_tail\n    FLB_CONFIG_MAP_INT, "old_opt", 0,\n' >"$UPSTREAM/plugins/in_tail/in_tail.c"
+	printf 'out_off\n' >"$UPSTREAM/plugins/out_off/out_off.c"
+	printf 'DEFINE_OPTION(FLB_IN_TAIL "Enable Tail input plugin" ON)\nDEFINE_OPTION(FLB_OUT_OFF   "Enable Off output plugin"   OFF)\n' >"$UPSTREAM/cmake/plugins_options.cmake"
+	printf 'old\n' >"$UPSTREAM/examples/old.conf"
 	printf 'readme\n' >"$UPSTREAM/README.md"
 	printf '*.log\n' >"$UPSTREAM/.gitignore"
 	upstream_release v1.0.0
 	new_downstream main:1.0:v1.0.0
 	ORIGIN=$BATS_TEST_TMPDIR/origin
 	git -C "$UPSTREAM" archive v1.0.0 | tar -x -C "$ORIGIN/source"
+	mkdir -p "$ORIGIN/testing/bats/tests"
+	printf '@test "core starts" {\n}\n' >"$ORIGIN/testing/bats/tests/core.bats"
 	commit_ours "import v1.0.0"
 	git -C "$DOWN" config user.name Test
 	git -C "$DOWN" config user.email test@example.com
@@ -395,6 +403,11 @@ has_path() {
 	git -C "$DOWN" cat-file -e "$COMMIT:$1" 2>/dev/null
 }
 
+# Fail unless the merge commit lacks the path. A bare "! has_path" would not fail a bats test.
+lacks_path() {
+	! git -C "$DOWN" cat-file -e "$COMMIT:$1" 2>/dev/null
+}
+
 @test "merge: clean change" {
 	merge_fixture
 	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n' >"$UPSTREAM/src/core.c"
@@ -403,8 +416,9 @@ has_path() {
 	[ "$status" -eq 0 ]
 	[ "$(merged source/src/core.c | tail -1)" = 10 ]
 	[ "$(merged source/oss_version.txt)" = v1.0.1 ]
-	! has_path upstream-sync-todo.txt
+	lacks_path upstream-sync-todo.txt
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
+	[ "$(jq -c .untested "$OUT/merge.json")" = '[]' ]
 	[ "$(jq -r .from "$OUT/merge.json")" = v1.0.0 ]
 	[ "$(jq -r .to "$OUT/merge.json")" = v1.0.1 ]
 	[ "$(jq -r .parent "$OUT/merge.json")" = "$(git -C "$DOWN" rev-parse origin/main)" ]
@@ -436,7 +450,7 @@ has_path() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	! has_path source/README.md
+	lacks_path source/README.md
 	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '["source/README.md"]' ]
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
 }
@@ -449,8 +463,8 @@ has_path() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	! has_path source/src/core.c
-	! has_path source/src/core2.c
+	lacks_path source/src/core.c
+	lacks_path source/src/core2.c
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
 }
 
@@ -462,7 +476,7 @@ has_path() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	! has_path source/plugins/in_x/new.c
+	lacks_path source/plugins/in_x/new.c
 	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '["source/plugins/in_x/new.c"]' ]
 }
 
@@ -538,7 +552,8 @@ has_path() {
 	[ "$status" -eq 0 ]
 	cmp <(merged source/logo.bin) <(printf 'ours\0')
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/logo.bin","kind":"binary","markers":false}]' ]
-	[ "$(merged upstream-sync-todo.txt)" = 'conflict: source/logo.bin (binary)' ]
+	# A file at the top level is an area of its own
+	[ "$(merged upstream-sync-todo.txt)" = $'conflict: source/logo.bin (binary)\nuntested: logo.bin (1 upstream commits)' ]
 }
 
 @test "merge: keeps our file when upstream adds a directory in its place" {
@@ -565,7 +580,7 @@ has_path() {
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
 	[ "$(merged source/src/agent_core.c | tail -1)" = 10 ]
-	! has_path source/src/core.c
+	lacks_path source/src/core.c
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[]' ]
 	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '[]' ]
 }
@@ -585,6 +600,7 @@ has_path() {
 	[ "$status" -eq 0 ]
 	[ "$(merged 'source/dir with space/naïve.c')" = new ]
 	[ "$(git -C "$DOWN" -c core.quotePath=false ls-tree -r --name-only "$COMMIT" 'source/dir with space')" = 'source/dir with space/naïve.c' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: dir with space (1 upstream commits)' ]
 }
 
 @test "merge: keeps our executable bit and the upstream content" {
@@ -614,7 +630,7 @@ move_into_deleted_dir() {
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
 	[ "$(merged source/src/core.c | tail -1)" = 9 ]
-	! has_path source/plugins/in_x/core.c
+	lacks_path source/plugins/in_x/core.c
 	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '["source/plugins/in_x/core.c"]' ]
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/src/core.c","kind":"moved into deleted directory","markers":false}]' ]
 	[ "$(merged upstream-sync-todo.txt)" = 'conflict: source/src/core.c (moved into deleted directory)' ]
@@ -630,7 +646,7 @@ move_into_deleted_dir() {
 	[ "$status" -eq 0 ]
 	[ "$(merged source/src/core.c | head -1)" = ours ]
 	[ "$(merged source/src/core.c | tail -1)" = 9 ]
-	! has_path source/plugins/in_x/core.c
+	lacks_path source/plugins/in_x/core.c
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/src/core.c","kind":"moved into deleted directory","markers":false}]' ]
 }
 
@@ -642,8 +658,8 @@ move_into_deleted_dir() {
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
 	[ "$(merged source/src/agent_core.c | tail -1)" = 9 ]
-	! has_path source/src/core.c
-	! has_path source/plugins/in_x/core.c
+	lacks_path source/src/core.c
+	lacks_path source/plugins/in_x/core.c
 	[ "$(jq -c .kept_deleted "$OUT/merge.json")" = '["source/plugins/in_x/core.c"]' ]
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/src/agent_core.c","kind":"moved into deleted directory","markers":false}]' ]
 }
@@ -688,7 +704,7 @@ move_into_deleted_dir() {
 	[ "$(git -C "$DOWN" log -1 --format='%(trailers:key=Upstream-To,valueonly)' "$COMMIT")" = v1.0.1 ]
 	[ "$(git -C "$DOWN" log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$COMMIT")" = 'Test <test@example.com>' ]
 	[ "$(git -C "$DOWN" log -1 --format='%an <%ae>' "$COMMIT")" = 'Test <test@example.com>' ]
-	! git -C "$DOWN" cat-file commit "$COMMIT" | grep -q '^gpgsig'
+	[ -z "$(git -C "$DOWN" cat-file commit "$COMMIT" | grep '^gpgsig')" ]
 
 	ssh-keygen -q -t ed25519 -N '' -f "$BATS_TEST_TMPDIR/key"
 	git -C "$DOWN" config gpg.format ssh
@@ -756,6 +772,8 @@ move_into_deleted_dir() {
 	before=$(git -C "$DOWN" status --porcelain; git -C "$DOWN" for-each-ref; git -C "$DOWN" rev-parse HEAD; ls "$(git -C "$DOWN" rev-parse --git-dir)")
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
+	run_areas
+	[ "$status" -eq 0 ]
 	after=$(git -C "$DOWN" status --porcelain; git -C "$DOWN" for-each-ref; git -C "$DOWN" rev-parse HEAD; ls "$(git -C "$DOWN" rev-parse --git-dir)")
 	[ "$before" = "$after" ]
 	# Every object of the commit is in the caller's object store
@@ -765,13 +783,14 @@ move_into_deleted_dir() {
 
 # Verify tests: merge a release into main, then work on a branch "sync" in the downstream clone.
 
-# Upstream v1.0.1 changes src/core.c and README.md, adds plugins/in_y/in_y.c and deletes .gitignore
+# Upstream v1.0.1 changes src/core.c and README.md, adds plugins/in_y/in_y.c and deletes examples/old.conf.
+# None of these needs a new test, so the merge leaves no todo file.
 upstream_clean_release() {
 	printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n' >"$UPSTREAM/src/core.c"
 	echo more >>"$UPSTREAM/README.md"
 	mkdir -p "$UPSTREAM/plugins/in_y"
 	echo y >"$UPSTREAM/plugins/in_y/in_y.c"
-	git -C "$UPSTREAM" rm -q .gitignore
+	git -C "$UPSTREAM" rm -q examples/old.conf
 	upstream_release v1.0.1
 }
 
@@ -809,6 +828,7 @@ run_verify() {
 	merge_fixture
 	upstream_clean_release
 	sync_branch
+	lacks_path upstream-sync-todo.txt
 	local before after
 	before=$(git -C "$DOWN" status --porcelain; git -C "$DOWN" for-each-ref; git -C "$DOWN" rev-parse HEAD; ls "$(git -C "$DOWN" rev-parse --git-dir)")
 	run_verify --head "$COMMIT"
@@ -892,11 +912,12 @@ run_verify() {
 	merge_fixture
 	upstream_clean_release
 	sync_branch
-	printf '*.log\n' >"$DOWN/source/.gitignore"
-	commit_down "restore gitignore"
+	mkdir -p "$DOWN/source/examples"
+	printf 'old\n' >"$DOWN/source/examples/old.conf"
+	commit_down "restore example"
 	run_verify
 	[ "$status" -eq 1 ]
-	[[ "$stderr" == *"ERROR: "*"source/.gitignore"* ]]
+	[[ "$stderr" == *"ERROR: "*"source/examples/old.conf"* ]]
 }
 
 @test "verify: fails when a new upstream file is removed" {
@@ -1026,4 +1047,256 @@ run_verify() {
 	[ "$status" -eq 1 ]
 	[[ "$stderr" == "ERROR: "*"full history"* ]]
 	[[ "$stderr" != *Traceback* ]]
+}
+
+# Areas tests: merge v1.0.1, then read the todo file, and areas.json and report.md written by areas.
+
+run_areas() {
+	run --separate-stderr python3 "$SYNC" areas --repo "$DOWN" --upstream "$UPSTREAM" --commit "$COMMIT" --output "$OUT/areas" "$@"
+	echo "$output"
+	echo "$stderr"
+}
+
+# Print the entry of an area in areas.json
+area() {
+	jq -c --arg n "$1" '.areas[] | select(.name == $n)' "$OUT/areas/areas.json"
+}
+
+# Commit our working tree with an agent test containing the given text
+agent_test() {
+	mkdir -p "$ORIGIN/testing/bats/tests"
+	printf '%s\n' "$1" >"$ORIGIN/testing/bats/tests/plugin.bats"
+	commit_ours "agent test"
+}
+
+@test "areas: a plugin with an upstream test is covered" {
+	merge_fixture
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	mkdir -p "$UPSTREAM/tests/runtime"
+	echo test >"$UPSTREAM/tests/runtime/in_tail.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+	[ "$(jq -c .untested "$OUT/merge.json")" = '[]' ]
+	run_areas
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	[ "$(area in_tail | jq -c .upstream_tests)" = '["source/tests/runtime/in_tail.c"]' ]
+	[ "$(area in_tail | jq -c .agent_tests)" = '[]' ]
+	[ "$(area in_tail | jq -r .untested)" = false ]
+	[ "$(area in_tail | jq -r .commits)" = 1 ]
+	grep -q 'source/tests/runtime/in_tail.c' "$OUT/areas/report.md"
+	[ "$(grep -c '^## Removed by upstream' "$OUT/areas/report.md")" -eq 0 ]
+}
+
+@test "areas: a plugin with an agent test using -i tail is covered" {
+	merge_fixture
+	agent_test 'run fluent-bit -i tail -p path=/tmp/x -o stdout'
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+	run_areas
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	[ "$(area in_tail | jq -c .agent_tests)" = '["testing/bats/tests/plugin.bats"]' ]
+	[ "$(area in_tail | jq -r .untested)" = false ]
+}
+
+@test "areas: a plugin with neither kind of test is untested" {
+	merge_fixture
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	[ "$(jq -c .untested "$OUT/merge.json")" = '["in_tail"]' ]
+	run_areas
+	[ "$status" -eq 0 ]
+	[ "$output" = 'untested: in_tail (1 upstream commits)' ]
+	[ "$(area in_tail | jq -r .untested)" = true ]
+	[ "$(area in_tail | jq -c .files)" = '["source/plugins/in_tail/in_tail.c"]' ]
+	[ "$(jq -c .untested "$OUT/areas/areas.json")" = '["in_tail"]' ]
+	local section
+	for section in Summary Conflicts 'Kept deleted' Areas 'No test needed'; do
+		grep -qx "## $section" "$OUT/areas/report.md"
+	done
+	grep -q 'in_tail' "$OUT/areas/report.md"
+}
+
+@test "areas: a plugin set to OFF or without an option needs no test" {
+	merge_fixture
+	echo change >>"$UPSTREAM/plugins/out_off/out_off.c"
+	echo change >>"$UPSTREAM/plugins/in_x/in_x.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+	run_areas
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	[ "$(jq -c .areas "$OUT/areas/areas.json")" = '[]' ]
+	[ "$(jq -r '.no_test_needed[] | select(.name == "out_off") | .reason' "$OUT/areas/areas.json")" = 'plugin not built: FLB_OUT_OFF is OFF' ]
+	[ "$(jq -r '.no_test_needed[] | select(.name == "in_x") | .reason' "$OUT/areas/areas.json")" = 'plugin not built: FLB_IN_X is missing' ]
+	grep -q 'out_off' "$OUT/areas/report.md"
+}
+
+@test "areas: a change to a file we deleted needs no test" {
+	merge_fixture
+	git -C "$ORIGIN" rm -q source/plugins/in_tail/in_tail.c source/CMakeLists.txt
+	git -C "$ORIGIN" mv source/src/core.c source/src/agent_core.c
+	commit_ours "drop in_tail and CMakeLists.txt, rename core"
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	echo new >"$UPSTREAM/plugins/in_tail/new.c"
+	echo 10 >>"$UPSTREAM/src/core.c"
+	git -C "$UPSTREAM" rm -q CMakeLists.txt
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+	run_areas
+	[ "$status" -eq 0 ]
+	[ "$(jq -c '[.areas[].name]' "$OUT/areas/areas.json")" = '["core"]' ]
+	[ "$(jq -c '.no_test_needed[] | select(.name == "not in our tree") | .files' "$OUT/areas/areas.json")" = '["source/CMakeLists.txt","source/plugins/in_tail/in_tail.c","source/plugins/in_tail/new.c"]' ]
+	# A renamed file of ours still has the upstream change, so the area needs a test
+	git -C "$ORIGIN" rm -q testing/bats/tests/core.bats
+	commit_ours "drop core test"
+	run_merge --version v1.0.1
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: core (1 upstream commits)' ]
+}
+
+@test "areas: a plugin that a platform setup turns on needs a test" {
+	merge_fixture
+	printf 'if(FLB_WINDOWS_DEFAULTS)\n  set(FLB_OUT_OFF   Yes)\n  set(FLB_IN_X No)\nendif()\n' >"$ORIGIN/source/cmake/windows-setup.cmake"
+	commit_ours "windows setup"
+	echo change >>"$UPSTREAM/plugins/out_off/out_off.c"
+	echo change >>"$UPSTREAM/plugins/in_x/in_x.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: out_off (1 upstream commits)' ]
+}
+
+@test "areas: a short name inside another word does not cover the plugin" {
+	merge_fixture
+	agent_test $'run fluent-bit -i tailor -o stdout\n  - name: tails\nin_tailx'
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	# The full name, or the short name after name:, does cover it
+	agent_test '  - name: tail'
+	run_merge --version v1.0.1
+	lacks_path upstream-sync-todo.txt
+	agent_test 'see in_tail'
+	run_merge --version v1.0.1
+	lacks_path upstream-sync-todo.txt
+}
+
+@test "areas: a longer plugin name does not cover a shorter one" {
+	merge_fixture
+	agent_test 'run fluent-bit -i tail_db -o stdout; see in_tail_db'
+	mkdir -p "$UPSTREAM/plugins/in_tail_db" "$UPSTREAM/tests/runtime"
+	echo db >"$UPSTREAM/plugins/in_tail_db/in_tail_db.c"
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	echo test >"$UPSTREAM/tests/runtime/in_tail_db.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	# A longer name that is not a plugin, such as a test of one aspect, does cover it
+	echo test >"$UPSTREAM/tests/runtime/in_tail_rotation.c"
+	upstream_release v1.0.2
+	run_merge --version v1.0.2
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+}
+
+@test "areas: a core file is grouped with its header and needs a test" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/src/http_server" "$UPSTREAM/include/fluent-bit"
+	echo one >"$UPSTREAM/src/flb_engine.c"
+	git -C "$UPSTREAM" add -A
+	git -C "$UPSTREAM" commit -q -m "engine"
+	echo two >"$UPSTREAM/include/fluent-bit/flb_engine.h"
+	echo hs >"$UPSTREAM/src/http_server/flb_hs.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: engine (2 upstream commits)\nuntested: http_server (1 upstream commits)' ]
+	run_areas
+	[ "$status" -eq 0 ]
+	[ "$(area engine | jq -c .files)" = '["source/include/fluent-bit/flb_engine.h","source/src/flb_engine.c"]' ]
+	[ "$(area engine | jq -r .kind)" = core ]
+	# An agent test covers a core area only with the name as a whole word
+	agent_test 'engineering http_server'
+	run_merge --version v1.0.1
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: engine (2 upstream commits)' ]
+}
+
+@test "areas: new options are listed" {
+	merge_fixture
+	printf '    FLB_CONFIG_MAP_STR, "new_opt", NULL,\n    FLB_CONFIG_MAP_BOOL,"other_opt", "false",\n' >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	run_areas
+	[ "$status" -eq 0 ]
+	[ "$(area in_tail | jq -c .new_options)" = '["new_opt","other_opt"]' ]
+	grep -q 'new_opt' "$OUT/areas/report.md"
+}
+
+@test "areas: a documentation change needs no test" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/documentation"
+	echo doc >"$UPSTREAM/documentation/guide.txt"
+	echo more >>"$UPSTREAM/README.md"
+	echo more >"$UPSTREAM/plugins/in_tail/README.md"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+	run_areas
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	[ "$(jq -c .areas "$OUT/areas/areas.json")" = '[]' ]
+	[ "$(jq -c '[.no_test_needed[].name]' "$OUT/areas/areas.json")" = '["Markdown files","documentation"]' ]
+}
+
+@test "areas: the report lists conflicts, kept deleted and files removed by upstream" {
+	merge_fixture
+	text_conflict
+	rm -r "$ORIGIN/source/plugins/in_x"
+	commit_ours "drop in_x"
+	echo change >>"$UPSTREAM/plugins/in_x/in_x.c"
+	git -C "$UPSTREAM" rm -q README.md
+	git -C "$UPSTREAM" mv examples/old.conf examples/renamed.conf
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	run_areas
+	[ "$status" -eq 0 ]
+	local report=$OUT/areas/report.md
+	cat "$report"
+	grep -q 'source/src/core.c' "$report"
+	grep -q 'source/plugins/in_x/in_x.c' "$report"
+	[ "$(jq -c .removed "$OUT/areas/areas.json")" = '["source/README.md"]' ]
+	grep -qx '## Removed by upstream' "$report"
+	[ "$(sed -n '/^## Removed by upstream/,/^## /p' "$report" | grep -c 'source/')" -eq 1 ]
+}
+
+@test "areas: fails clearly for a commit that is not a sync commit" {
+	merge_fixture
+	COMMIT=$(git -C "$DOWN" rev-parse origin/main)
+	run_areas
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "*"sync commit"* ]]
+	[[ "$stderr" != *Traceback* ]]
+	COMMIT=nonexistent
+	run_areas
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "* ]]
 }
