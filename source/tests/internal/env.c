@@ -1156,7 +1156,11 @@ void test_env_var_overwrite_hash_failure()
         TEST_MSG("expected 1 entry, found %d", count);
     }
 
-    /* a new variable that cannot be stored is not set at all */
+    /*
+     * A new variable that cannot be stored is not set at all. flb_env_get()
+     * falls back to the process environment, so make sure it is not there.
+     */
+    unsetenv("NEW_HASH_VAR");
     wrap_fail_hash_table_add = FLB_TRUE;
     ret = flb_env_set(env, "NEW_HASH_VAR", "value");
     wrap_fail_hash_table_add = FLB_FALSE;
