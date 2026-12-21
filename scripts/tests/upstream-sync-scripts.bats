@@ -1457,12 +1457,15 @@ run_ci() {
 
 # A sync commit of v1.0.1 in the clone, as the merge job leaves it, and a second full clone of
 # origin, as the publish job checks it out. The merge job's files are in $OUT.
+# Arguments: a function that makes the upstream release, its version, and more merge options.
 ci_fixture() {
+	local release=${1:-upstream_clean_release}
+	CI_VERSION=${2:-v1.0.1}
 	sync_fixture
-	upstream_clean_release
+	"$release"
 	OUT=$BATS_TEST_TMPDIR/out
 	python3 -B "$SCRIPTS/upstream_sync.py" merge --repo "$DOWN" --upstream "$UPSTREAM" --branch main \
-		--version v1.0.1 --output "$OUT" >/dev/null
+		--version "$CI_VERSION" --output "$OUT" "${@:3}" >/dev/null
 	COMMIT=$(jq -r .commit "$OUT/merge.json")
 	PARENT=$(git -C "$DOWN" rev-parse origin/main)
 	RECV=$BATS_TEST_TMPDIR/recv
@@ -1614,7 +1617,7 @@ commit_with() {
 	[ "$status" -eq 0 ]
 	local commit
 	commit=$(jq -r .commit "$BATS_TEST_TMPDIR/out/merge.json")
-	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=v1.0.1\ncommit=%s' "$commit")" ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=v1.0.1\ncommit=%s\ncheck-all=ok' "$commit")" ]
 	[ "$(jq -r '.[0].target' "$BATS_TEST_TMPDIR/out/check-all.json")" = v1.0.1 ]
 	[ -s "$BATS_TEST_TMPDIR/out/areas.json" ]
 	[ -s "$BATS_TEST_TMPDIR/out/report.md" ]
@@ -1638,7 +1641,7 @@ commit_with() {
 	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
 		run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
 	[ "$status" -eq 0 ]
-	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=\ncommit=')" ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=\ncommit=\ncheck-all=ok')" ]
 	[ "$(jq -c '.[0].newer_series' "$BATS_TEST_TMPDIR/out/check-all.json")" = '["v1.1.0"]' ]
 	[ ! -e "$BATS_TEST_TMPDIR/out/sync.bundle" ]
 	[ ! -e "$BATS_TEST_TMPDIR/out/merge.json" ]
@@ -1724,4 +1727,201 @@ pr_fixture() {
 	run_ci verify-pr --repo "$PR" --head 0123456789abcdef0123456789abcdef01234567 --pr-ref refs/pull/1/head
 	[ "$status" -eq 1 ]
 	[[ "$stderr" == "ERROR:"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# ci-upstream-sync.sh, fix round 1: what a received sync commit may change, the check JSON, and a
+# broken branch entry
+
+# Make a commit on top of $PARENT with the sync title of $CI_VERSION and the tree of the sync commit,
+# changed by update-index arguments given (for example --cacheinfo MODE,SHA,PATH), through a
+# temporary index
+tampered_commit() {
+	local index=$BATS_TEST_TMPDIR/tampered.index tree
+	rm -f "$index"
+	GIT_INDEX_FILE=$index git -C "$DOWN" read-tree "$COMMIT^{tree}"
+	GIT_INDEX_FILE=$index git -C "$DOWN" update-index "$@"
+	tree=$(GIT_INDEX_FILE=$index git -C "$DOWN" write-tree)
+	git -C "$DOWN" commit-tree "$tree" -p "$PARENT" -m "feat: update to upstream $CI_VERSION"
+}
+
+# A blob with the given content in the clone
+blob() {
+	printf '%s\n' "$1" | git -C "$DOWN" hash-object -w --stdin
+}
+
+# Receive a bundle of the commit given, made by hand
+receive_commit() {
+	raw_bundle "$BATS_TEST_TMPDIR/b" "$1"
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/b" --branch main --version "$CI_VERSION"
+}
+
+@test "ci receive: rejects a sync commit that adds a workflow" {
+	ci_fixture
+	receive_commit "$(tampered_commit --add --cacheinfo "100644,$(blob evil),.github/workflows/evil.yaml")"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*".github/workflows/evil.yaml"* ]]
+}
+
+@test "ci receive: rejects a sync commit that changes a script" {
+	ci_fixture
+	receive_commit "$(tampered_commit --add --cacheinfo "100755,$(blob evil),scripts/x.sh")"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"scripts/x.sh"* ]]
+}
+
+@test "ci receive: rejects paths that only start like an allowed one" {
+	ci_fixture
+	local path
+	for path in source-evil/x upstream-sync-todo.txt.sh upstream-tracking.json.d/x sourcex; do
+		receive_commit "$(tampered_commit --add --cacheinfo "100644,$(blob evil),$path")"
+		[ "$status" -eq 1 ]
+		[[ "$stderr" == *"ERROR:"*"$path"* ]]
+	done
+}
+
+@test "ci receive: rejects a path with a newline that hides an allowed one" {
+	ci_fixture
+	receive_commit "$(tampered_commit --add --cacheinfo "100644,$(blob evil),.github/x
+source/y")"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*".github/x"* ]]
+}
+
+@test "ci receive: rejects a gitlink under source/" {
+	ci_fixture
+	receive_commit "$(tampered_commit --add --cacheinfo "160000,$PARENT,source/sub")"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"source/sub"* ]]
+}
+
+@test "ci receive: rejects upstream-tracking.json or the todo file as a symlink" {
+	ci_fixture
+	local path
+	for path in upstream-tracking.json upstream-sync-todo.txt; do
+		receive_commit "$(tampered_commit --add --cacheinfo "120000,$(blob .github/workflows/x.yaml),$path")"
+		[ "$status" -eq 1 ]
+		[[ "$stderr" == *"ERROR:"*"$path"* ]]
+	done
+}
+
+@test "ci receive: rejects source as a file or a symlink instead of a directory" {
+	ci_fixture
+	local mode
+	for mode in 100644 120000; do
+		local index=$BATS_TEST_TMPDIR/source.index tree
+		rm -f "$index"
+		GIT_INDEX_FILE=$index git -C "$DOWN" read-tree "$COMMIT^{tree}"
+		GIT_INDEX_FILE=$index git -C "$DOWN" rm -q -r -f --cached source
+		GIT_INDEX_FILE=$index git -C "$DOWN" update-index --add --cacheinfo "$mode,$(blob x),source"
+		tree=$(GIT_INDEX_FILE=$index git -C "$DOWN" write-tree)
+		receive_commit "$(git -C "$DOWN" commit-tree "$tree" -p "$PARENT" -m "feat: update to upstream v1.0.1")"
+		[ "$status" -eq 1 ]
+		[[ "$stderr" == *"ERROR:"*"source"* ]]
+	done
+}
+
+@test "ci receive: accepts a sync commit with a todo file" {
+	ci_fixture upstream_conflict_release
+	git -C "$DOWN" cat-file -e "$COMMIT:upstream-sync-todo.txt"
+	receive_commit "$COMMIT"
+	[ "$status" -eq 0 ]
+	[ "$output" = "$COMMIT" ]
+}
+
+@test "ci receive: accepts a sync commit that changes the tracked series" {
+	ci_fixture new_series_release v1.1.0 --series-change
+	[ -n "$(git -C "$DOWN" diff --name-only "$PARENT" "$COMMIT" -- upstream-tracking.json)" ]
+	receive_commit "$COMMIT"
+	[ "$status" -eq 0 ]
+}
+
+# Upstream starts series 1.1
+new_series_release() {
+	upstream_release v1.1.0
+}
+
+# A check output that is valid for the fixture: main is tracked
+good_check() {
+	cat >"$BATS_TEST_TMPDIR/check.json" <<-'JSON'
+		[{"branch": "main", "series": "1.0", "baseline": "v1.0.0", "target": "v1.0.1",
+		  "newer_series": ["v1.1.0"], "series_change": false}]
+	JSON
+}
+
+@test "ci validate-check: accepts the output of check" {
+	sync_fixture
+	upstream_clean_release
+	cd "$DOWN"
+	run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	run_ci validate-check --check "$BATS_TEST_TMPDIR/out/check-all.json"
+	[ "$status" -eq 0 ]
+	good_check
+	run_ci validate-check --check "$BATS_TEST_TMPDIR/check.json"
+	[ "$status" -eq 0 ]
+}
+
+@test "ci validate-check: rejects anything but entries with the expected keys, types and values" {
+	sync_fixture
+	local bad
+	while IFS= read -r bad; do
+		good_check
+		jq -c "$bad" "$BATS_TEST_TMPDIR/check.json" >"$BATS_TEST_TMPDIR/bad.json"
+		run_ci validate-check --check "$BATS_TEST_TMPDIR/bad.json"
+		echo "case: $bad"
+		[ "$status" -eq 1 ]
+		[[ "$stderr" == "ERROR:"* ]]
+	done <<-'CASES'
+		.[0]
+		{}
+		.[0].extra = 1
+		del(.[0].series_change)
+		.[0].branch = "release/x"
+		.[0].branch = 1
+		.[0].series = "1.x"
+		.[0].series = "1.0\n"
+		.[0].baseline = "1.0.0"
+		.[0].target = "v1.0.1 [x](https://e.com)"
+		.[0].target = 101
+		.[0].newer_series = ["v1.1.0", "@someone"]
+		.[0].newer_series = "v1.1.0"
+		.[0].series_change = "false"
+		. + [1]
+	CASES
+	echo 'not json' >"$BATS_TEST_TMPDIR/bad.json"
+	run_ci validate-check --check "$BATS_TEST_TMPDIR/bad.json"
+	[ "$status" -eq 1 ]
+	run_ci validate-check --check "$BATS_TEST_TMPDIR/missing.json"
+	[ "$status" -eq 1 ]
+}
+
+@test "ci merge: a broken entry of another branch is a warning, and the sync of this branch goes on" {
+	sync_fixture
+	upstream_clean_release
+	jq '.branches["release/gone"] = {series: "1.0"}' "$DOWN/upstream-tracking.json" >"$BATS_TEST_TMPDIR/t.json"
+	cp "$BATS_TEST_TMPDIR/t.json" "$DOWN/upstream-tracking.json"
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
+		run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	grep -qx 'version=v1.0.1' "$BATS_TEST_TMPDIR/gh-output"
+	grep -qx 'check-all=failed' "$BATS_TEST_TMPDIR/gh-output"
+	[ -s "$BATS_TEST_TMPDIR/out/sync.bundle" ]
+	[ ! -e "$BATS_TEST_TMPDIR/out/check-all.json" ]
+	[[ "$stderr" == *"WARNING:"*"release/gone"* ]]
+	grep -q 'WARNING' "$BATS_TEST_TMPDIR/summary"
+	grep -q 'release/gone' "$BATS_TEST_TMPDIR/summary"
+}
+
+@test "ci merge: a broken entry of the branch itself fails" {
+	sync_fixture
+	upstream_clean_release
+	jq '.branches["release/gone"] = {series: "1.0"}' "$DOWN/upstream-tracking.json" >"$BATS_TEST_TMPDIR/t.json"
+	cp "$BATS_TEST_TMPDIR/t.json" "$DOWN/upstream-tracking.json"
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci merge --branch release/gone --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"* ]]
+	[ ! -s "$BATS_TEST_TMPDIR/gh-output" ]
 }

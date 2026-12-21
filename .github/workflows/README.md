@@ -531,8 +531,8 @@ reduce runner disk usage while retaining debugging information.
 
 **Jobs:**
 
-1. **merge** - Runs `scripts/ci-upstream-sync.sh merge`: checks every tracked branch, then merges the release into the branch as a commit object and writes its report. Uploads the `upstream-sync` artifact: the check result, `merge.json`, `areas.json`, `report.md` and `sync.bundle`, a git bundle of the sync commit that needs its parent. Has `contents: read` and no secrets, because it processes upstream content. Writes the check result and the report to the job summary
-2. **publish** - Skipped for a dry run. Gets the CI token as `cron-lts-update-branches.yaml` does, checks the bundle with `scripts/ci-upstream-sync.sh receive`, then runs `scripts/publish-upstream-sync.sh --scheduled` and `scripts/upstream-series-issue.sh`
+1. **merge** - Runs `scripts/ci-upstream-sync.sh merge`: checks the branch, merges the release into the branch as a commit object and writes its report. Uploads the `upstream-sync` artifact: the check result, `merge.json`, `areas.json`, `report.md` and `sync.bundle`, a git bundle of the sync commit that needs its parent. Then checks every tracked branch for the issue. Has `contents: read` and no secrets, because it processes upstream content. Writes the check results and the report to the job summary
+2. **publish** - Skipped for a dry run. Gets the CI token as `cron-lts-update-branches.yaml` does, checks the bundle with `scripts/ci-upstream-sync.sh receive`, then runs `scripts/publish-upstream-sync.sh --scheduled`, checks `check-all.json` with `validate-check` and runs `scripts/upstream-series-issue.sh`
 
 **Key Features:**
 
@@ -540,7 +540,9 @@ reduce runner disk usage while retaining debugging information.
 - The publish job uses nothing from the artifact as a command or path. It only takes the commit of the bundle, after checking that the bundle has one head, a commit titled `feat: update to upstream <version>` whose only parent is the tip of the branch on origin now
 - Without a newer release the run ends successfully and only updates the issue
 - PRs are drafts on `sync/upstream-<branch with / as ->-<version>`, labelled `upstream-sync` and `build-packages`. An existing branch or PR for the version, open or closed, or an older open sync PR of the same series, means no new PR
-- One concurrency group without cancelling, so runs never overlap
+- `receive` accepts only a commit that changes `source/`, `upstream-sync-todo.txt` and `upstream-tracking.json`, and `validate-check` checks the check result before the issue is updated
+- The requested branch is checked and synced first. When the check of all branches fails, the issue is not updated and the run fails at its end, after the report is uploaded and the PR is published
+- One concurrency group without cancelling a running run. GitHub keeps only one pending run per group, so when several runs are dispatched quickly, a pending one in the middle can be cancelled
 
 ### PR Upstream Sync Check
 
@@ -558,8 +560,9 @@ reduce runner disk usage while retaining debugging information.
 
 **Key Features:**
 
-- Meant as a required check on each tracked branch, so the job always runs and decides in its steps. Skipping the job would leave a required check without a result
-- The scripts come from the base branch, checked out separately, so a PR cannot change the check it is verified with
+- Meant as a required check on each tracked branch, so the job always runs and decides in its steps: a workflow `paths` or `branches` filter would leave the required check pending
+- It goes by the branch name (`sync/upstream-`), so it is a convention check for the automated flow
+- The checking script comes from the base branch, checked out separately, so a sync PR cannot change the script it is checked with. It can still change the workflow file itself, which review must catch
 - Checks out the head commit of the PR with its full history, not the merge commit that `pull_request` uses by default
 - Uses `pull_request` with a read-only token and no secrets, so PRs from forks get the same check safely
 
@@ -1300,12 +1303,13 @@ sequenceDiagram
 
   Manual->>Merge: branch + version + dry-run
   Merge->>Up: Fetch release tags, read the release API
-  Merge->>Merge: check all tracked branches
+  Merge->>Merge: check the branch
   alt A release to sync
     Merge->>Merge: merge, areas, bundle of the sync commit
   else Nothing to sync
     Merge->>Merge: Empty version output
   end
+  Merge->>Merge: check all tracked branches, a warning when it fails
   Merge->>Art: check-all.json, report, sync.bundle
   Merge->>Merge: Job summary with check result and report
 
@@ -1316,6 +1320,7 @@ sequenceDiagram
       Pub->>Pub: receive: check the bundle, add its commit
       Pub->>GH: publish-upstream-sync.sh --scheduled: push branch, open draft PR
     end
+    Pub->>Pub: validate-check of check-all.json
     Pub->>GH: upstream-series-issue.sh: create or update the issue
   end
 ```

@@ -16,8 +16,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A required check: it runs for every PR and succeeds for those that are not a sync. Skipping
-  # the job instead would leave the required check without a result.
+  # A required check: it runs for every PR and succeeds for those that are not a sync. A workflow
+  # paths or branches filter would leave the required check pending for other PRs, so the decision
+  # is made in the steps. It goes by the branch name (sync/upstream-), so it is a convention check
+  # for the automated flow.
   upstream-sync-complete:
     name: PR - Upstream sync complete
     runs-on: ubuntu-latest
@@ -34,8 +36,8 @@ jobs:
         run: echo "Not an upstream sync PR, as its branch does not start with sync/upstream-; nothing to verify."
         shell: bash
 
-      # The check runs with the scripts of the base branch, so that a sync PR cannot change the
-      # check it is verified with
+      # The checking script comes from the base branch, so a sync PR cannot change the script it is
+      # checked with. It can still change this workflow file itself, which review must catch.
       - name: Check out the scripts of the base branch
         if: ${{ startsWith(github.head_ref, 'sync/upstream-') }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

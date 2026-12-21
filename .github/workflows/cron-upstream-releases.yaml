@@ -26,6 +26,8 @@ env:
 permissions:
   contents: read
 
+# One group without cancelling a running run. GitHub keeps only one pending run per group, so when
+# several runs are dispatched quickly, a pending one in the middle can be cancelled.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
@@ -41,6 +43,7 @@ jobs:
     outputs:
       version: ${{ steps.merge.outputs.version }}
       commit: ${{ steps.merge.outputs.commit }}
+      check-all: ${{ steps.merge.outputs.check-all }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -76,6 +79,15 @@ jobs:
           name: upstream-sync
           path: ${{ runner.temp }}/upstream-sync/
           if-no-files-found: warn
+
+      # A failed check of all branches only skips the issue; the run fails after the report is
+      # uploaded, or after the publish job for a run that is not a dry run
+      - name: Fail when the check of all tracked branches failed
+        if: ${{ steps.merge.outputs.check-all == 'failed' && github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+        run: |
+          echo "The check of all tracked branches failed; see the warning of the merge step."
+          exit 1
+        shell: bash
 
   publish:
     name: Publish
@@ -135,6 +147,8 @@ jobs:
           COMMIT: ${{ needs.merge.outputs.commit }}
           OUTPUT: ${{ runner.temp }}/upstream-sync
 
+      # pr-body escapes the text it takes from merge.json (paths and upstream subjects) and checks its
+      # versions and commit; areas.json and report.md are not used here, only uploaded
       - name: Publish the sync PR
         if: ${{ needs.merge.outputs.version != '' }}
         run: ./scripts/publish-upstream-sync.sh --branch "$BRANCH" --version "$VERSION" --commit "$COMMIT" --output "$OUTPUT" --scheduled
@@ -146,9 +160,24 @@ jobs:
           OUTPUT: ${{ runner.temp }}/upstream-sync
           GH_TOKEN: ${{ steps.get-secrets.outputs.github-pat }}
 
+      - name: Check the result of check from the artifact
+        if: ${{ needs.merge.outputs.check-all == 'ok' }}
+        run: ./scripts/ci-upstream-sync.sh validate-check --check "$OUTPUT/check-all.json"
+        shell: bash
+        env:
+          OUTPUT: ${{ runner.temp }}/upstream-sync
+
       - name: Update the issue about newer upstream series
+        if: ${{ needs.merge.outputs.check-all == 'ok' }}
         run: ./scripts/upstream-series-issue.sh --check "$OUTPUT/check-all.json"
         shell: bash
         env:
           OUTPUT: ${{ runner.temp }}/upstream-sync
           GH_TOKEN: ${{ steps.get-secrets.outputs.github-pat }}
+
+      - name: Fail when the check of all tracked branches failed
+        if: ${{ needs.merge.outputs.check-all != 'ok' }}
+        run: |
+          echo "The check of all tracked branches failed, so the issue was not updated; see the warning of the merge job."
+          exit 1
+        shell: bash
