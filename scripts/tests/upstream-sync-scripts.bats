@@ -981,11 +981,27 @@ pr_creates() {
 	gh_repo_was test/agent
 }
 
-@test "publish: pins GH_HOST to github.com for a github.com origin" {
+@test "publish: pins GH_HOST to github.com for a github.com origin, also with GH_REPO set" {
 	publish_fixture
 	GH_HOST=ghe.example.com run_publish --dry-run
 	[ "$status" -eq 0 ]
 	[ -z "$(jq -r 'select(.host != "github.com") | .args | join(" ")' "$GH/calls.jsonl")" ]
+	rm "$GH/calls.jsonl"
+	GH_HOST=ghe.example.com GH_REPO=test/agent run_publish --dry-run
+	[ "$status" -eq 0 ]
+	[ -s "$GH/calls.jsonl" ]
+	[ -z "$(jq -r 'select(.host != "github.com") | .args | join(" ")' "$GH/calls.jsonl")" ]
+}
+
+@test "publish: checks every push URL of origin, not only the first" {
+	publish_fixture
+	git -C "$DOWN" config --add remote.origin.pushurl https://github.com/test/agent.git
+	git -C "$DOWN" config --add remote.origin.pushurl https://github.com/other/agent.git
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"other/agent"* ]]
+	[ ! -e "$BATS_TEST_TMPDIR/push.log" ]
+	only_gh_reads
 }
 
 @test "publish: refuses to push anywhere but the repository of GH_REPO, before any write" {
@@ -1088,8 +1104,9 @@ pr_creates() {
 	local before
 	before=$(local_state)
 	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$COMMIT" ]
-	# the hint opens the PR as the script would, with the labels
+	# the hint opens the PR as the script would, with the labels, and promises no later run
 	[[ "$stderr" == *"gh pr create --draft"*"--label upstream-sync --label build-packages"* ]]
+	[[ "$stderr" != *"The next run opens it"* ]]
 	run_publish --scheduled
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"already on origin"* ]]
@@ -1097,6 +1114,33 @@ pr_creates() {
 	[ "$(pr_creates)" -eq 2 ]
 	[ "$(jq -r .title <<<"$(created_pr)")" = "feat: update to upstream v1.0.1" ]
 	[ "$(local_state)" = "$before" ]
+}
+
+@test "publish: a pushed branch whose PR failed is an error for a scheduled run once the base moved" {
+	publish_fixture
+	GH_STUB_FAIL_ONCE="pr create" run_publish --scheduled
+	[ "$status" -eq 1 ]
+	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$COMMIT" ]
+	# main moves on: the next scheduled run makes another sync commit of the same version
+	local work=$BATS_TEST_TMPDIR/work
+	git clone -q "$BARE" "$work"
+	git -C "$work" -c user.name=Other -c user.email=other@example.com -c commit.gpgsign=false \
+		commit -q --allow-empty -m "later change"
+	echo later >"$work/later.txt"
+	git -C "$work" add later.txt
+	git -C "$work" -c user.name=Other -c user.email=other@example.com -c commit.gpgsign=false \
+		commit -q -m "later file"
+	git -C "$work" push -q origin main
+	git -C "$DOWN" fetch -q "$BARE" "+refs/heads/main:refs/remotes/origin/main"
+	python3 -B "$SCRIPTS/upstream_sync.py" merge --repo "$DOWN" --upstream "$UPSTREAM" --branch main \
+		--version v1.0.1 --output "$OUT" >/dev/null
+	COMMIT=$(jq -r .commit "$OUT/merge.json")
+	run_publish --scheduled
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"$BRANCH"*"no PR"* ]]
+	[[ "$stderr" == *"gh pr create --draft --base 'main' --head '$BRANCH'"*"delete the branch"* ]]
+	[ "$(pr_creates)" -eq 1 ]
+	[ "$(grep -c . "$BATS_TEST_TMPDIR/push.log")" -eq 1 ]
 }
 
 # Put a commit on the sync branch of origin
@@ -1140,9 +1184,11 @@ bare_commit() {
 	fix=$(bare_commit "$COMMIT^{tree}" "$COMMIT" "fix(sync): resolve the conflict")
 	origin_branch "$fix"
 	before=$(local_state)
+	# a scheduled run fails too, so that a branch without a PR does not stall unnoticed
 	run_publish --scheduled
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"$BRANCH"*"other content"* ]]
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"$BRANCH"*"other content"*"no PR"* ]]
+	[[ "$stderr" == *"gh pr create --draft --base 'main' --head '$BRANCH'"*"delete the branch"* ]]
 	only_gh_reads
 	run_publish
 	[ "$status" -eq 1 ]
@@ -1153,14 +1199,14 @@ bare_commit() {
 	[ "$(local_state)" = "$before" ]
 }
 
-@test "publish: leaves alone an unrelated branch with the sync branch name" {
+@test "publish: leaves alone an unrelated branch with the sync branch name, and fails" {
 	publish_fixture
 	origin_branch "$(git -C "$BARE" rev-parse main)"
 	local before
 	before=$(local_state)
 	run_publish --scheduled
-	[ "$status" -eq 0 ]
-	[[ "$output" == *"$BRANCH"*"other content"* ]]
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"$BRANCH"*"other content"* ]]
 	only_gh_reads
 	[ ! -e "$BATS_TEST_TMPDIR/push.log" ]
 	[ "$(local_state)" = "$before" ]
@@ -1173,6 +1219,17 @@ bare_commit() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"#3"*"merged"* ]]
 	[[ "$output" != *"closed"* ]]
+}
+
+@test "publish: a manual run after the PR of the version was merged is an error and publishes nothing" {
+	publish_fixture
+	add_pr 3 MERGED "$BRANCH" main
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"#3"*"merged"* ]]
+	[ -z "$(refs "$BARE" | grep "$BRANCH")" ]
+	[ ! -e "$BATS_TEST_TMPDIR/push.log" ]
+	only_gh_reads
 }
 
 @test "publish: scheduled, an older open PR of the series gets one comment per new version, and no PR or push" {
@@ -1192,6 +1249,9 @@ bare_commit() {
 	[[ "$comments" == "<!-- upstream-sync-newer: v1.0.1 -->"* ]]
 	[[ "$comments" == *"v1.0.1"*"close"* ]]
 	[[ "$comments" == *"scripts/sync-upstream.sh --branch main --version v1.0.1"* ]]
+	# merging this PR unblocks the newer version too, and publishing is named with its arguments
+	[[ "$comments" == *"Merging or closing this PR"*"v1.0.1"* ]]
+	[[ "$comments" == *"publish-upstream-sync.sh --branch main --version v1.0.1 --commit "*" --output "* ]]
 	# another series and another base branch are left alone
 	[ -z "$(pr_comments 4)" ]
 	[ -z "$(pr_comments 5)" ]

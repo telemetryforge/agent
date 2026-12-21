@@ -15,11 +15,12 @@ set -euo pipefail
 #                open or closed (a closed PR means someone decided against it); when an older sync PR
 #                of the same series is open, only comment on it once per version
 #   --dry-run    print what would be done, with the PR body; push nothing and change nothing on GitHub
-# Without --scheduled, an open PR for the version, an older open sync PR of the same series, or a
-# branch whose PR was closed is an error; a closed PR alone is not.
+# Without --scheduled, an open or merged PR for the version, an older open sync PR of the same
+# series, or a branch whose PR was closed is an error; a closed PR alone is not.
 # When the branch exists on origin without any PR, its PR is opened without pushing only if the tip
-# is this sync unchanged (the PR title and the tree of --commit), as after a failed run; any other
-# branch of that name is someone's work and is left alone. PRs from forks are ignored.
+# is this sync unchanged (the PR title and the tree of --commit), as after a failed run. Any other
+# branch of that name is someone's work: it is left alone, and the run fails, also with --scheduled,
+# until its PR is opened by hand or the branch is deleted. PRs from forks are ignored.
 # The PR links the full report at REPORT_URL, or the workflow run when run in GitHub Actions.
 # Environment: REPORT_URL, UPSTREAM_URL, REPO_ROOT, GH_REPO (default: from origin), GH_TOKEN.
 
@@ -131,6 +132,8 @@ if [ -n "$closed_pr" ]; then
 		fi
 		exit 0
 	}
+	[ "$closed_how" != merged ] ||
+		fail "PR $closed_pr for $VERSION into $BRANCH was already merged; nothing was pushed"
 	[ -z "$remote_ref" ] ||
 		fail "branch $SYNC_BRANCH exists on origin and its PR $closed_pr was $closed_how; delete the branch to publish again"
 	echo "PR $closed_pr for $VERSION was $closed_how; publishing again because this run was started by hand."
@@ -182,9 +185,13 @@ print("yes" if any(sys.argv[1] in json.loads(line) for line in sys.stdin.read().
 		echo "$MARKER"
 		echo "Upstream released $VERSION in the same series. No second PR is opened while this one is open."
 		echo
-		echo "To move to $VERSION, close this PR: the next scheduled run then opens a PR for $VERSION."
-		echo "Or close it and run the sync by hand with \`scripts/sync-upstream.sh --branch $BRANCH --version $VERSION\`,"
-		echo "then publish it with \`scripts/publish-upstream-sync.sh\`. Conflict resolutions made here need to be carried over."
+		echo "Merging or closing this PR unblocks $VERSION: the next scheduled run then opens a PR for $VERSION."
+		echo "After a merge, that PR syncs from the version of this PR to $VERSION."
+		echo
+		echo "To move to $VERSION by hand instead, close this PR and run the sync in a checkout of \`main\` with"
+		echo "\`scripts/sync-upstream.sh --branch $BRANCH --version $VERSION\`, then publish it with the command that it"
+		echo "prints: \`scripts/publish-upstream-sync.sh --branch $BRANCH --version $VERSION --commit <commit> --output <directory>\`."
+		echo "Conflict resolutions made here need to be carried over."
 	} >"$COMMENT_FILE"
 	for number in $to_comment; do
 		if [ "$DRY_RUN" = true ]; then
@@ -216,12 +223,8 @@ print((d["message"].splitlines() or [""])[0])
 	if [ "$tip_subject" = "$TITLE" ] && [ "$tip_tree" = "$(git rev-parse "$SHA^{tree}")" ]; then
 		REUSE=true
 	else
-		someone="branch $SYNC_BRANCH exists on origin with other content than this sync (its tip $tip is not an unchanged sync commit of $VERSION)"
-		[ "$SCHEDULED" != true ] || {
-			echo "Nothing to do: $someone, so it is left alone."
-			exit 0
-		}
-		fail "$someone; it was left alone. Open its PR by hand, or delete it to publish again"
+		# Also for a scheduled run: a branch without a PR would otherwise stall unnoticed
+		fail "branch $SYNC_BRANCH exists on origin with other content than this sync (its tip $tip is not an unchanged sync commit of $VERSION) and has no PR; it was left alone and no PR was opened. Open its PR by hand with: gh pr create --draft --base '$BRANCH' --head '$SYNC_BRANCH' --title '$TITLE', or delete the branch so that a later run publishes this sync"
 	fi
 fi
 
@@ -274,7 +277,7 @@ for label in $LABELS; do
 	fi
 done
 created=$(gh "${create_args[@]}") ||
-	fail "branch $SYNC_BRANCH is on origin, but its PR could not be opened. The next run opens it, or open it by hand with: gh pr create --draft --base '$BRANCH' --head '$SYNC_BRANCH' --title '$TITLE' --body-file '$BODY_FILE'$hint_labels"
+	fail "branch $SYNC_BRANCH is on origin, but its PR could not be opened. Open it by hand with: gh pr create --draft --base '$BRANCH' --head '$SYNC_BRANCH' --title '$TITLE' --body-file '$BODY_FILE'$hint_labels. A later run opens it only while the branch holds this sync unchanged and $BRANCH has not changed; otherwise that run fails until the PR is opened or the branch is deleted"
 URL=$(tail -n 1 <<<"$created")
 [[ $URL =~ ^https://[^[:space:]]+$ ]] || fail "the PR was opened, but gh printed no link to it: $created"
 echo "Opened $URL"

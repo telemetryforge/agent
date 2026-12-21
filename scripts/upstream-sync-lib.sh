@@ -47,8 +47,8 @@ github_repo_of_url() {
 
 # Export GH_REPO as owner/repo of origin, so that gh never picks another remote such as upstream,
 # and GH_HOST=github.com with it, so that a GH_HOST set for another server cannot redirect gh.
-# An already set, non-empty GH_REPO must be owner/repo (a trailing .git is dropped) and is kept.
-# Refuses fluent/fluent-bit.
+# An already set, non-empty GH_REPO must be owner/repo (a trailing .git is dropped) and is kept,
+# also on github.com. Refuses fluent/fluent-bit.
 use_our_github_repo() {
 	local repo url lower
 	if [ -n "${GH_REPO:-}" ]; then
@@ -58,23 +58,27 @@ use_our_github_repo() {
 		url=$(git config --get remote.origin.url) || fail "this repository has no origin remote; set GH_REPO to owner/repo"
 		repo=$(github_repo_of_url "$url") ||
 			fail "cannot tell the GitHub repository from the origin URL $url; set GH_REPO to owner/repo"
-		export GH_HOST=github.com
 	fi
+	export GH_HOST=github.com
 	lower=$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')
 	[ "$lower" != fluent/fluent-bit ] ||
 		fail "the repository is $repo, which is upstream fluent/fluent-bit; run this in a clone of our repository or set GH_REPO"
 	export GH_REPO=$repo
 }
 
-# Fail unless a push to origin goes to the repository that GH_REPO names; a pushurl or
-# pushInsteadOf could send it elsewhere
+# Fail unless every push to origin goes to the repository that GH_REPO names; a pushurl or
+# pushInsteadOf could send it elsewhere, and git pushes to each of several push URLs
 check_push_target() {
-	local url repo
-	url=$(git remote get-url --push origin) || fail "cannot read the push URL of origin"
-	repo=$(github_repo_of_url "$url") ||
-		fail "origin pushes to $url, which is not the GitHub repository $GH_REPO; nothing was done"
-	[ "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$GH_REPO" | tr '[:upper:]' '[:lower:]')" ] ||
-		fail "origin pushes to $repo, not to $GH_REPO that gh works on; nothing was done"
+	local urls url repo want
+	urls=$(git remote get-url --push --all origin) || fail "cannot read the push URLs of origin"
+	[ -n "$urls" ] || fail "origin has no push URL"
+	want=$(printf '%s' "$GH_REPO" | tr '[:upper:]' '[:lower:]')
+	while IFS= read -r url; do
+		repo=$(github_repo_of_url "$url") ||
+			fail "origin pushes to $url, which is not the GitHub repository $GH_REPO; nothing was done"
+		[ "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" = "$want" ] ||
+			fail "origin pushes to $repo, not to $GH_REPO that gh works on; nothing was done"
+	done <<<"$urls"
 }
 
 # Check that a gh JSON list on stdin is shorter than GH_LIST_LIMIT and print it again
