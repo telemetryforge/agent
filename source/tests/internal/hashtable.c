@@ -478,8 +478,7 @@ void test_delete_shared_prefix()
     flb_hash_table_destroy(ht);
 }
 
-#if defined(FLB_TEST_HASH_TABLE_WRAP_MALLOC) && !defined(FLB_HAVE_JEMALLOC)
-#define FLB_TEST_HASH_TABLE_ALLOC_FAILURE
+#ifdef FLB_TEST_HASH_TABLE_WRAP_MALLOC
 
 /* The test binary is linked with --wrap=malloc */
 void *__real_malloc(size_t size);
@@ -555,7 +554,7 @@ TEST_LIST = {
     { "case_insensitive_short_key", test_case_insensitive_short_key },
     { "case_insensitive_long_key", test_case_insensitive_long_key },
     { "delete_shared_prefix", test_delete_shared_prefix },
-#ifdef FLB_TEST_HASH_TABLE_ALLOC_FAILURE
+#ifdef FLB_TEST_HASH_TABLE_WRAP_MALLOC
     { "replace_value_alloc_failure", test_replace_value_alloc_failure },
 #endif
     { 0 }

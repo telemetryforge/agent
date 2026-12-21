@@ -363,8 +363,10 @@ if(TARGET flb-it-env AND "flb-it-env" IN_LIST FLB_TESTS_INTERNAL_WRAP)
     "-Wl,--wrap=flb_hash_table_add")
 endif()
 
-# Fault injection for the value copy of a hash table replacement
-if(TARGET flb-it-hashtable AND "flb-it-hashtable" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+# Fault injection for the value copy of a hash table replacement. With
+# jemalloc, flb_malloc() does not reach the libc malloc() this wraps.
+if(TARGET flb-it-hashtable AND "flb-it-hashtable" IN_LIST FLB_TESTS_INTERNAL_WRAP
+   AND NOT FLB_JEMALLOC)
   target_compile_definitions(flb-it-hashtable PRIVATE
     FLB_TEST_HASH_TABLE_WRAP_MALLOC)
   target_link_libraries(flb-it-hashtable "-Wl,--wrap=malloc")
