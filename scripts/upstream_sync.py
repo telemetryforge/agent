@@ -1033,21 +1033,28 @@ def name_pattern(name, longer):
 
 
 def is_test_source(path):
-    """True for a test source file under tests/ that is not test data."""
+    """True for a test source file under tests/ that is neither test data nor vendored code."""
     parts = path.split(b"/")
     return (parts[0] == b"tests" and b"data" not in parts[:-1]
+            and parts[1:2] != [b"lib"] and parts[1:3] != [b"integration", b"vendor"]
             and os.fsdecode(parts[-1]).endswith(TEST_SOURCES))
 
 
-def names_area(path, name):
-    """True when a path has the area name as a directory, or as one or more whole leading or
-    trailing _-separated parts of its file name without the extension and an flb_ prefix."""
+def names_area(path, name, tree_areas):
+    """True when a path has the area name as a directory, as its file name without the
+    extension and an flb_ prefix, or as one or more whole leading or trailing _-separated
+    parts of that name. The parts do not count when the file name is itself another area
+    of the merged tree (tree_areas): out_azure_kusto.c is not a test of out_azure."""
     parts = os.fsdecode(path).split("/")
     if name in parts[:-1]:
         return True
     stem = parts[-1].rsplit(".", 1)[0]
     if stem.startswith("flb_"):
         stem = stem[len("flb_"):]
+    if stem == name:
+        return True
+    if stem in tree_areas:
+        return False
     words = stem.split("_")
     return any(name in ("_".join(words[:k]), "_".join(words[-k:])) for k in range(1, len(words) + 1))
 
@@ -1086,6 +1093,9 @@ def named_plugins(data):
             kind = yaml_section([k for _, k in stack])
             if kind:
                 found.add((kind, m.group(1)))
+            # A processor can be a filter plugin of the same short name
+            if kind == "processor_":
+                found.add(("filter_", m.group(1)))
             continue
         m = YAML_KEY_RE.match(line)
         if m:
@@ -1203,6 +1213,9 @@ def sync_areas(tmp, upstream, parent, merged_tree, from_tag, to_tag):
     named = [named_plugins(data) for data in contents]
 
     known = {name for kind, name in map(area_of, set(merged) | set(theirs)) if kind != "none"}
+    # Every plugin and core area that the merged tree defines
+    tree_areas = {area_of(p)[1] for p in merged
+                  if p.startswith((b"plugins/", b"src/", b"include/fluent-bit/")) and area_of(p)[0] != "none"}
     added_options = new_options(tmp, base_tree, their_tree)
     areas, no_test = [], []
     for (kind, name), group in sorted(groups.items(), key=lambda item: item[0][1]):
@@ -1212,7 +1225,7 @@ def sync_areas(tmp, upstream, parent, merged_tree, from_tag, to_tag):
             no_test.append(dict(entry, reason=group["reason"]))
             continue
         covers = agent_matcher(kind, name, known)
-        upstream_tests = [path_text(p) for p in sorted(test_paths) if names_area(p, name)]
+        upstream_tests = [path_text(p) for p in sorted(test_paths) if names_area(p, name, tree_areas)]
         agent_tests = [path for (path, _), data, found in zip(tests, contents, named) if covers(data, found)]
         options_added = []
         for p in files:

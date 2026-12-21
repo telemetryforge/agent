@@ -1449,3 +1449,46 @@ agent_test() {
 	[ "$status" -eq 0 ]
 	[ "$(merged upstream-sync-todo.txt)" = 'untested: out_forward (1 upstream commits)' ]
 }
+
+@test "areas: a test of a longer-named area does not cover a shorter one" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/plugins/out_azure" "$UPSTREAM/plugins/out_azure_kusto" "$UPSTREAM/plugins/in_tail_rotation" \
+		"$UPSTREAM/tests/runtime" "$UPSTREAM/tests/internal"
+	echo a >"$UPSTREAM/plugins/out_azure/azure.c"
+	echo k >"$UPSTREAM/plugins/out_azure_kusto/kusto.c"
+	echo r >"$UPSTREAM/plugins/in_tail_rotation/rotation.c"
+	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
+	echo 1 >"$UPSTREAM/src/flb_log.c"
+	echo 1 >"$UPSTREAM/src/flb_log_event_decoder.c"
+	echo t >"$UPSTREAM/tests/runtime/out_azure_kusto.c"
+	echo t >"$UPSTREAM/tests/runtime/in_tail_rotation.c"
+	echo t >"$UPSTREAM/tests/internal/log_event_decoder.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_tail (1 upstream commits)\nuntested: log (1 upstream commits)\nuntested: out_azure (1 upstream commits)' ]
+}
+
+@test "areas: vendored test code is not an upstream test" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/tests/lib/shunit2" "$UPSTREAM/tests/integration/vendor/opentelemetry"
+	echo 1 >"$UPSTREAM/src/flb_lib.c"
+	echo 1 >"$UPSTREAM/src/flb_opentelemetry.c"
+	echo t >"$UPSTREAM/tests/lib/shunit2/shunit2.sh"
+	echo t >"$UPSTREAM/tests/integration/vendor/opentelemetry/trace.py"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: lib (1 upstream commits)\nuntested: opentelemetry (1 upstream commits)' ]
+}
+
+@test "areas: a processor name covers the filter of that name" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/plugins/filter_kubernetes"
+	echo k >"$UPSTREAM/plugins/filter_kubernetes/kube.c"
+	upstream_release v1.0.1
+	agent_test $'pipeline:\n  inputs:\n    - name: dummy\n      processors:\n        logs:\n          - name: kubernetes'
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	lacks_path upstream-sync-todo.txt
+}
