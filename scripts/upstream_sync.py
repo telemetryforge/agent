@@ -6,6 +6,7 @@ Subcommands:
   merge   Merge an upstream release into a branch as a new commit object.
   verify  Check that the newest sync in a history is complete.
   areas   List the upstream changes of a sync by area, with their tests.
+  diff    Write the upstream diff of the files that we also modified.
 """
 
 import argparse
@@ -1376,6 +1377,64 @@ def cmd_areas(args):
     sys.stdout.flush()
 
 
+# ---------------------------------------------------------------------------
+# diff
+#
+# The input of a review: what upstream changed between the two tags in the files that
+# our branch before the sync had already changed from the upstream baseline.
+
+
+def modified_upstream_paths(base, theirs, ours):
+    """Paths that upstream changed between the tags and that we had changed before the sync."""
+    paths = []
+    for path in sorted(set(base) | set(theirs)):
+        if base.get(path, (None, None))[1] != theirs.get(path, (None, None))[1] and \
+                ours.get(path, (None, None))[1] != base.get(path, (None, None))[1]:
+            paths.append(path)
+    return paths
+
+
+def cmd_diff(args):
+    proc = git_call(["-C", args.repo], ["rev-parse", "--verify", "--quiet", "--end-of-options",
+                                        f"{args.head}^{{commit}}"], ok=(0, 1))
+    if proc.returncode != 0:
+        raise SyncError(f"cannot find {args.head}")
+    found = find_sync_commit(args.repo, proc.stdout.decode().strip())
+    if found is None:
+        raise SyncError(f"no sync commit (feat: update to upstream V, with an Upstream-To trailer) "
+                        f"in the history of {args.head}")
+    commit, from_tag, to_tag = found
+    parent = sync_parent(args.repo, commit)
+    if from_tag is None:
+        from_tag = read_baseline_at(args.repo, parent)
+    if parse_version(from_tag) is None:
+        raise SyncError(f"sync commit {commit}: Upstream-From '{from_tag}' is not a vX.Y.Z release")
+
+    with TempRepo(args.repo) as tmp:
+        fetch_tags(tmp, args.upstream, [from_tag, to_tag])
+        base_tree = tmp.oid(f"{UPSTREAM_REFS}{from_tag}^{{tree}}")
+        their_tree = tmp.oid(f"{UPSTREAM_REFS}{to_tag}^{{tree}}")
+        paths = modified_upstream_paths(tmp.ls_tree(base_tree), tmp.ls_tree(their_tree),
+                                        tmp.ls_tree(source_tree(tmp, parent)))
+        # In chunks, so that the command line stays short; git has no pathspec file for diff
+        chunks = []
+        for i in range(0, len(paths), 200):
+            chunks.append(git_call(
+                [f"--git-dir={tmp.git_dir}", "--literal-pathspecs"],
+                ["diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                 base_tree, their_tree, "--", *(os.fsdecode(p) for p in paths[i:i + 200])],
+                env=tmp.env,
+            ).stdout)
+        diff = b"".join(chunks)
+    try:
+        os.makedirs(args.output, exist_ok=True)
+        with open(os.path.join(args.output, "upstream.diff"), "wb") as f:
+            f.write(diff)
+    except OSError as exc:
+        raise SyncError(f"cannot write {args.output}/upstream.diff: {exc}")
+    print(commit)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1423,6 +1482,17 @@ def build_parser():
     areas.add_argument("--commit", required=True, help="sync commit created by merge")
     areas.add_argument("--output", required=True, help="directory for areas.json and report.md")
     areas.set_defaults(func=cmd_areas)
+
+    diff = sub.add_parser(
+        "diff",
+        help="write upstream.diff, the upstream changes between the two tags of the newest sync in the "
+        "history of --head, limited to files that our branch before the sync had changed from the "
+        "upstream baseline (paths relative to source/); prints the sync commit",
+    )
+    common(diff)
+    diff.add_argument("--head", default="HEAD", help="commit to read (default: HEAD)")
+    diff.add_argument("--output", required=True, help="directory for upstream.diff")
+    diff.set_defaults(func=cmd_diff)
     return parser
 
 

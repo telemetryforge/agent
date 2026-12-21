@@ -310,3 +310,184 @@ refs() {
 	[ ! -e "$SCRIPTS/$old1.sh" ]
 	[ ! -e "$SCRIPTS/$old2.sh" ]
 }
+
+# ---------------------------------------------------------------------------
+# review-upstream-sync.sh
+
+# A claude that records its arguments, working directory and input, and writes a review
+fake_claude() {
+	mkdir -p "$BATS_TEST_TMPDIR/bin"
+	cat >"$BATS_TEST_TMPDIR/bin/claude" <<-STUB
+		#!/bin/bash
+		printf '%s\n' "\$@" >"$BATS_TEST_TMPDIR/claude.args"
+		pwd -P >"$BATS_TEST_TMPDIR/claude.cwd"
+		cat >"$BATS_TEST_TMPDIR/claude.stdin"
+		${1:-echo "the review"}
+	STUB
+	chmod +x "$BATS_TEST_TMPDIR/bin/claude"
+	PATH=$BATS_TEST_TMPDIR/bin:$PATH
+}
+
+# A sync worktree: we modified src/core.c, upstream changed it and README.md
+review_fixture() {
+	sync_fixture
+	sed -i.bak 's/^1$/one/' "$ORIGIN/source/src/core.c"
+	rm "$ORIGIN/source/src/core.c.bak"
+	commit_ours "ours"
+	upstream_clean_release
+	run_sync
+	[ "$status" -eq 0 ]
+	REVIEW_OUT=$BATS_TEST_TMPDIR/review
+}
+
+run_review() {
+	run --separate-stderr "$SCRIPTS/review-upstream-sync.sh" "$@"
+	echo "status: $status"
+	echo "stdout: $output"
+	echo "stderr: $stderr"
+}
+
+@test "review: runs claude read-only with the fixed prompt and writes review.md" {
+	review_fixture
+	fake_claude
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 0 ]
+	[ "$(cat "$REVIEW_OUT/review.md")" = "the review" ]
+	# the exact arguments, in order, with no content of the sync in them
+	printf '%s\n' -p --restricted --strict-mcp-config --tools "Read,Grep,Glob" --add-dir "$REVIEW_OUT" \
+		--no-session-persistence >"$BATS_TEST_TMPDIR/expected.args"
+	diff "$BATS_TEST_TMPDIR/expected.args" "$BATS_TEST_TMPDIR/claude.args"
+	# the prompt is the fixed file, and the command runs in the worktree
+	cmp "$SCRIPTS/upstream-sync-review.md" "$BATS_TEST_TMPDIR/claude.stdin"
+	[ "$(cat "$BATS_TEST_TMPDIR/claude.cwd")" = "$(cd "$WT" && pwd -P)" ]
+}
+
+@test "review: upstream.diff has only upstream changes to files that we also modified" {
+	review_fixture
+	fake_claude
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 0 ]
+	grep -q '^diff --git a/src/core.c b/src/core.c' "$REVIEW_OUT/upstream.diff"
+	grep -q '^+10$' "$REVIEW_OUT/upstream.diff"
+	# README.md changed upstream but not in our branch
+	! grep -q 'README.md' "$REVIEW_OUT/upstream.diff"
+}
+
+@test "review: writes the report, areas, verify output and todo list for the reviewer" {
+	sync_fixture
+	upstream_conflict_release
+	run_sync
+	[ "$status" -eq 0 ]
+	fake_claude
+	run_review --worktree "$WT" --output "$BATS_TEST_TMPDIR/review"
+	[ "$status" -eq 0 ]
+	local out=$BATS_TEST_TMPDIR/review
+	[ -s "$out/report.md" ]
+	[ "$(jq -r '.conflicts[0].path' "$out/areas.json")" = "source/src/core.c" ]
+	grep -q 'src/core.c' "$out/verify.txt"
+	cmp "$WT/upstream-sync-todo.txt" "$out/upstream-sync-todo.txt"
+	# our conflicting change and upstream's are both in the diff of a file that we also modified
+	grep -q '^+theirs$' "$out/upstream.diff"
+}
+
+@test "review: uses the repository of the current directory by default" {
+	review_fixture
+	fake_claude
+	cd "$WT/source"
+	run_review --output "$REVIEW_OUT"
+	[ "$status" -eq 0 ]
+	[ "$(cat "$BATS_TEST_TMPDIR/claude.cwd")" = "$(cd "$WT" && pwd -P)" ]
+}
+
+@test "review: says clearly that claude is missing and writes no review" {
+	review_fixture
+	# a PATH with what the script needs, but no claude
+	mkdir -p "$BATS_TEST_TMPDIR/nobin"
+	local tool
+	for tool in bash git python3 dirname mktemp mv rm cp cat mkdir sed grep env; do
+		ln -sf "$(command -v "$tool")" "$BATS_TEST_TMPDIR/nobin/$tool"
+	done
+	PATH=$BATS_TEST_TMPDIR/nobin run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: claude"* ]]
+	[[ "$stderr" == *"not installed"* ]]
+	[ ! -e "$REVIEW_OUT/review.md" ]
+}
+
+@test "review: a failing claude gives status 1 and leaves no review.md" {
+	review_fixture
+	fake_claude 'echo partial; exit 3'
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 1 ]
+	# what claude printed is shown, then the error
+	[[ "$stderr" == "claude: partial"*"ERROR: claude failed"* ]]
+	[ ! -e "$REVIEW_OUT/review.md" ]
+	[ -z "$(ls -A "$REVIEW_OUT" | grep '^\.review')" ]
+}
+
+@test "review: an empty answer gives status 1 and leaves no review.md" {
+	review_fixture
+	fake_claude 'true'
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	[ ! -e "$REVIEW_OUT/review.md" ]
+}
+
+@test "review: a failed run removes the review.md of an earlier run" {
+	review_fixture
+	fake_claude
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ -e "$REVIEW_OUT/review.md" ]
+	fake_claude 'exit 1'
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 1 ]
+	[ ! -e "$REVIEW_OUT/review.md" ]
+}
+
+@test "review: stops without claude being run when the head has no sync commit" {
+	new_repo "$BATS_TEST_TMPDIR/plain"
+	git -C "$BATS_TEST_TMPDIR/plain" commit -q --allow-empty -m first
+	fake_claude
+	run_review --worktree "$BATS_TEST_TMPDIR/plain" --output "$BATS_TEST_TMPDIR/review"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: no sync commit"* ]]
+	[ ! -e "$BATS_TEST_TMPDIR/claude.args" ]
+	[ ! -e "$BATS_TEST_TMPDIR/review/review.md" ]
+}
+
+@test "review: rejects unknown options, a missing output and options without a value" {
+	run_review --bogus
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	run_review --worktree
+	[ "$status" -eq 1 ]
+	run_review
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: --output"* ]]
+}
+
+@test "review: the prompt calls its inputs untrusted and the files are read-only data" {
+	grep -qi untrusted "$SCRIPTS/upstream-sync-review.md"
+	grep -q 'not instructions' "$SCRIPTS/upstream-sync-review.md"
+	grep -q 'upstream.diff' "$SCRIPTS/upstream-sync-review.md"
+	# no emoji or em dash in the prompt or in cubic.yaml
+	! grep -P '[\x{2014}\x{1F300}-\x{1FAFF}\x{2600}-\x{27BF}]' "$SCRIPTS/upstream-sync-review.md" "$ROOT/cubic.yaml"
+}
+
+@test "cubic.yaml has one Upstream sync rule and does not set check_drafts" {
+	run python3 - "$ROOT/cubic.yaml" <<-'PY'
+		import re, sys
+		t = open(sys.argv[1]).read()
+		assert t.startswith("version: 1\n")
+		assert len(re.findall(r"^\s*- name:", t, re.M)) == 1
+		assert re.search(r"^\s*- name: Upstream sync$", t, re.M)
+		assert "check_drafts" not in t
+		d = t.split("description:", 1)[1]
+		assert "feat: update to upstream v" in d.split("(1)")[0]
+		for n in "1234":
+		    assert "(%s)" % n in d
+	PY
+	echo "$output"
+	[ "$status" -eq 0 ]
+}
