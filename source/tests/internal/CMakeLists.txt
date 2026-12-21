@@ -278,9 +278,20 @@ endforeach()
 
 # Tests that replace library functions with -Wl,--wrap to inject failures.
 # The wrap only applies to calls resolved at link time, so these tests link
-# the static library. GNU ld and lld support it; other linkers skip them.
+# the static library. They are only built on Linux, when the linker accepts
+# --wrap; otherwise the fault injection cases are left out.
 set(FLB_TESTS_INTERNAL_WRAP "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  include(CheckCSourceCompiles)
+  set(CMAKE_REQUIRED_LIBRARIES "-Wl,--wrap=flb_test_wrap_probe")
+  check_c_source_compiles("
+    int flb_test_wrap_probe(void) { return 1; }
+    int __wrap_flb_test_wrap_probe(void) { return 0; }
+    int main(void) { return flb_test_wrap_probe(); }"
+    FLB_TESTS_LINKER_HAS_WRAP)
+  unset(CMAKE_REQUIRED_LIBRARIES)
+endif()
+if(FLB_TESTS_LINKER_HAS_WRAP)
   set(FLB_TESTS_INTERNAL_WRAP
     flb-it-env
     flb-it-mp
@@ -345,9 +356,10 @@ prepare_unit_tests(flb-it- "${UNIT_TESTS_FILES}")
 
 # Fault injection for flb_env_set_extended()
 if(TARGET flb-it-env AND "flb-it-env" IN_LIST FLB_TESTS_INTERNAL_WRAP)
-  target_compile_definitions(flb-it-env PRIVATE FLB_TEST_ENV_WRAP_SDS)
+  target_compile_definitions(flb-it-env PRIVATE FLB_TEST_ENV_WRAP)
   target_link_libraries(flb-it-env
-    "-Wl,--wrap=flb_sds_create")
+    "-Wl,--wrap=flb_sds_create"
+    "-Wl,--wrap=flb_hash_table_add")
 endif()
 
 # Lock tracking and fault injection for flb_oauth2_create_from_config()
