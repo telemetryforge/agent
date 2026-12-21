@@ -958,6 +958,167 @@ thread_error:
     return -1;
 }
 
+/* Results of a poll of the repository */
+#define POLL_ERROR      -1
+#define POLL_UNCHANGED   0
+#define POLL_RELOADING   1
+
+static int is_git_config(struct flb_in_git_config *ctx, struct flb_config *config);
+
+/**
+ * Load the saved config after a new commit could not be loaded, if the agent
+ * still runs its startup config. This happens when the commit was fetched at
+ * startup, before the saved config was loaded.
+ */
+static void restore_saved_config(struct flb_in_git_config *ctx, struct flb_config *config)
+{
+    if (ctx->pending_reload_config || is_git_config(ctx, config) ||
+        !config_ref_exists(ctx, "cur")) {
+        return;
+    }
+
+    ctx->pending_reload_config = config_deref(ctx, "cur");
+    if (ctx->pending_reload_config) {
+        flb_plg_info(ctx->ins, "loading the saved config instead: %s",
+                     ctx->pending_reload_config);
+    }
+}
+
+/**
+ * Check the repository for a new commit, and load it if there is one.
+ * Returns POLL_RELOADING if a reload was requested.
+ */
+static int poll_repository(struct flb_in_git_config *ctx, struct flb_config *config)
+{
+    flb_sds_t remote_sha = NULL;
+    flb_sds_t current_sha = NULL;
+    flb_sds_t failed_sha = NULL;
+    flb_sds_t config_content = NULL;
+    flb_sds_t sha_config_path = NULL;
+    flb_sds_t sanitized_repo;
+    const char *repo;
+    int ret = POLL_ERROR;
+#ifdef FLB_HAVE_METRICS
+    char *name;
+    uint64_t ts;
+
+    name = (char *) flb_input_name(ctx->ins);
+    ts = cfl_time_now();
+#endif
+
+    sanitized_repo = sanitize_repo_url(ctx->repo);
+    repo = sanitized_repo ? sanitized_repo : ctx->repo;
+    flb_plg_debug(ctx->ins, "polling repository %s (ref: %s)", repo, ctx->ref);
+
+    /* Get remote SHA */
+    remote_sha = flb_git_remote_sha(ctx->git_ctx);
+    if (!remote_sha) {
+        flb_plg_error(ctx->ins, "failed to get remote SHA from %s", repo);
+#ifdef FLB_HAVE_METRICS
+        cmt_counter_inc(ctx->cmt_poll_errors_total, ts, 1, (char *[]) {name});
+#endif
+        goto cleanup;
+    }
+
+#ifdef FLB_HAVE_METRICS
+    cmt_gauge_set(ctx->cmt_last_poll_timestamp, ts, (double)(ts / 1000000000), 1, (char *[]) {name});
+#endif
+
+    /* Get current SHA from cur.ref */
+    current_sha = get_ref_sha(ctx, "cur");
+
+    flb_plg_debug(ctx->ins, "remote SHA: %.7s, current SHA: %s",
+                  remote_sha, current_sha ? current_sha : "(none)");
+
+    /* Check if SHA changed */
+    if (current_sha && flb_sds_cmp(current_sha, remote_sha, flb_sds_len(remote_sha)) == 0) {
+        flb_plg_debug(ctx->ins, "no changes detected, SHA matches: %.7s", remote_sha);
+        ret = POLL_UNCHANGED;
+        goto cleanup;
+    }
+
+    failed_sha = get_ref_sha(ctx, "failed");
+    if (failed_sha && flb_sds_cmp(failed_sha, remote_sha, flb_sds_len(remote_sha)) == 0) {
+        flb_plg_debug(ctx->ins, "commit %.7s could not be loaded before, skipping it", remote_sha);
+        ret = POLL_UNCHANGED;
+        goto cleanup;
+    }
+
+    flb_plg_info(ctx->ins, "new commit detected: %.7s (previous: %s)",
+                 remote_sha, current_sha ? current_sha : "(none)");
+
+    /* Sync repository */
+    flb_plg_debug(ctx->ins, "syncing repository to %s", ctx->git_repo_path);
+    if (flb_git_sync(ctx->git_ctx) == -1) {
+        flb_plg_error(ctx->ins, "failed to sync git repository");
+#ifdef FLB_HAVE_METRICS
+        cmt_counter_inc(ctx->cmt_sync_errors_total, ts, 1, (char *[]) {name});
+#endif
+        goto cleanup;
+    }
+
+    /* Extract config file */
+    flb_plg_debug(ctx->ins, "extracting config file: %s", ctx->path);
+    config_content = flb_git_get_file(ctx->git_ctx, ctx->path);
+    if (!config_content) {
+        flb_plg_error(ctx->ins, "failed to extract config file: %s", ctx->path);
+        goto cleanup;
+    }
+
+    /* Create config with include directive */
+    if (create_config_with_include(ctx, remote_sha, config_content) != FLB_TRUE) {
+        flb_plg_error(ctx->ins, "failed to create config file");
+        goto cleanup;
+    }
+
+    /* Get config path */
+    sha_config_path = get_config_path_for_sha(ctx, remote_sha);
+    if (!sha_config_path) {
+        goto cleanup;
+    }
+
+    /* Stage the new config */
+    if (config_add(ctx, sha_config_path) != FLB_TRUE) {
+        flb_plg_error(ctx->ins, "failed to stage new config");
+        goto cleanup;
+    }
+
+    /* Trigger reload */
+    flb_plg_info(ctx->ins, "triggering hot reload with config: %s", sha_config_path);
+    if (execute_reload(ctx, sha_config_path) == -1) {
+        flb_plg_error(ctx->ins, "failed to trigger configuration reload");
+        config_rollback(ctx);
+        restore_saved_config(ctx, config);
+        goto cleanup;
+    }
+
+#ifdef FLB_HAVE_METRICS
+    cmt_gauge_set(ctx->cmt_last_reload_timestamp, ts, (double)(ts / 1000000000), 1, (char *[]) {name});
+#endif
+    ret = POLL_RELOADING;
+
+cleanup:
+    if (sha_config_path) {
+        flb_sds_destroy(sha_config_path);
+    }
+    if (config_content) {
+        flb_sds_destroy(config_content);
+    }
+    if (failed_sha) {
+        flb_sds_destroy(failed_sha);
+    }
+    if (current_sha) {
+        flb_sds_destroy(current_sha);
+    }
+    if (remote_sha) {
+        flb_sds_destroy(remote_sha);
+    }
+    if (sanitized_repo) {
+        flb_sds_destroy(sanitized_repo);
+    }
+    return ret;
+}
+
 /**
  * Collector callback - check for config updates
  */
@@ -965,22 +1126,7 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
                                   struct flb_config *config, void *in_context)
 {
     struct flb_in_git_config *ctx = in_context;
-    flb_sds_t remote_sha = NULL;
-    flb_sds_t failed_sha;
-    flb_sds_t config_content = NULL;
-    flb_sds_t sha_config_path = NULL;
-    flb_sds_t sanitized_repo = NULL;
-    flb_ctx_t *flb = NULL;
     int ret;
-#ifdef FLB_HAVE_METRICS
-    char *name;
-    uint64_t ts;
-#endif
-
-#ifdef FLB_HAVE_METRICS
-    name = (char *) flb_input_name(ctx->ins);
-    ts = cfl_time_now();
-#endif
 
     if (ctx->reload_requested) {
         if (config->hot_reloading == FLB_TRUE) {
@@ -990,11 +1136,37 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
         cancel_reload(ctx, config);
         if (config_ref_exists(ctx, "new")) {
             config_rollback(ctx);
+            restore_saved_config(ctx, config);
         }
         ctx->resume_time = time(NULL) + REFUSED_RELOAD_WAIT;
     }
     if (time(NULL) < ctx->resume_time) {
         return 0;
+    }
+
+    /*
+     * Look for a newer commit before loading the saved config, so that an out
+     * of date config is not loaded first. The saved config is still loaded if
+     * the repository cannot be reached.
+     */
+    if (ctx->startup_fetch_pending) {
+        ctx->startup_fetch_pending = FLB_FALSE;
+        flb_plg_info(ctx->ins, "fetching the latest config at startup");
+        ret = poll_repository(ctx, config);
+        if (ret == POLL_RELOADING) {
+            if (ctx->pending_reload_config) {
+                flb_sds_destroy(ctx->pending_reload_config);
+                ctx->pending_reload_config = NULL;
+            }
+            return 0;
+        }
+        if (!ctx->pending_reload_config) {
+            return 0;
+        }
+        if (ret == POLL_ERROR) {
+            flb_plg_warn(ctx->ins, "could not fetch the latest config at startup, "
+                         "using the saved config");
+        }
     }
 
     /* If we have a pending reload from startup, trigger it now */
@@ -1015,153 +1187,25 @@ static int cb_git_config_collect(struct flb_input_instance *ins,
     update_info_metric(ctx);
 #endif
 
-    sanitized_repo = sanitize_repo_url(ctx->repo);
-    flb_plg_debug(ctx->ins, "polling repository %s (ref: %s)",
-                  sanitized_repo ? sanitized_repo : ctx->repo, ctx->ref);
+    poll_repository(ctx, config);
+    return 0;
+}
 
-    /* Get remote SHA */
-    remote_sha = flb_git_remote_sha(ctx->git_ctx);
-    if (!remote_sha) {
-        flb_plg_error(ctx->ins, "failed to get remote SHA from %s",
-                      sanitized_repo ? sanitized_repo : ctx->repo);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-#ifdef FLB_HAVE_METRICS
-        cmt_counter_inc(ctx->cmt_poll_errors_total, ts, 1, (char *[]) {name});
-#endif
-        return 0;
+/**
+ * Collector callback - poll as soon as the agent starts. It keeps running
+ * until the startup config is replaced or there is nothing left to load.
+ */
+static int cb_git_config_startup(struct flb_input_instance *ins,
+                                 struct flb_config *config, void *in_context)
+{
+    struct flb_in_git_config *ctx = in_context;
+
+    cb_git_config_collect(ins, config, ctx);
+    if (!ctx->startup_fetch_pending && !ctx->pending_reload_config &&
+        !ctx->reload_requested) {
+        flb_input_collector_pause(ctx->startup_coll_fd, ins);
     }
 
-#ifdef FLB_HAVE_METRICS
-    cmt_gauge_set(ctx->cmt_last_poll_timestamp, ts, (double)(ts / 1000000000), 1, (char *[]) {name});
-#endif
-
-    /* Get current SHA from cur.ref */
-    flb_sds_t current_sha = get_ref_sha(ctx, "cur");
-
-    flb_plg_debug(ctx->ins, "remote SHA: %.7s, current SHA: %s",
-                  remote_sha, current_sha ? current_sha : "(none)");
-
-    /* Check if SHA changed */
-    if (current_sha && flb_sds_cmp(current_sha, remote_sha, flb_sds_len(remote_sha)) == 0) {
-        flb_plg_debug(ctx->ins, "no changes detected, SHA matches: %.7s", remote_sha);
-        flb_sds_destroy(current_sha);
-        flb_sds_destroy(remote_sha);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-        return 0;
-    }
-
-    failed_sha = get_ref_sha(ctx, "failed");
-    if (failed_sha && flb_sds_cmp(failed_sha, remote_sha, flb_sds_len(remote_sha)) == 0) {
-        flb_plg_debug(ctx->ins, "commit %.7s could not be loaded before, skipping it", remote_sha);
-        flb_sds_destroy(failed_sha);
-        if (current_sha) {
-            flb_sds_destroy(current_sha);
-        }
-        flb_sds_destroy(remote_sha);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-        return 0;
-    }
-    if (failed_sha) {
-        flb_sds_destroy(failed_sha);
-    }
-
-    flb_plg_info(ctx->ins, "new commit detected: %.7s (previous: %s)",
-                 remote_sha, current_sha ? current_sha : "(none)");
-
-    if (current_sha) {
-        flb_sds_destroy(current_sha);
-    }
-
-    /* Sync repository */
-    flb_plg_debug(ctx->ins, "syncing repository to %s", ctx->git_repo_path);
-    ret = flb_git_sync(ctx->git_ctx);
-    if (ret == -1) {
-        flb_plg_error(ctx->ins, "failed to sync git repository");
-#ifdef FLB_HAVE_METRICS
-        cmt_counter_inc(ctx->cmt_sync_errors_total, ts, 1, (char *[]) {name});
-#endif
-        flb_sds_destroy(remote_sha);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-        return 0;
-    }
-
-    /* Extract config file */
-    flb_plg_debug(ctx->ins, "extracting config file: %s", ctx->path);
-    config_content = flb_git_get_file(ctx->git_ctx, ctx->path);
-    if (!config_content) {
-        flb_plg_error(ctx->ins, "failed to extract config file: %s", ctx->path);
-        flb_sds_destroy(remote_sha);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-        return 0;
-    }
-
-    /* Create config with include directive */
-    if (create_config_with_include(ctx, remote_sha, config_content) != FLB_TRUE) {
-        flb_plg_error(ctx->ins, "failed to create config file");
-        flb_sds_destroy(config_content);
-        flb_sds_destroy(remote_sha);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-        return 0;
-    }
-
-    flb_sds_destroy(config_content);
-
-    /* Get config path */
-    sha_config_path = get_config_path_for_sha(ctx, remote_sha);
-    if (!sha_config_path) {
-        flb_sds_destroy(remote_sha);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-        return 0;
-    }
-
-    /* Stage the new config */
-    if (config_add(ctx, sha_config_path) != FLB_TRUE) {
-        flb_plg_error(ctx->ins, "failed to stage new config");
-        flb_sds_destroy(sha_config_path);
-        flb_sds_destroy(remote_sha);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-        return 0;
-    }
-
-    /* Trigger reload */
-    flb_plg_info(ctx->ins, "triggering hot reload with config: %s", sha_config_path);
-    ret = execute_reload(ctx, sha_config_path);
-    if (ret == -1) {
-        flb_plg_error(ctx->ins, "failed to trigger configuration reload");
-        config_rollback(ctx);
-        flb_sds_destroy(sha_config_path);
-        flb_sds_destroy(remote_sha);
-        if (sanitized_repo) {
-            flb_sds_destroy(sanitized_repo);
-        }
-        return 0;
-    }
-
-#ifdef FLB_HAVE_METRICS
-    cmt_gauge_set(ctx->cmt_last_reload_timestamp, ts, (double)(ts / 1000000000), 1, (char *[]) {name});
-#endif
-
-    flb_sds_destroy(sha_config_path);
-    flb_sds_destroy(remote_sha);
-    if (sanitized_repo) {
-        flb_sds_destroy(sanitized_repo);
-    }
     return 0;
 }
 
@@ -1482,8 +1526,10 @@ static int cb_git_config_init(struct flb_input_instance *ins,
     }
 
     flb_sds_t sanitized_repo = sanitize_repo_url(ctx->repo);
-    flb_plg_info(ins, "git_config initialized: repo=%s ref=%s path=%s config_dir=%s poll_interval=%ds",
-                 sanitized_repo ? sanitized_repo : ctx->repo, ctx->ref, ctx->path, ctx->config_dir, ctx->poll_interval);
+    flb_plg_info(ins, "git_config initialized: repo=%s ref=%s path=%s config_dir=%s "
+                 "poll_interval=%ds fetch_on_startup=%s",
+                 sanitized_repo ? sanitized_repo : ctx->repo, ctx->ref, ctx->path,
+                 ctx->config_dir, ctx->poll_interval, ctx->fetch_on_startup ? "on" : "off");
     if (sanitized_repo) {
         flb_sds_destroy(sanitized_repo);
     }
@@ -1516,6 +1562,9 @@ static int cb_git_config_init(struct flb_input_instance *ins,
                      "the config will be fetched again on the next start",
                      ctx->configs_path);
     }
+
+    /* After a hot reload the config was just fetched */
+    ctx->startup_fetch_pending = ctx->fetch_on_startup && !from_git;
 
     /* Check current SHA from cur.ref */
     flb_sds_t current_sha = get_ref_sha(ctx, "cur");
@@ -1636,6 +1685,14 @@ static int cb_git_config_init(struct flb_input_instance *ins,
         return -1;
     }
 
+    if (ctx->startup_fetch_pending) {
+        ctx->startup_coll_fd = flb_input_set_collector_time(ins, cb_git_config_startup,
+                                                            1, 0, config);
+        if (ctx->startup_coll_fd == -1) {
+            flb_plg_warn(ins, "the latest config will be fetched at the first poll");
+        }
+    }
+
     if (from_git && config_ref_exists(ctx, "new")) {
         ctx->commit_coll_fd = flb_input_set_collector_time(ins,
                                                            cb_git_config_commit,
@@ -1719,6 +1776,12 @@ static struct flb_config_map config_map[] = {
      FLB_CONFIG_MAP_INT, "poll_interval", "60",
      0, FLB_TRUE, offsetof(struct flb_in_git_config, poll_interval),
      "Polling interval in seconds to check for updates"
+    },
+    {
+     FLB_CONFIG_MAP_BOOL, "fetch_on_startup", "false",
+     0, FLB_TRUE, offsetof(struct flb_in_git_config, fetch_on_startup),
+     "Fetch the latest config as soon as the agent starts, instead of at the first "
+     "poll. The saved config is loaded if the repository cannot be reached"
     },
     {0}
 };
