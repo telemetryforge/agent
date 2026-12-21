@@ -16,6 +16,7 @@ setup() {
 	WT=$BATS_TEST_TMPDIR/down-sync-v1.0.1
 	BRANCH=sync/upstream-main-v1.0.1
 	unset GH_REPO
+	REAL_GIT=$(command -v git)
 }
 
 teardown() {
@@ -660,7 +661,7 @@ fake_gh() {
 		    return args[args.index(name) + 1] if name in args else default
 		def opts(name):
 		    return [args[i + 1] for i, a in enumerate(args) if a == name]
-		record = {"args": args, "repo": os.environ.get("GH_REPO")}
+		record = {"args": args, "repo": os.environ.get("GH_REPO"), "host": os.environ.get("GH_HOST")}
 		if "--body-file" in args:
 		    record["body"] = open(opt("--body-file")).read()
 		with open(os.path.join(state, "calls.jsonl"), "a") as f:
@@ -701,6 +702,16 @@ fake_gh() {
 		elif cmd == "pr comment":
 		    by_number(prs, args[2])["comments"].append({"body": record["body"]})
 		    save("prs", prs)
+		elif args[0] == "api" and re.search(r"/git/commits/", args[1]):
+		    import subprocess
+		    sha = args[1].rsplit("/", 1)[1]
+		    proc = subprocess.run(["git", "--git-dir=" + os.environ["GH_STUB_ORIGIN"], "cat-file", "commit", sha],
+		                          capture_output=True, text=True)
+		    if proc.returncode:
+		        sys.exit("HTTP 404: Not Found")
+		    head, message = proc.stdout.split("\n\n", 1)
+		    tree = [l.split()[1] for l in head.splitlines() if l.startswith("tree ")][0]
+		    print(json.dumps({"sha": sha, "tree": {"sha": tree}, "message": message}))
 		elif args[0] == "api":
 		    m = re.fullmatch(r"repos/[^/]+/[^/]+/issues/([0-9]+)/comments", [a for a in args if a.startswith("repos/")][0])
 		    for c in by_number(prs, m.group(1))["comments"]:
@@ -791,10 +802,33 @@ for p in json.load(open(sys.argv[1])):
         print("\n---\n".join(c["body"] for c in p["comments"]))' "$GH/prs.json" "$1"
 }
 
-# Point origin of the clone at a GitHub URL, while git itself reaches the bare repository
+# Point origin of the clone at a GitHub URL. A git wrapper sends push and ls-remote to the bare
+# repository instead, while the configuration, and so "git remote get-url", keeps the GitHub URL.
+# It also logs every push.
 github_origin() {
 	git -C "$DOWN" remote set-url origin "$1"
-	git -C "$DOWN" config "url.$BARE.insteadOf" "$1"
+	mkdir -p "$BATS_TEST_TMPDIR/bin"
+	cat >"$BATS_TEST_TMPDIR/bin/git" <<-STUB
+		#!/bin/bash
+		real=$REAL_GIT
+		case \${1:-} in
+		push | ls-remote)
+			[ "\$1" != push ] || echo "\$*" >>"$BATS_TEST_TMPDIR/push.log"
+			url=\$("\$real" config --get remote.origin.url)
+			exec "\$real" -c "url.$BARE.insteadOf=\$url" "\$@"
+			;;
+		esac
+		exec "\$real" "\$@"
+	STUB
+	chmod +x "$BATS_TEST_TMPDIR/bin/git"
+	PATH=$BATS_TEST_TMPDIR/bin:$PATH
+}
+
+# Everything of the clone that a publish must not change: refs, FETCH_HEAD and local config
+local_state() {
+	git -C "$DOWN" for-each-ref --format='%(refname) %(objectname)'
+	cat "$DOWN/.git/FETCH_HEAD" 2>/dev/null || echo "no FETCH_HEAD"
+	git -C "$DOWN" config --local --list
 }
 
 # A sync ready to publish: origin is https://github.com/test/agent.git, reached as a bare repository,
@@ -805,9 +839,12 @@ publish_fixture() {
 	upstream_conflict_release
 	BARE=$BATS_TEST_TMPDIR/bare.git
 	git clone -q --bare "$ORIGIN" "$BARE"
-	github_origin https://github.com/test/agent.git
 	git -C "$DOWN" remote add upstream https://github.com/fluent/fluent-bit.git
+	git -C "$DOWN" remote set-url origin "$BARE"
 	git -C "$DOWN" fetch -q origin
+	rm -f "$DOWN/.git/FETCH_HEAD"
+	github_origin https://github.com/test/agent.git
+	export GH_STUB_ORIGIN=$BARE
 	OUT=$BATS_TEST_TMPDIR/out
 	python3 -B "$SCRIPTS/upstream_sync.py" merge --repo "$DOWN" --upstream "$UPSTREAM" --branch main \
 		--version v1.0.1 --output "$OUT" >/dev/null
@@ -889,9 +926,34 @@ pr_creates() {
 	[[ "$output" == *"Repository: test/agent"* ]]
 	gh_repo_was test/agent
 	rm "$GH/calls.jsonl"
-	GH_REPO=other/fork run_publish --dry-run
+	GH_REPO=test/agent.git run_publish --dry-run
 	[ "$status" -eq 0 ]
-	gh_repo_was other/fork
+	gh_repo_was test/agent
+}
+
+@test "publish: pins GH_HOST to github.com for a github.com origin" {
+	publish_fixture
+	GH_HOST=ghe.example.com run_publish --dry-run
+	[ "$status" -eq 0 ]
+	[ -z "$(jq -r 'select(.host != "github.com") | .args | join(" ")' "$GH/calls.jsonl")" ]
+}
+
+@test "publish: refuses to push anywhere but the repository of GH_REPO, before any write" {
+	publish_fixture
+	GH_REPO=other/fork run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"other/fork"* ]]
+	git -C "$DOWN" config remote.origin.pushurl https://github.com/other/agent.git
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"other/agent"* ]]
+	git -C "$DOWN" config --unset remote.origin.pushurl
+	git -C "$DOWN" config url.https://github.com/other/x.git.pushInsteadOf https://github.com/test/agent.git
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"push"* ]]
+	[ ! -e "$BATS_TEST_TMPDIR/push.log" ]
+	only_gh_reads
 }
 
 @test "publish: refuses fluent/fluent-bit, an origin it cannot read and a bad GH_REPO, before any gh call" {
@@ -902,6 +964,9 @@ pr_creates() {
 	[[ "$stderr" == "ERROR:"*"fluent/fluent-bit"* ]]
 	github_origin https://github.com/test/agent.git
 	GH_REPO=Fluent/Fluent-Bit run_publish --dry-run
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"fluent/fluent-bit"* ]]
+	GH_REPO=fluent/fluent-bit.git run_publish --dry-run
 	[ "$status" -eq 1 ]
 	[[ "$stderr" == "ERROR:"*"fluent/fluent-bit"* ]]
 	GH_REPO='test/agent; x' run_publish --dry-run
@@ -970,26 +1035,94 @@ pr_creates() {
 	publish_fixture
 	GH_STUB_FAIL_ONCE="pr create" run_publish --scheduled
 	[ "$status" -eq 1 ]
+	local before
+	before=$(local_state)
 	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$COMMIT" ]
 	# the hint opens the PR as the script would, with the labels
 	[[ "$stderr" == *"gh pr create --draft"*"--label upstream-sync --label build-packages"* ]]
-	# someone pushed a fix to the branch meanwhile: it must survive
-	local fix
-	fix=$(git -C "$BARE" -c commit.gpgsign=false -c user.name=Test -c user.email=test@example.com \
-		commit-tree -p "$COMMIT" -m fix "$COMMIT^{tree}")
-	git -C "$BARE" update-ref "refs/heads/$BRANCH" "$fix"
 	run_publish --scheduled
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"already"* ]]
-	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$fix" ]
+	[[ "$output" == *"already on origin"* ]]
+	[ "$(grep -c . "$BATS_TEST_TMPDIR/push.log")" -eq 1 ]
 	[ "$(pr_creates)" -eq 2 ]
 	[ "$(jq -r .title <<<"$(created_pr)")" = "feat: update to upstream v1.0.1" ]
-	# a manual run on a branch without a PR does the same
-	echo '[]' >"$GH/prs.json"
+	[ "$(local_state)" = "$before" ]
+}
+
+# Put a commit on the sync branch of origin
+origin_branch() {
+	git -C "$BARE" update-ref "refs/heads/$BRANCH" "$1"
+}
+
+# Copy the sync commit and its objects into the bare origin, without any ref
+objects_to_bare() {
+	printf '%s\n' "$COMMIT" | git -C "$DOWN" pack-objects --revs --stdout -q | git -C "$BARE" unpack-objects -q
+}
+
+# A commit in the bare origin with this tree, parent and message
+bare_commit() {
+	git -C "$BARE" -c commit.gpgsign=false -c user.name=Other -c user.email=other@example.com \
+		commit-tree -p "$2" -m "$3" "$1"
+}
+
+@test "publish: adopts the leftover of a failed publish of the same sync from another run" {
+	publish_fixture
+	# another run made the same sync: same tree and title, another SHA
+	objects_to_bare
+	local other
+	other=$(GIT_COMMITTER_DATE="2001-01-01T00:00:00Z" bare_commit "$COMMIT^{tree}" "$COMMIT^" "feat: update to upstream v1.0.1")
+	origin_branch "$other"
+	local before
+	before=$(local_state)
 	run_publish
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"already"* ]]
+	[[ "$output" == *"already on origin"* ]]
+	[ ! -e "$BATS_TEST_TMPDIR/push.log" ]
+	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$other" ]
+	[ "$(jq -r .title <<<"$(created_pr)")" = "feat: update to upstream v1.0.1" ]
+	[ "$(local_state)" = "$before" ]
+}
+
+@test "publish: leaves alone a sync branch with a commit on top" {
+	publish_fixture
+	objects_to_bare
+	local fix before
+	fix=$(bare_commit "$COMMIT^{tree}" "$COMMIT" "fix(sync): resolve the conflict")
+	origin_branch "$fix"
+	before=$(local_state)
+	run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"$BRANCH"*"other content"* ]]
+	only_gh_reads
+	run_publish
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"$BRANCH"*"other content"* ]]
+	only_gh_reads
 	[ "$(git -C "$BARE" rev-parse "refs/heads/$BRANCH")" = "$fix" ]
+	[ ! -e "$BATS_TEST_TMPDIR/push.log" ]
+	[ "$(local_state)" = "$before" ]
+}
+
+@test "publish: leaves alone an unrelated branch with the sync branch name" {
+	publish_fixture
+	origin_branch "$(git -C "$BARE" rev-parse main)"
+	local before
+	before=$(local_state)
+	run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"$BRANCH"*"other content"* ]]
+	only_gh_reads
+	[ ! -e "$BATS_TEST_TMPDIR/push.log" ]
+	[ "$(local_state)" = "$before" ]
+}
+
+@test "publish: a merged PR is reported as merged" {
+	publish_fixture
+	add_pr 3 MERGED "$BRANCH" main
+	run_publish --scheduled
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"#3"*"merged"* ]]
+	[[ "$output" != *"closed"* ]]
 }
 
 @test "publish: scheduled, an older open PR of the series gets one comment per new version, and no PR or push" {
@@ -1076,13 +1209,6 @@ pr_creates() {
 	printf '#!/bin/sh\necho "rejected by hook" >&2\nexit 1\n' >"$BARE/hooks/pre-receive"
 	chmod +x "$BARE/hooks/pre-receive"
 	git -C "$BARE" config core.hooksPath "$BARE/hooks"
-	# a git that logs every push it is asked to do
-	cat >"$BATS_TEST_TMPDIR/bin/git" <<-STUB
-		#!/bin/bash
-		for a in "\$@"; do [ "\$a" != push ] || echo "\$*" >>"$BATS_TEST_TMPDIR/push.log"; done
-		exec $(command -v git) "\$@"
-	STUB
-	chmod +x "$BATS_TEST_TMPDIR/bin/git"
 	run_publish
 	[ "$status" -eq 1 ]
 	[[ "$stderr" == *"ERROR:"*"push"* ]]

@@ -17,8 +17,9 @@ set -euo pipefail
 #   --dry-run    print what would be done, with the PR body; push nothing and change nothing on GitHub
 # Without --scheduled, an open PR for the version, an older open sync PR of the same series, or a
 # branch whose PR was closed is an error; a closed PR alone is not.
-# When the branch exists on origin without any PR, as after a failed run, its PR is opened without
-# pushing. PRs from forks are ignored.
+# When the branch exists on origin without any PR, its PR is opened without pushing only if the tip
+# is this sync unchanged (the PR title and the tree of --commit), as after a failed run; any other
+# branch of that name is someone's work and is left alone. PRs from forks are ignored.
 # The PR links the full report at REPORT_URL, or the workflow run when run in GitHub Actions.
 # Environment: REPORT_URL, UPSTREAM_URL, REPO_ROOT, GH_REPO (default: from origin), GH_TOKEN.
 
@@ -89,6 +90,7 @@ recorded=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print
 [ "$recorded" = "$SHA $VERSION" ] || fail "$MERGE_JSON describes another sync ($recorded), not $SHA for $VERSION"
 
 use_our_github_repo
+check_push_target
 SYNC_BRANCH=$(sync_branch_name "$BRANCH" "$VERSION")
 
 # The full report: given, or the workflow run that has it as an artifact
@@ -108,7 +110,10 @@ remote_ref=$(git ls-remote origin "refs/heads/$SYNC_BRANCH") || fail "cannot lis
 head_prs=$(our_prs --head "$SYNC_BRANCH" --state all) ||
 	fail "gh cannot list the PRs of $SYNC_BRANCH, or the list reached its limit of $GH_LIST_LIMIT"
 open_pr=$(awk -v b="$SYNC_BRANCH" '$3 == b && $2 == "OPEN" { print "#" $1; exit }' <<<"$head_prs")
-closed_pr=$(awk -v b="$SYNC_BRANCH" '$3 == b && $2 != "OPEN" { print "#" $1; exit }' <<<"$head_prs")
+closed_line=$(awk -v b="$SYNC_BRANCH" '$3 == b && $2 != "OPEN" { print "#" $1, $2; exit }' <<<"$head_prs")
+closed_pr=${closed_line%% *}
+closed_how=closed
+[ "${closed_line##* }" != MERGED ] || closed_how=merged
 
 if [ -n "$open_pr" ]; then
 	[ "$SCHEDULED" != true ] || {
@@ -119,12 +124,16 @@ if [ -n "$open_pr" ]; then
 fi
 if [ -n "$closed_pr" ]; then
 	[ "$SCHEDULED" != true ] || {
-		echo "Nothing to do: PR $closed_pr for $VERSION into $BRANCH was closed, so someone decided against it."
+		if [ "$closed_how" = merged ]; then
+			echo "Nothing to do: PR $closed_pr for $VERSION into $BRANCH was merged."
+		else
+			echo "Nothing to do: PR $closed_pr for $VERSION into $BRANCH was closed, so someone decided against it."
+		fi
 		exit 0
 	}
 	[ -z "$remote_ref" ] ||
-		fail "branch $SYNC_BRANCH exists on origin and its PR $closed_pr was closed; delete the branch to publish again"
-	echo "PR $closed_pr for $VERSION was closed; publishing again because this run was started by hand."
+		fail "branch $SYNC_BRANCH exists on origin and its PR $closed_pr was $closed_how; delete the branch to publish again"
+	echo "PR $closed_pr for $VERSION was $closed_how; publishing again because this run was started by hand."
 fi
 
 # An older open sync PR of the same series into the same branch holds this version back
@@ -189,6 +198,33 @@ print("yes" if any(sys.argv[1] in json.loads(line) for line in sys.stdin.read().
 	exit 0
 fi
 
+# A branch without any PR is reused only when it is the unchanged leftover of a failed publish of this
+# sync: its tip has the PR title and the tree of --commit. Anything else is someone's branch.
+REUSE=false
+if [ -n "$remote_ref" ]; then
+	tip=${remote_ref%%[[:space:]]*}
+	[[ $tip =~ ^[0-9a-f]{40,64}$ ]] || fail "unexpected answer from git ls-remote: $remote_ref"
+	tip_json=$(gh api "repos/$GH_REPO/git/commits/$tip") || fail "gh cannot read commit $tip, the tip of $SYNC_BRANCH"
+	tip_info=$(python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(d["tree"]["sha"])
+print((d["message"].splitlines() or [""])[0])
+' <<<"$tip_json") || fail "cannot read commit $tip from gh"
+	tip_tree=$(sed -n 1p <<<"$tip_info")
+	tip_subject=$(sed -n 2p <<<"$tip_info")
+	if [ "$tip_subject" = "$TITLE" ] && [ "$tip_tree" = "$(git rev-parse "$SHA^{tree}")" ]; then
+		REUSE=true
+	else
+		someone="branch $SYNC_BRANCH exists on origin with other content than this sync (its tip $tip is not an unchanged sync commit of $VERSION)"
+		[ "$SCHEDULED" != true ] || {
+			echo "Nothing to do: $someone, so it is left alone."
+			exit 0
+		}
+		fail "$someone; it was left alone. Open its PR by hand, or delete it to publish again"
+	fi
+fi
+
 have_labels=$(label_names) || fail "gh cannot list the labels, or the list reached its limit of $GH_LIST_LIMIT"
 missing=
 for label in $LABELS; do
@@ -199,8 +235,8 @@ if [ "$DRY_RUN" = true ]; then
 	for label in $missing; do
 		echo "Would create the missing label $label, or open the PR without it if that is not allowed"
 	done
-	if [ -n "$remote_ref" ]; then
-		echo "Branch $SYNC_BRANCH is already on origin without a PR; would open its PR without pushing"
+	if [ "$REUSE" = true ]; then
+		echo "Branch $SYNC_BRANCH is already on origin with this sync and no PR; would open its PR without pushing"
 	else
 		echo "Would push $SHA to origin as $SYNC_BRANCH"
 	fi
@@ -221,8 +257,8 @@ $label"
 	fi
 done
 
-if [ -n "$remote_ref" ]; then
-	echo "Branch $SYNC_BRANCH is already on origin, from an earlier run whose PR was not opened; opening its PR without pushing."
+if [ "$REUSE" = true ]; then
+	echo "Branch $SYNC_BRANCH is already on origin with this sync, from an earlier run whose PR was not opened; opening its PR without pushing."
 else
 	# A plain push of a new branch: rejected if the branch appeared in the meantime
 	git push origin "$SHA:refs/heads/$SYNC_BRANCH" ||

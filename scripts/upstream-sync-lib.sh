@@ -45,22 +45,36 @@ github_repo_of_url() {
 	printf '%s/%s\n' "$owner" "$repo"
 }
 
-# Export GH_REPO as owner/repo of origin, so that gh never picks another remote such as upstream.
-# An already set, non-empty GH_REPO must be owner/repo and is kept. Refuses fluent/fluent-bit.
+# Export GH_REPO as owner/repo of origin, so that gh never picks another remote such as upstream,
+# and GH_HOST=github.com with it, so that a GH_HOST set for another server cannot redirect gh.
+# An already set, non-empty GH_REPO must be owner/repo (a trailing .git is dropped) and is kept.
+# Refuses fluent/fluent-bit.
 use_our_github_repo() {
 	local repo url lower
 	if [ -n "${GH_REPO:-}" ]; then
-		[[ $GH_REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "GH_REPO must be owner/repo, not '$GH_REPO'"
-		repo=$GH_REPO
+		repo=${GH_REPO%.git}
+		[[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "GH_REPO must be owner/repo, not '$GH_REPO'"
 	else
 		url=$(git config --get remote.origin.url) || fail "this repository has no origin remote; set GH_REPO to owner/repo"
 		repo=$(github_repo_of_url "$url") ||
 			fail "cannot tell the GitHub repository from the origin URL $url; set GH_REPO to owner/repo"
+		export GH_HOST=github.com
 	fi
 	lower=$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')
 	[ "$lower" != fluent/fluent-bit ] ||
 		fail "the repository is $repo, which is upstream fluent/fluent-bit; run this in a clone of our repository or set GH_REPO"
 	export GH_REPO=$repo
+}
+
+# Fail unless a push to origin goes to the repository that GH_REPO names; a pushurl or
+# pushInsteadOf could send it elsewhere
+check_push_target() {
+	local url repo
+	url=$(git remote get-url --push origin) || fail "cannot read the push URL of origin"
+	repo=$(github_repo_of_url "$url") ||
+		fail "origin pushes to $url, which is not the GitHub repository $GH_REPO; nothing was done"
+	[ "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$GH_REPO" | tr '[:upper:]' '[:lower:]')" ] ||
+		fail "origin pushes to $repo, not to $GH_REPO that gh works on; nothing was done"
 }
 
 # Check that a gh JSON list on stdin is shorter than GH_LIST_LIMIT and print it again
