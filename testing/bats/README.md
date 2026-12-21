@@ -105,16 +105,22 @@ that silently loses one of them fails. Each test fails against a plain
 upstream binary.
 
 - Branding: `--version`, the startup banner and the engine log line name the
-  agent and not upstream Fluent Bit.
+  agent and not upstream Fluent Bit, and `--help` lists the `FLB_ENTERPRISE`
+  build flag.
 - Disabled plugins: every plugin that upstream enables by default and we
   switch off is rejected with `invalid <type> plugin '<name>'`. The lists are
   the registered plugin names, so update them when the defaults in
-  `source/cmake/plugins_options.cmake` change. The private Calyptia plugins
-  cannot be probed that way, so the test checks that their names are not in
-  the binary at all.
+  `source/cmake/plugins_options.cmake` change, together with the `-D...=Off`
+  list in `.github/workflows/call-build-windows-packages.yaml`. The private
+  Calyptia plugins cannot be probed that way, so the test checks that their
+  names are not in the binary at all. The lists hold for the Linux and macOS
+  builds. The Windows build currently ships `geoip2` against our intent,
+  because `source/cmake/windows-setup.cmake` turns it back on, and no bats job
+  runs on Windows today.
 - Our own plugins: the `telemetryforge` input and custom plugins send their
   registration to a second agent instance standing in for the API, and
-  `llm_tag` retags records from the answers of a mock model API.
+  `llm_tag` retags records from the answers of a mock model API. The session
+  store and all other files stay in the test's temporary directory.
 
 Other downstream checks are not repeated here: the exact version, Git commit
 and build metadata (`tests/functional/common/simple.bats` and

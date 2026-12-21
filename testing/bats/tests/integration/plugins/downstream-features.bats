@@ -10,9 +10,10 @@ load "$HELPERS_ROOT/plugin-helpers.bash"
 
 # bats file_tags=integration,plugins,downstream
 
-# Downstream features that an upstream sync must not lose: branding, plugins
-# we disable although upstream enables them, and our own plugins. Every test
-# here fails against a plain upstream Fluent Bit binary.
+# Downstream features that an upstream sync must not lose: branding, the
+# enterprise build marker, plugins we disable although upstream enables them,
+# and our own plugins. Every test here fails against a plain upstream Fluent
+# Bit binary. Everything a test writes stays in its BATS_TEST_TMPDIR.
 #
 # Other downstream checks live elsewhere and are not repeated here:
 # - the exact agent version, the Git commit and the --help build metadata:
@@ -38,8 +39,13 @@ teardown() {
 }
 
 # Plugins that upstream enables by default in cmake/plugins_options.cmake
-# (or CMakeLists.txt for custom calyptia) and that we switch off in every
-# build we ship. Names are the registered plugin names, not the directories.
+# (or CMakeLists.txt for custom calyptia) and that we switch off. Names are
+# the registered plugin names, not the directories. The lists hold for the
+# Linux and macOS builds. The Windows build currently ships geoip2 against
+# our intent: cmake/windows-setup.cmake sets FLB_FILTER_GEOIP2 on, which
+# overrides the -DFLB_FILTER_GEOIP2=Off of the Windows package workflow. No
+# bats job runs on Windows today. Keep these lists and the -D...=Off list in
+# .github/workflows/call-build-windows-packages.yaml in step.
 DISABLED_INPUTS=(
     docker docker_events exec_wasi mqtt netif nginx_metrics serial thermal
 )
@@ -120,6 +126,13 @@ startApiReceiver() {
     refute_output --partial '[fluent bit] version='
 }
 
+@test "downstream: the build is marked as an enterprise build" {
+    # cmake/enterprise.cmake defines FLB_ENTERPRISE; --help lists build flags
+    run "$FLUENT_BIT_BINARY" --help
+    assert_success
+    assert_line --regexp '^ *Build Flags = (.* )?FLB_ENTERPRISE( |$)'
+}
+
 @test "downstream: input plugins we disable are rejected" {
     assertPluginsRejected input "${DISABLED_INPUTS[@]}"
 }
@@ -141,22 +154,36 @@ startApiReceiver() {
     # The last two are private and cannot be probed with -h, but their
     # registered names are string literals that remain in a stripped binary:
     # look for them as whole NUL-terminated strings.
-    run bash -c 'LC_ALL=C tr "\0" "\n" < "$1" | LC_ALL=C grep -cxE "calyptia|calyptia_fleet"' \
-        _ "$FLUENT_BIT_BINARY"
-    assert_output '0'
+    # The dummy input's name, present in every build, is the positive
+    # control, so an unreadable or truncated binary cannot pass.
+    [[ -f "$FLUENT_BIT_BINARY" && -r "$FLUENT_BIT_BINARY" ]] ||
+        fail "cannot read $FLUENT_BIT_BINARY"
+    local counts calyptia control
+    counts=$(LC_ALL=C tr '\0' '\n' < "$FLUENT_BIT_BINARY" |
+        LC_ALL=C awk '/^(calyptia|calyptia_fleet)$/ { c++ } /^dummy$/ { t++ }
+                      END { print c + 0, t + 0 }')
+    read -r calyptia control <<< "$counts"
+    (( control > 0 )) || fail "control string dummy not found in the binary"
+    (( calyptia == 0 )) || fail "found $calyptia Calyptia plugin names in the binary"
 }
 
 @test "downstream: telemetryforge input registers the agent with its API" {
     startApiReceiver
 
     # The receiver answers 201 instead of a GraphQL result, so registration
-    # fails and the agent exits after sending its request
-    run "$FLUENT_BIT_BINARY" -f 1 \
+    # fails and the agent exits after sending its request. The run is bounded
+    # so that a retry loop cannot hold the test until BATS_TEST_TIMEOUT. The
+    # input has no session store by default; one in the temporary directory
+    # covers the store without reading host state.
+    run timeout 20 "$FLUENT_BIT_BINARY" -f 1 \
         -i telemetryforge -p api_url="http://127.0.0.1:$RECV_PORT" \
            -p api_token=downstream-smoke-token \
            -p agent_name=downstream-smoke-input \
+           -p store_path="$BATS_TEST_TMPDIR/session" \
         -o null -m '*'
     assert_output --partial 'registering agent: name=downstream-smoke-input'
+    refute_output --partial 'cannot initialize root path'
+    refute_output --partial 'could not initialize store_path'
 
     waitForOutput 'mutation CreateAgent' 20
     run grep -F '"name"=>"downstream-smoke-input"' "$FB_LOG"
@@ -178,6 +205,7 @@ customs:
     api_token: downstream-smoke-token
     agent_name: downstream-smoke-custom
     label: env=downstream-smoke
+    session_store_path: $BATS_TEST_TMPDIR/session
 pipeline:
   inputs:
     - name: dummy
@@ -186,8 +214,13 @@ pipeline:
       match: "*"
 EOF
 
-    # As above, the agent exits once the receiver rejects the registration
-    run "$FLUENT_BIT_BINARY" -c "$config"
+    # As above, the agent exits once the receiver rejects the registration.
+    # The session store defaults to /var/lib/fluentbit/telemetryforge, where
+    # an installed agent's session would stop the registration: the config
+    # keeps it in the temporary directory.
+    run timeout 20 "$FLUENT_BIT_BINARY" -c "$config"
+    refute_output --partial 'cannot initialize root path'
+    refute_output --partial 'could not initialize store_path'
     assert_output --partial 'forwarded 1 labels to input plugin'
     assert_output --partial 'registering agent: name=downstream-smoke-custom'
 
@@ -273,6 +306,7 @@ pipeline:
     - name: stdout
       match: "*"
 EOF
+    # Runs in the background; waitForOutput bounds the wait to 30 seconds
     startFluentBit -c "$config"
     waitForOutput '\] llm\.matched: .*downstream-smoke disk failure' 30
 
