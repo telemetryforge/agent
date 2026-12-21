@@ -5,6 +5,24 @@ Telemetry Forge Agent maintains a downstream Fluent Bit source tree in
 in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 [testing AGENTS.md](testing/AGENTS.md) when working in those directories.
 
+## Sessions, pull requests and merging
+
+- Every session that will produce a pull request works in its own git
+  worktree, branched from freshly fetched `origin/main` (or the requested
+  release branch). Never prepare a PR in the shared main checkout or in another
+  session's worktree.
+- Parallel sessions must not change the same files. If their changes would
+  overlap, run them one after another or combine them into one session.
+  Sessions that only read may share a checkout.
+- Do not merge a PR until both of these hold for its current head SHA:
+  - The Cubic review has been posted and its findings have been handled:
+    fixed, or answered with a reason.
+  - Every CI check has finished and passed. Pending, cancelled or failed checks
+    block the merge.
+- A new push resets that gate: wait for Cubic and CI again on the new head.
+  Do not use auto-merge to skip the Cubic wait, because auto-merge only waits
+  for required checks.
+
 ## Upgrading upstream Fluent Bit
 
 ### Scope and preparation
