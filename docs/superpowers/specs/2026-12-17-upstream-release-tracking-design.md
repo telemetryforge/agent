@@ -109,7 +109,8 @@ Rules, applied in this order:
 | New upstream file in a directory we deleted entirely | Stays deleted, listed in the report |
 | File we kept, which upstream moved into a directory we deleted entirely | Ours is kept at its old path, listed as unresolved |
 | Other new upstream file | Added |
-| File type differs, such as our `README.md` symlink | Ours is kept, listed in the report |
+| File type that we chose differs, such as our `README.md` symlink | Ours is kept, listed in the report |
+| File type that only upstream changed | Taken for a file we did not change; a conflict, listed as unresolved, for a file whose content we changed |
 | Text conflict | Conflict markers are left in the file, listed as unresolved |
 | File we changed and upstream deleted or renamed, binary conflict, or any other conflict | Ours is kept, listed as unresolved |
 

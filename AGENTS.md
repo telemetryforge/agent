@@ -107,8 +107,9 @@ rules at the top of this file require.
    reads `origin/<branch>`), then
    `scripts/sync-upstream.sh [--branch BRANCH] [--version VERSION]`. Without
    `--version` it takes the newest release of the branch's series, or says that
-   there is nothing to sync. It prints `Worktree:`, `Output:` (a directory with
-   `merge.json`), `Commit:` and the commands below.
+   there is nothing to sync. It prints `Base:` (the commit of `origin/<branch>`
+   that it read, with its date, so that a stale fetch shows), `Worktree:`,
+   `Output:` (a directory with `merge.json`), `Commit:` and the commands below.
 2. The sync commit is titled `feat: update to upstream <version>`, has one parent
    and `Upstream-From:` and `Upstream-To:` trailers, and updates
    `source/oss_version.txt`. Its hash is the `commit` field of `merge.json` in
@@ -118,8 +119,8 @@ rules at the top of this file require.
    in the repository root, with one line per item: `conflict:` for an
    unresolved conflict and `untested:` for a changed area without a test.
    Conflicted files keep their conflict markers, or keep our version, as the
-   report says. Files that the sync kept deleted, or kept in our file type, are
-   listed in `merge.json`, the report and the PR body. Resolve each item in later
+   report says. Files that the sync kept deleted, or kept in the file type that
+   we chose, are listed in `merge.json`, the report and the PR body. Resolve each item in later
    commits on the sync worktree's branch. Remove its line when it is dealt with,
    explain the decision in the commit message (including a decision to keep our
    version or to add no test), and delete the file when it is empty.
@@ -129,7 +130,10 @@ rules at the top of this file require.
    remain, if `source/oss_version.txt` is not the target, and if an upstream
    change to a file we had not modified, a deletion or a new file is missing.
    It only warns when a later commit differs from the merge result, as that
-   may have dropped a change.
+   may have dropped a change. A conflicted file whose real content has lines
+   that start with `<<<<<<< ` or `>>>>>>> ` cannot pass `verify`, which cannot
+   tell them from conflict markers: say so in the PR, as the check stays red
+   while such a line is in the file.
 5. Optionally review it with Claude Code, read-only and with your own login:
    `<first worktree>/scripts/review-upstream-sync.sh --worktree <sync worktree> --output <directory outside the worktree>`.
    It writes `review.md` there. The review is a starting point, not a decision.
@@ -140,7 +144,8 @@ rules at the top of this file require.
    force, and opens a draft PR labelled `upstream-sync` and `build-packages`
    that lists the work left. It does not push later commits. It refuses a branch
    of that name on origin that is not this sync unchanged, so do not push the
-   branch by hand before publishing.
+   branch by hand before publishing. Such a branch without a PR also makes the
+   scheduled run fail, until its PR is opened by hand or the branch is deleted.
 7. Push later commits, made before or after publishing, with a plain
    `git -C <sync worktree> push origin sync/upstream-<branch>-<version>`, never
    forced. After publishing they go up as a fast-forward. The automation never
@@ -152,7 +157,23 @@ rules at the top of this file require.
 9. Merge it like any other PR, after the merge gate at the top of this file.
    Squash merging is fine: the baseline is recorded in `source/oss_version.txt`,
    and the `Upstream-From` and `Upstream-To` trailers are only read from the
-   history of the sync PR's own head.
+   history of the sync PR's own head. The squash commit's title gets ` (#N)`,
+   so it is not taken for a sync commit later.
+
+A sync PR that the workflow opened is continued the same way, from step 3.
+In the first worktree, `git fetch origin sync/upstream-<branch>-<version>`, then
+add a worktree for it, made as the rules at the top of this file say:
+`git worktree add <directory> -b sync/upstream-<branch>-<version> origin/sync/upstream-<branch>-<version>`.
+Resolve the items in that worktree, verify and push as in steps 4 and 7. The
+report is an artifact of the workflow run that the PR links; to write it
+locally, run
+`python3 <first worktree>/scripts/upstream_sync.py areas --repo <sync worktree> --commit <sync commit> --output <directory>`.
+
+If a patch release sync of `main` is merged while a PR that moves `main` to a
+new series is open, the series change no longer starts from the baseline of
+`main`. Close that PR and run the sync for the new series again with
+`scripts/sync-upstream.sh --branch main --version <V>`, carrying over the
+resolutions of the closed PR.
 
 ### Moving `main` to a new series
 
@@ -170,9 +191,11 @@ or the baseline first.
 - Preserve downstream branding, custom plugins, hardening, package naming and
   build settings. Do not replace `source/` wholesale with an upstream checkout.
   A sync keeps our agent version lines in `CMakeLists.txt`, keeps files we
-  deleted deleted and keeps our file type where it differs (such as our
-  `README.md` symlink). Each of these is listed in the report: check that the
-  result is intended.
+  deleted deleted and keeps a file type that we chose where upstream's differs
+  (such as our `README.md` symlink). Each of these is listed in the report:
+  check that the result is intended. When only upstream changed a file's type,
+  the sync takes it for a file we did not change, and lists a conflict for a
+  file whose content we changed.
 - Review packaging, version and workflow changes individually; do not blindly
   import upstream versions of downstream configuration.
 - Keep vendored libraries under `source/lib` aligned with the selected upstream
@@ -186,8 +209,9 @@ or the baseline first.
   upstream change it covers. A test for behaviour that must not change also runs
   against the agent from before the sync and must pass on both. A test for a fix
   or a new feature must fail on the agent from before the sync, where that can be
-  run. Keep new upstream tests and make them run in our builds, or list the
-  reason in the report. Downstream features (branding, disabled plugins,
+  run. Keep new upstream tests and make them run in our builds. Record any that
+  cannot run, with the reason, in the commit message that deals with its area
+  (the one that removes the area's todo line, if it has one) and in the PR. Downstream features (branding, disabled plugins,
   hardening defaults and our own plugins) always need a passing test. See
   [testing/bats/README.md](testing/bats/README.md).
 - For every additional backport, record its full upstream commit SHA, commit

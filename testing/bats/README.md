@@ -145,7 +145,9 @@ C-level behaviour goes in the internal or runtime tests instead.
 - A test for a fix or a new feature must fail on the agent from before the
   sync, where that can be run.
 - Tests that upstream added or changed in the same range are kept and must run
-  in our builds. The sync report lists any that cannot run, with the reason.
+  in our builds. Record any that cannot run, with the reason, in the commit
+  message that deals with its area (the one that removes the area's todo line,
+  if it has one) and in the PR. The sync report does not list them.
 - Downstream features (branding, disabled plugins, hardening defaults and our
   own plugins) always need a passing test, whatever upstream changed.
 
