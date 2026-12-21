@@ -83,6 +83,17 @@ with the binary under test (`FLUENT_BIT_BINARY`):
   the upstream v4.2.8 to v5.1.5 sync, tagged `upgrade` in addition to
   `plugins`.
 
+Run them against a locally built binary:
+
+```bash
+FLUENT_BIT_BINARY=../../source/build/bin/fluent-bit \
+./run-bats.sh --filter-tags plugins --recursive ./tests
+```
+
+To run only the upgrade tests, use `--filter-tags upgrade` instead.
+These tests only need the binary and `curl`; they bind ports in the
+42000-62000 range on localhost.
+
 #### Upgrade tests (`upgrade-<version>.bats`)
 
 Every upstream sync adds tests for the areas it changes, in
@@ -106,23 +117,6 @@ The sync report lists each changed area with its upstream tests and the agent
 tests that use it. An area with neither is a line in `upstream-sync-todo.txt`
 until a test is added or the reason for none is recorded. The process is in
 [AGENTS.md](../../AGENTS.md#upgrading-upstream-fluent-bit).
-
-Run only the upgrade tests against a locally built binary:
-
-```bash
-FLUENT_BIT_BINARY=../../source/build/bin/fluent-bit \
-./run-bats.sh --filter-tags upgrade --recursive ./tests
-```
-
-Run them against a locally built binary:
-
-```bash
-FLUENT_BIT_BINARY=../../source/build/bin/fluent-bit \
-./run-bats.sh --filter-tags plugins --recursive ./tests
-```
-
-These tests only need the binary and `curl`; they bind ports in the
-42000-62000 range on localhost.
 
 ### Container integration tests (`run-container-integration-tests.sh`)
 

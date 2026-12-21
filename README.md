@@ -33,6 +33,8 @@ It also has built-in functionality for:
 | **[25.10](https://github.com/orgs/telemetryforge/projects/3)** | Oct 2025 | LTS | Oct 2027 | 🟢 Active | `release/25.10-lts` | 4.0 |
 | 25.07 | Jul 2025 | Regular | Jan 2026 | 🔴 EOL | | |
 
+Version 26.10 will follow the 4.2 series on its own branch, `release/26.10-lts`, which does not exist yet. `main` currently follows 5.1.
+
 Main releases follow a date-based format with `Year.Month.Week` forming the version.
 Once it transitions to an LTS release then we maintain the major and minor versions from then on, only incrementing the patch version.
 

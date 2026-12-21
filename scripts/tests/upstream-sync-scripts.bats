@@ -80,6 +80,53 @@ refs() {
 	[[ "$output" == *"publish-upstream-sync.sh"* ]]
 }
 
+# The commands that the script prints, in the order of the procedure, with this run's values
+@test "prints complete verify, review, publish and push commands, in order, that run as printed" {
+	publish_fixture
+	run_sync
+	[ "$status" -eq 0 ]
+	local out_dir
+	out_dir=$(sed -n 's/^Output: *//p' <<<"$output")
+	[ "$(jq -r .commit "$out_dir/merge.json")" = "$COMMIT" ]
+	local verify review dry publish push
+	verify=$(grep -n 'upstream_sync.py verify' <<<"$output" | cut -d: -f1 | head -n1)
+	review=$(grep -n 'review-upstream-sync.sh' <<<"$output" | cut -d: -f1 | head -n1)
+	dry=$(grep -n 'publish-upstream-sync.sh.*--dry-run' <<<"$output" | cut -d: -f1 | head -n1)
+	publish=$(grep -n 'publish-upstream-sync.sh' <<<"$output" | grep -v -e '--dry-run' | cut -d: -f1 | head -n1)
+	push=$(grep -n 'git .*push origin' <<<"$output" | cut -d: -f1 | head -n1)
+	[ -n "$verify" ] && [ -n "$review" ] && [ -n "$dry" ] && [ -n "$publish" ] && [ -n "$push" ]
+	[ "$verify" -lt "$review" ] && [ "$review" -lt "$dry" ] && [ "$dry" -lt "$publish" ] && [ "$publish" -lt "$push" ]
+	local line
+	line=$(grep 'publish-upstream-sync.sh.*--dry-run' <<<"$output" | head -n1)
+	[[ "$line" == *"--branch main"* ]]
+	[[ "$line" == *"--version v1.0.1"* ]]
+	[[ "$line" == *"--commit $COMMIT"* ]]
+	[[ "$line" == *"--output"* ]]
+	# the printed publish line runs as printed
+	cd "$DOWN"
+	REPO_ROOT=$DOWN run --separate-stderr bash -c "$line"
+	echo "status: $status"
+	echo "stdout: $output"
+	echo "stderr: $stderr"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Dry run"* ]]
+	[ -z "$(git -C "$BARE" for-each-ref "refs/heads/$BRANCH")" ]
+}
+
+@test "prints a path with a space so that it can be pasted" {
+	publish_fixture
+	run_sync --worktree "$BATS_TEST_TMPDIR/a worktree"
+	[ "$status" -eq 0 ]
+	local line
+	line=$(grep 'upstream_sync.py verify' <<<"$output" | head -n1)
+	cd "$DOWN"
+	run --separate-stderr bash -c "$line"
+	echo "stdout: $output"
+	echo "stderr: $stderr"
+	[[ "$stderr" != *"unrecognized"* ]]
+	[[ "$output$stderr" == *"upstream-sync-todo.txt"* ]]
+}
+
 @test "prints the output directory, a new temporary one by default" {
 	sync_fixture
 	upstream_clean_release

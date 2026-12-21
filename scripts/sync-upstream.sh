@@ -146,13 +146,24 @@ else
 fi
 echo
 
-echo "Next, in the new worktree:"
-echo "  cd '$WORKTREE'"
+# The commands of the procedure in AGENTS.md, complete and with this run's values. They name the scripts
+# of this checkout by path, because the sync branch may not have them. Quoted so that they can be pasted.
+q() { printf '%q' "$1"; }
+echo "Commit:   $COMMIT"
+echo
+echo "Next:"
 if [ "$left" = true ]; then
-	echo "  # resolve each conflict listed above in source/, and add a test for each untested area"
-	echo "  # remove each finished line from upstream-sync-todo.txt, and delete the file when it is empty"
-	echo "  git add -A && git commit -s -m 'fix(sync): resolve the upstream $VERSION sync'"
+	echo "  # 1. resolve each conflict listed above in the worktree, and add a test for each untested area."
+	echo "  #    Remove each finished line from upstream-sync-todo.txt, explain the decision in the commit"
+	echo "  #    message, and delete the file when it is empty. Commit in $(q "$WORKTREE")."
 fi
-echo "  python3 '$SYNC_PY' verify"
-echo "  '$SCRIPT_DIR/review-upstream-sync.sh'"
-echo "  '$SCRIPT_DIR/publish-upstream-sync.sh'"
+echo "  # check that the sync is complete (needs network access to the upstream repository)"
+echo "  python3 $(q "$SYNC_PY") verify --repo $(q "$WORKTREE")"
+echo "  # optional: review it with Claude Code, read-only, with your own login"
+echo "  $(q "$SCRIPT_DIR/review-upstream-sync.sh") --worktree $(q "$WORKTREE") --output $(q "$OUTPUT/review")"
+echo "  # publish: first as a dry run, then for real (needs a GitHub login and permission to push)"
+publish="$(q "$SCRIPT_DIR/publish-upstream-sync.sh") --branch $(q "$BRANCH") --version $(q "$VERSION") --commit $(q "$COMMIT") --output $(q "$OUTPUT")"
+echo "  $publish --dry-run"
+echo "  $publish"
+echo "  # later commits of the sync branch go up with a plain push, never forced"
+echo "  git -C $(q "$WORKTREE") push origin $(q "$SYNC_BRANCH")"

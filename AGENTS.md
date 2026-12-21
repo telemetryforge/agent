@@ -89,37 +89,70 @@ in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 
 ### Doing a sync
 
-1. `git fetch origin`, then
+Two worktrees are involved. Run `sync-upstream.sh` from an up to date worktree
+of `main`, made as the rules at the top of this file say. It has the scripts and
+`upstream-tracking.json`. The script creates a second worktree, for the sync
+branch `sync/upstream-<branch with / as ->-<version>`. That one is based on the
+target branch, so on an LTS branch it may not contain the scripts at all. Run
+`verify`, the review and publish with the scripts of the first worktree, by
+absolute path, against the sync worktree. The script prints these commands in
+full at the end of its run, with this run's values.
+
+`check`, `verify`, the review and `sync-upstream.sh` need network access to the
+upstream repository (`UPSTREAM_URL`). Only publishing and the issue script need a
+GitHub login. Committing and pushing still need the explicit permission that the
+rules at the top of this file require.
+
+1. In the first worktree, `git fetch origin` (the script does not fetch, and
+   reads `origin/<branch>`), then
    `scripts/sync-upstream.sh [--branch BRANCH] [--version VERSION]`. Without
    `--version` it takes the newest release of the branch's series, or says that
-   there is nothing to sync.
+   there is nothing to sync. It prints `Worktree:`, `Output:` (a directory with
+   `merge.json`), `Commit:` and the commands below.
 2. The sync commit is titled `feat: update to upstream <version>`, has one parent
    and `Upstream-From:` and `Upstream-To:` trailers, and updates
-   `source/oss_version.txt`. Do not amend or rewrite it: `verify` finds the sync
+   `source/oss_version.txt`. Its hash is the `commit` field of `merge.json` in
+   the output directory. Do not amend or rewrite it: `verify` finds the sync
    through these trailers and compares the result with its parent.
 3. If anything needs a decision, the commit contains `upstream-sync-todo.txt`
    in the repository root, with one line per item: `conflict:` for an
    unresolved conflict and `untested:` for a changed area without a test.
    Conflicted files keep their conflict markers, or keep our version, as the
-   report says. Resolve each item in later commits on the sync branch. Remove its
-   line when it is dealt with, explain the decision in the commit message
-   (including a decision to keep our version or to add no test), and delete the
-   file when it is empty.
-4. Run `python3 scripts/upstream_sync.py verify` in the worktree whenever you
-   like. It fails while `upstream-sync-todo.txt` exists or conflict markers
+   report says. Files that the sync kept deleted, or kept in our file type, are
+   listed in `merge.json`, the report and the PR body. Resolve each item in later
+   commits on the sync worktree's branch. Remove its line when it is dealt with,
+   explain the decision in the commit message (including a decision to keep our
+   version or to add no test), and delete the file when it is empty.
+4. Check the sync whenever you like:
+   `python3 <first worktree>/scripts/upstream_sync.py verify --repo <sync worktree>`.
+   It fails while `upstream-sync-todo.txt` exists or conflict markers
    remain, if `source/oss_version.txt` is not the target, and if an upstream
    change to a file we had not modified, a deletion or a new file is missing.
    It only warns when a later commit differs from the merge result, as that
    may have dropped a change.
-5. Optionally run `scripts/review-upstream-sync.sh --output DIR` on the
-   worktree. The review is a starting point, not a decision.
-6. When asked to publish, run `scripts/publish-upstream-sync.sh` (try
-   `--dry-run` first). PRs are always drafts, labelled `upstream-sync` and
-   `build-packages`. Mark the PR ready only after review: Cubic reviews it then,
-   using [cubic.yaml](cubic.yaml), and its findings are handled as for any other
-   PR. The `PR - Upstream sync complete` check runs `verify` on every push to a
-   sync branch. It is not a required check yet.
-7. The automation never pushes to a sync branch after creating it.
+5. Optionally review it with Claude Code, read-only and with your own login:
+   `<first worktree>/scripts/review-upstream-sync.sh --worktree <sync worktree> --output <directory outside the worktree>`.
+   It writes `review.md` there. The review is a starting point, not a decision.
+6. Publish, when asked to. First a dry run, which pushes nothing and changes
+   nothing on GitHub, then the same command without `--dry-run`:
+   `<first worktree>/scripts/publish-upstream-sync.sh --branch <branch> --version <vX.Y.Z> --commit <commit from merge.json> --output <Output: directory> --dry-run`.
+   It pushes exactly the sync commit to a new `sync/upstream-...` branch, without
+   force, and opens a draft PR labelled `upstream-sync` and `build-packages`
+   that lists the work left. It does not push later commits. It refuses a branch
+   of that name on origin that is not this sync unchanged, so do not push the
+   branch by hand before publishing.
+7. Push later commits, made before or after publishing, with a plain
+   `git -C <sync worktree> push origin sync/upstream-<branch>-<version>`, never
+   forced. After publishing they go up as a fast-forward. The automation never
+   pushes to a sync branch after creating it.
+8. When `verify` passes, locally and in the `PR - Upstream sync complete` check
+   (it runs on every push to a sync branch, and is not a required check yet),
+   mark the PR ready. Cubic reviews it then, using [cubic.yaml](cubic.yaml), and
+   its findings are handled as for any other PR.
+9. Merge it like any other PR, after the merge gate at the top of this file.
+   Squash merging is fine: the baseline is recorded in `source/oss_version.txt`,
+   and the `Upstream-From` and `Upstream-To` trailers are only read from the
+   history of the sync PR's own head.
 
 ### Moving `main` to a new series
 
