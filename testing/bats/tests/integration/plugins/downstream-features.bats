@@ -26,6 +26,16 @@ load "$HELPERS_ROOT/plugin-helpers.bash"
 #   log_sampling processors: processors.bats; git_config:
 #   tests/functional/plugins/git_config
 
+# The registration tests bound their run with timeout, which stock macOS lacks
+requireTimeout() {
+    command -v timeout &>/dev/null || skip "timeout is not installed (on macOS it comes with coreutils)"
+}
+
+# Fail when the last bounded run was stopped by timeout instead of exiting
+refuteTimedOut() {
+    [[ "$status" -ne 124 ]] || fail "fluent-bit did not exit within 20 seconds and was stopped by timeout"
+}
+
 teardown() {
     if [[ -n "${SKIP_TEARDOWN:-}" ]]; then
         echo "Skipping teardown"
@@ -168,6 +178,7 @@ startApiReceiver() {
 }
 
 @test "downstream: telemetryforge input registers the agent with its API" {
+    requireTimeout
     startApiReceiver
 
     # The receiver answers 201 instead of a GraphQL result, so registration
@@ -181,6 +192,7 @@ startApiReceiver() {
            -p agent_name=downstream-smoke-input \
            -p store_path="$BATS_TEST_TMPDIR/session" \
         -o null -m '*'
+    refuteTimedOut
     assert_output --partial 'registering agent: name=downstream-smoke-input'
     refute_output --partial 'cannot initialize root path'
     refute_output --partial 'could not initialize store_path'
@@ -196,6 +208,7 @@ startApiReceiver() {
 }
 
 @test "downstream: telemetryforge custom plugin registers the agent and forwards labels" {
+    requireTimeout
     startApiReceiver
     local config="$BATS_TEST_TMPDIR/custom-telemetryforge.yaml"
     cat > "$config" <<EOF
@@ -219,6 +232,7 @@ EOF
     # an installed agent's session would stop the registration: the config
     # keeps it in the temporary directory.
     run timeout 20 "$FLUENT_BIT_BINARY" -c "$config"
+    refuteTimedOut
     refute_output --partial 'cannot initialize root path'
     refute_output --partial 'could not initialize store_path'
     assert_output --partial 'forwarded 1 labels to input plugin'
