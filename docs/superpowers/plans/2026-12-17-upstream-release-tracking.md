@@ -176,9 +176,9 @@ It finds the newest commit in the first-parent history of `--head` that has an `
 Area rules:
 
 - `plugins/<name>/...` is area `<name>`. `src/` and `include/fluent-bit/` files are grouped by file name without `flb_` and extension, or by directory below `src/`.
-- Listed but needing no test: `.github`, `lib`, `documentation`, `examples`, `packaging`, `dockerfiles`, `benchmarks`, `tests`, Markdown files, and plugins whose `FLB_<NAME>` option is missing or `OFF` in the merged `cmake/plugins_options.cmake`.
-- An upstream test covers an area when a file changed under `tests/` has the area name in its path.
-- An agent test covers a plugin when a file in `testing/bats`, or a test that only we have in `source/tests`, contains the full name (`in_tail`) or uses its short name after `-i`, `-o`, `-F` or `name:`. For a core area it must contain the area name as a whole word.
+- Listed but needing no test: `.github`, `lib`, `documentation`, `examples`, `packaging`, `dockerfiles`, `benchmarks`, `tests`, Markdown files, and plugins whose `FLB_<NAME>` option is explicitly `OFF` in the merged `cmake/plugins_options.cmake` and is not turned on by a platform setup file. A missing option, or a default that is not a literal, needs a test. The root `CMakeLists.txt` needs none when upstream changed only the version lines.
+- An upstream test covers an area when a file changed under `tests/` is a test source (`.c`, `.py`, `.sh`, `.bats`), is not under a `data` directory, and has the area name as a whole path component or file name without its extension.
+- An agent test covers a plugin when a file in `testing/bats`, or a test that only we have in `source/tests`, contains the full name (`in_tail`) or uses its short name after the option of its own kind (`-i` for `in_`, `-o` for `out_`, `-F` for `filter_`), or after `name:` or a classic `Name` line inside a section of its own kind. For a core area it must contain the area name as a whole word. `testing/bats/lib` and `testing/bats/helpers` are not tests.
 - New options are the names in added lines matching `FLB_CONFIG_MAP_[A-Z_]+, "<name>"`.
 
 `report.md` has these sections: Summary, Conflicts, Kept deleted, Areas (commits, new options, upstream tests, agent tests), No test needed.
