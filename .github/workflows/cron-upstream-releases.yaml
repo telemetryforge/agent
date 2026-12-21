@@ -1,0 +1,154 @@
+name: Sync upstream Fluent Bit releases
+on:
+  # The daily schedule is added when the upstream sync is rolled out
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: The tracked branch to sync, as listed in upstream-tracking.json
+        required: false
+        default: main
+        type: string
+      version:
+        description: The upstream release to sync to, vX.Y.Z. Empty means the newest release of the series of the branch
+        required: false
+        default: ""
+        type: string
+      dry-run:
+        description: Produce the report without creating a PR or updating the issue
+        required: false
+        default: true
+        type: boolean
+
+env:
+  # Set once from repo variable or override here for testing
+  STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  # Processes upstream content, so it has no secrets and cannot write: it hands the sync commit to
+  # the publish job as a git bundle, which that job checks before using it
+  merge:
+    name: Check and merge
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.merge.outputs.version }}
+      commit: ${{ steps.merge.outputs.commit }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The sync needs origin/<branch> of every tracked branch with its history
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check and merge the upstream release
+        id: merge
+        run: ./scripts/ci-upstream-sync.sh merge --branch "$BRANCH" --version "$VERSION" --output "$OUTPUT"
+        shell: bash
+        env:
+          BRANCH: ${{ inputs.branch || 'main' }}
+          VERSION: ${{ inputs.version }}
+          OUTPUT: ${{ runner.temp }}/upstream-sync
+          # Read-only; it only raises the rate limit of the release API of fluent/fluent-bit
+          GH_TOKEN: ${{ github.token }}
+          # The identity of the sync commit
+          GIT_AUTHOR_NAME: Telemetry Forge CI
+          GIT_AUTHOR_EMAIL: ci@telemetryforge.io
+          GIT_COMMITTER_NAME: Telemetry Forge CI
+          GIT_COMMITTER_EMAIL: ci@telemetryforge.io
+
+      - name: Upload the report and the bundle
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-sync
+          path: ${{ runner.temp }}/upstream-sync/
+          if-no-files-found: warn
+
+  publish:
+    name: Publish
+    needs: merge
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry-run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # to get the CI token from GCP
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      # The CI token, as in cron-lts-update-branches.yaml: a PR opened with the GITHUB_TOKEN would not
+      # start the PR workflows
+      - name: Authenticate with GCP
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: "projects/841522437311/locations/global/workloadIdentityPools/github-actions/providers/github-actions"
+          service_account: "terraform-infra@infrastructure-464010.iam.gserviceaccount.com"
+          create_credentials_file: true
+          export_environment_variables: true
+
+      - id: get-secrets
+        name: Get secrets from GCP Secret Manager
+        uses: "google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262" # v3.0.0
+        with:
+          secrets: |-
+            github-pat:projects/626836145334/secrets/GITHUB_CI_PAT
+
+      # After the secrets: checkout replaces the credentials file of the GCP step, and keeps the CI
+      # token for the push of the sync branch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.get-secrets.outputs.github-pat }}
+          # The push of the sync branch needs it; this job uploads nothing
+          persist-credentials: true
+
+      - name: Download the report and the bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-sync
+          path: ${{ runner.temp }}/upstream-sync
+
+      # The artifact comes from a job that processed upstream content: only the commit of the bundle
+      # is used, after its checks, and the other files are read as data
+      - name: Check the sync commit of the bundle
+        if: ${{ needs.merge.outputs.version != '' }}
+        run: ./scripts/ci-upstream-sync.sh receive --bundle "$OUTPUT/sync.bundle" --branch "$BRANCH" --version "$VERSION" --commit "$COMMIT"
+        shell: bash
+        env:
+          BRANCH: ${{ inputs.branch || 'main' }}
+          VERSION: ${{ needs.merge.outputs.version }}
+          COMMIT: ${{ needs.merge.outputs.commit }}
+          OUTPUT: ${{ runner.temp }}/upstream-sync
+
+      - name: Publish the sync PR
+        if: ${{ needs.merge.outputs.version != '' }}
+        run: ./scripts/publish-upstream-sync.sh --branch "$BRANCH" --version "$VERSION" --commit "$COMMIT" --output "$OUTPUT" --scheduled
+        shell: bash
+        env:
+          BRANCH: ${{ inputs.branch || 'main' }}
+          VERSION: ${{ needs.merge.outputs.version }}
+          COMMIT: ${{ needs.merge.outputs.commit }}
+          OUTPUT: ${{ runner.temp }}/upstream-sync
+          GH_TOKEN: ${{ steps.get-secrets.outputs.github-pat }}
+
+      - name: Update the issue about newer upstream series
+        run: ./scripts/upstream-series-issue.sh --check "$OUTPUT/check-all.json"
+        shell: bash
+        env:
+          OUTPUT: ${{ runner.temp }}/upstream-sync
+          GH_TOKEN: ${{ steps.get-secrets.outputs.github-pat }}

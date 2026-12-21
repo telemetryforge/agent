@@ -120,6 +120,19 @@ The `tests-complete` jobs aggregate the jobs they need with `re-actors/alls-gree
 - `pr-container-build.yaml` reports `PR - All container tests complete` and `pr-package-build.yaml` reports `PR - Package tests complete`. These act as branch-protection status checks; do not rename them unless branch protection rules are updated accordingly.
 - `build.yaml` reports `All tests complete`, which `cron-auto-release.yaml` looks up by name (`JOB: "All tests complete"`) to find the last good commit. If you rename it, update `cron-auto-release.yaml` too.
 
+### Upstream sync workflows
+
+`cron-upstream-releases.yaml` and `pr-upstream-sync.yaml` only call scripts: the logic is in `scripts/ci-upstream-sync.sh`, `scripts/upstream_sync.py`, `scripts/publish-upstream-sync.sh` and `scripts/upstream-series-issue.sh`, tested in `scripts/tests/upstream-sync-scripts.bats`. Put new logic there, not in `run:`.
+
+- **Job split in `cron-upstream-releases.yaml`:** the `merge` job processes upstream content, so it keeps `contents: read` and gets no secrets (only the read-only `GITHUB_TOKEN`, for the release API rate limit). It hands the sync commit over as a git bundle in the `upstream-sync` artifact. The `publish` job must keep treating that artifact as untrusted: `ci-upstream-sync.sh receive` checks the bundle before anything uses it, and only its commit is used. Do not run commands or paths taken from the artifact.
+- **CI token:** `publish` gets `GITHUB_CI_PAT` from GCP as `cron-lts-update-branches.yaml` does, before its checkout, so that the push and the PR use it. A PR opened with the `GITHUB_TOKEN` would not start the PR workflows.
+- **Inputs:** `github.head_ref`, inputs and job outputs reach scripts through `env:`, never inside `run:`.
+- **Dry run:** the default. `merge` still runs fully and writes the job summary; `publish` is skipped.
+- **Schedule:** none yet. The daily schedule is added when the sync is rolled out; a scheduled run has no inputs, so `branch` falls back to `main` and `dry-run` counts as false.
+- **`PR - Upstream sync complete`** is meant as a required check on each tracked branch. Do not rename it unless branch protection is updated. The job must run for every PR and pass for those that are not a sync: never skip it with a workflow `paths` filter or a job `if`, because a skipped required check blocks the PR. Decide in the steps, as now.
+- **Verification from the base branch:** `pr-upstream-sync.yaml` runs the scripts of the base branch (checked out to `base/`) on the head commit of the PR (checked out with full history to `pr/`), so a sync PR cannot change the script that checks it. It stays on `pull_request` with a read-only token and no secrets; do not move it to `pull_request_target`. The workflow file itself still comes from the PR, so review changes to it in a sync PR.
+- **Branches:** both workflows and their scripts must exist on a branch before its PRs are checked or synced, so add them to the LTS branches before their first sync.
+
 ### `pr-lint-packages.yaml` self-reference
 
 This workflow has a `paths` filter that includes its own filename:

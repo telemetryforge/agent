@@ -27,6 +27,8 @@ This directory contains the GitHub Actions workflows and reusable actions for th
     - [Update Version on Release](#update-version-on-release)
     - [Regenerate Release Checksums](#regenerate-release-checksums)
     - [LTS Branch Updates](#lts-branch-updates)
+    - [Upstream Release Sync](#upstream-release-sync)
+    - [PR Upstream Sync Check](#pr-upstream-sync-check)
   - [Reusable Workflows](#reusable-workflows)
     - [Get Build Metadata](#get-build-metadata)
     - [Get Image Base Names](#get-image-base-names)
@@ -50,6 +52,7 @@ This directory contains the GitHub Actions workflows and reusable actions for th
     - [Auto Release Flow](#auto-release-flow)
     - [Test Container Flow](#test-container-flow)
     - [Version Update Flow](#version-update-flow)
+    - [Upstream Release Sync Flow](#upstream-release-sync-flow)
   - [Configuration Files](#configuration-files)
     - [build-config.json](#build-configjson)
     - [Environment Variables](#environment-variables)
@@ -509,6 +512,56 @@ reduce runner disk usage while retaining debugging information.
 - Removes workflows and scripts that `main` has removed or renamed
 - Dry-run support for testing
 - Scheduled updates reduce churn from frequent dependency and workflow-action updates
+
+### Upstream Release Sync
+
+**File:** [`.github/workflows/cron-upstream-releases.yaml`](./cron-upstream-releases.yaml)
+
+**Triggers:**
+
+- Manual workflow dispatch. A daily schedule is added when the upstream sync is rolled out
+
+**Inputs:**
+
+- `branch` - A branch tracked in `upstream-tracking.json`. Default: `main`
+- `version` - The upstream release to sync to, `vX.Y.Z`. Empty means the newest release of the series of the branch, as `upstream_sync.py check` reports it. Only `main` may move to a later series
+- `dry-run` - Produce the report without creating a PR or updating the issue. Default: `true`
+
+**Purpose:** Merges the newest upstream Fluent Bit release of the series that a branch follows and opens a draft PR for review. Also keeps the one issue about newer upstream series up to date.
+
+**Jobs:**
+
+1. **merge** - Runs `scripts/ci-upstream-sync.sh merge`: checks every tracked branch, then merges the release into the branch as a commit object and writes its report. Uploads the `upstream-sync` artifact: the check result, `merge.json`, `areas.json`, `report.md` and `sync.bundle`, a git bundle of the sync commit that needs its parent. Has `contents: read` and no secrets, because it processes upstream content. Writes the check result and the report to the job summary
+2. **publish** - Skipped for a dry run. Gets the CI token as `cron-lts-update-branches.yaml` does, checks the bundle with `scripts/ci-upstream-sync.sh receive`, then runs `scripts/publish-upstream-sync.sh --scheduled` and `scripts/upstream-series-issue.sh`
+
+**Key Features:**
+
+- The same scripts run locally: `scripts/sync-upstream.sh` does the whole sync in a new worktree
+- The publish job uses nothing from the artifact as a command or path. It only takes the commit of the bundle, after checking that the bundle has one head, a commit titled `feat: update to upstream <version>` whose only parent is the tip of the branch on origin now
+- Without a newer release the run ends successfully and only updates the issue
+- PRs are drafts on `sync/upstream-<branch with / as ->-<version>`, labelled `upstream-sync` and `build-packages`. An existing branch or PR for the version, open or closed, or an older open sync PR of the same series, means no new PR
+- One concurrency group without cancelling, so runs never overlap
+
+### PR Upstream Sync Check
+
+**File:** [`.github/workflows/pr-upstream-sync.yaml`](./pr-upstream-sync.yaml)
+
+**Triggers:**
+
+- Pull requests (opened, synchronize, reopened)
+
+**Purpose:** Checks that an upstream sync PR is complete: no conflict markers or todo file are left, and the merged upstream changes are all there.
+
+**Jobs:**
+
+1. **upstream-sync-complete** - Reports the `PR - Upstream sync complete` check. For a PR whose branch starts with `sync/upstream-` it runs `scripts/ci-upstream-sync.sh verify-pr`, which runs `upstream_sync.py verify` on the head of the PR. Every other PR passes at once
+
+**Key Features:**
+
+- Meant as a required check on each tracked branch, so the job always runs and decides in its steps. Skipping the job would leave a required check without a result
+- The scripts come from the base branch, checked out separately, so a PR cannot change the check it is verified with
+- Checks out the head commit of the PR with its full history, not the merge commit that `pull_request` uses by default
+- Uses `pull_request` with a read-only token and no secrets, so PRs from forks get the same check safely
 
 ## Reusable Workflows
 
@@ -1230,6 +1283,40 @@ sequenceDiagram
     Update->>GH: Enable auto-merge
     GH->>GH: CI checks pass
     GH->>GH: Auto-merge PR
+  end
+```
+
+### Upstream Release Sync Flow
+
+```mermaid
+sequenceDiagram
+  participant Manual as workflow_dispatch
+  participant Merge as merge
+  participant Up as fluent/fluent-bit
+  participant Art as Artifact
+  participant Pub as publish
+  participant GCP as GCP Secrets
+  participant GH as GitHub
+
+  Manual->>Merge: branch + version + dry-run
+  Merge->>Up: Fetch release tags, read the release API
+  Merge->>Merge: check all tracked branches
+  alt A release to sync
+    Merge->>Merge: merge, areas, bundle of the sync commit
+  else Nothing to sync
+    Merge->>Merge: Empty version output
+  end
+  Merge->>Art: check-all.json, report, sync.bundle
+  Merge->>Merge: Job summary with check result and report
+
+  opt not dry-run
+    Pub->>GCP: Get the CI token
+    Pub->>Art: Download
+    opt A release to sync
+      Pub->>Pub: receive: check the bundle, add its commit
+      Pub->>GH: publish-upstream-sync.sh --scheduled: push branch, open draft PR
+    end
+    Pub->>GH: upstream-series-issue.sh: create or update the issue
   end
 ```
 

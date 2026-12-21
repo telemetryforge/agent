@@ -1441,6 +1441,287 @@ close_issue() {
 		scripts/upstream-series-issue.sh scripts/upstream-sync-lib.sh)" ]
 	# the scripts without a login call none of the lib's gh functions
 	run grep -nE 'use_our_github_repo|our_prs|label_names|create_sync_label' "$SCRIPTS/sync-upstream.sh" \
-		"$SCRIPTS/review-upstream-sync.sh"
+		"$SCRIPTS/review-upstream-sync.sh" "$SCRIPTS/ci-upstream-sync.sh"
 	[ "$status" -eq 1 ]
+}
+
+# ---------------------------------------------------------------------------
+# ci-upstream-sync.sh: the steps of the workflows that have logic
+
+run_ci() {
+	REPO_ROOT=${CI_REPO:-$DOWN} run --separate-stderr "$SCRIPTS/ci-upstream-sync.sh" "$@"
+	echo "status: $status"
+	echo "stdout: $output"
+	echo "stderr: $stderr"
+}
+
+# A sync commit of v1.0.1 in the clone, as the merge job leaves it, and a second full clone of
+# origin, as the publish job checks it out. The merge job's files are in $OUT.
+ci_fixture() {
+	sync_fixture
+	upstream_clean_release
+	OUT=$BATS_TEST_TMPDIR/out
+	python3 -B "$SCRIPTS/upstream_sync.py" merge --repo "$DOWN" --upstream "$UPSTREAM" --branch main \
+		--version v1.0.1 --output "$OUT" >/dev/null
+	COMMIT=$(jq -r .commit "$OUT/merge.json")
+	PARENT=$(git -C "$DOWN" rev-parse origin/main)
+	RECV=$BATS_TEST_TMPDIR/recv
+	git clone -q "$ORIGIN" "$RECV"
+}
+
+# Write a bundle by hand from the clone, with a temporary ref for each commit given: the first
+# as the ref that the script uses, the others as refs/test/cN
+raw_bundle() {
+	local file=$1 i=0 commit ref refs=()
+	shift
+	for commit in "$@"; do
+		i=$((i + 1))
+		ref=refs/test/c$i
+		[ "$i" -gt 1 ] || ref=refs/upstream-sync/commit
+		git -C "$DOWN" update-ref "$ref" "$commit"
+		refs+=("$ref")
+	done
+	git -C "$DOWN" bundle create -q "$file" "${refs[@]}" "^$PARENT"
+	for ref in "${refs[@]}"; do
+		git -C "$DOWN" update-ref -d "$ref"
+	done
+}
+
+# A commit on top of a parent in the clone, with a title and the tree of the sync commit
+commit_with() {
+	local title=$1
+	shift
+	git -C "$DOWN" commit-tree "$COMMIT^{tree}" "$@" -m "$title"
+}
+
+@test "ci bundle: holds the one commit, needs its parent and changes no ref" {
+	ci_fixture
+	local before
+	before=$(refs "$DOWN")
+	run_ci bundle --commit "$COMMIT" --file "$BATS_TEST_TMPDIR/sync.bundle"
+	[ "$status" -eq 0 ]
+	[ "$(refs "$DOWN")" = "$before" ]
+	run git bundle list-heads "$BATS_TEST_TMPDIR/sync.bundle"
+	[ "${#lines[@]}" -eq 1 ]
+	[ "${lines[0]%% *}" = "$COMMIT" ]
+	# the parent is a prerequisite: the bundle does not carry the history before the sync
+	git init -q "$BATS_TEST_TMPDIR/empty"
+	run git -C "$BATS_TEST_TMPDIR/empty" bundle verify "$BATS_TEST_TMPDIR/sync.bundle"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"$PARENT"* ]]
+}
+
+@test "ci bundle: refuses a commit that is missing or does not have exactly one parent" {
+	ci_fixture
+	run_ci bundle --commit 0123456789abcdef0123456789abcdef01234567 --file "$BATS_TEST_TMPDIR/b"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	local two
+	two=$(commit_with "feat: update to upstream v1.0.1" -p "$PARENT" -p "$PARENT^")
+	run_ci bundle --commit "$two" --file "$BATS_TEST_TMPDIR/b"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"one parent"* ]]
+	[ ! -e "$BATS_TEST_TMPDIR/b" ]
+}
+
+@test "ci receive: adds the commit of a good bundle without changing a ref, and prints it" {
+	ci_fixture
+	run_ci bundle --commit "$COMMIT" --file "$BATS_TEST_TMPDIR/sync.bundle"
+	[ "$status" -eq 0 ]
+	local before
+	before=$(refs "$RECV")
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/sync.bundle" --branch main --version v1.0.1 \
+		--commit "$COMMIT"
+	[ "$status" -eq 0 ]
+	[ "$output" = "$COMMIT" ]
+	[ "$(git -C "$RECV" cat-file -t "$COMMIT")" = commit ]
+	[ "$(refs "$RECV")" = "$before" ]
+	# the publish script accepts the received commit with the merge job's files
+	[ "$(git -C "$RECV" log -1 --format=%s "$COMMIT")" = "feat: update to upstream v1.0.1" ]
+}
+
+@test "ci receive: rejects a commit with another title" {
+	ci_fixture
+	raw_bundle "$BATS_TEST_TMPDIR/b" "$(commit_with "feat: update to upstream v1.0.2" -p "$PARENT")"
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/b" --branch main --version v1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"title"* ]]
+}
+
+@test "ci receive: rejects a commit with an extra parent" {
+	ci_fixture
+	raw_bundle "$BATS_TEST_TMPDIR/b" "$(commit_with "feat: update to upstream v1.0.1" -p "$PARENT" -p "$PARENT^")"
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/b" --branch main --version v1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"exactly one parent"* ]]
+}
+
+@test "ci receive: rejects a commit whose parent is not the tip of the branch on origin" {
+	ci_fixture
+	raw_bundle "$BATS_TEST_TMPDIR/b" "$(commit_with "feat: update to upstream v1.0.1" -p "$PARENT^")"
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/b" --branch main --version v1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"not $PARENT, the tip of main on origin"* ]]
+}
+
+@test "ci receive: rejects the sync when the branch moved on origin since the merge" {
+	ci_fixture
+	run_ci bundle --commit "$COMMIT" --file "$BATS_TEST_TMPDIR/sync.bundle"
+	git -C "$ORIGIN" commit -q --allow-empty -m "moved on"
+	git -C "$RECV" fetch -q
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/sync.bundle" --branch main --version v1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"tip"* ]]
+}
+
+@test "ci receive: rejects a bundle with more than one head" {
+	ci_fixture
+	raw_bundle "$BATS_TEST_TMPDIR/b" "$COMMIT" "$(commit_with "feat: update to upstream v1.0.1" -p "$PARENT")"
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/b" --branch main --version v1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"exactly one head"* ]]
+}
+
+@test "ci receive: rejects another commit than the merge job reported, and bad options" {
+	ci_fixture
+	run_ci bundle --commit "$COMMIT" --file "$BATS_TEST_TMPDIR/sync.bundle"
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/sync.bundle" --branch main --version v1.0.1 \
+		--commit "$PARENT"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/sync.bundle" --branch main --version 'v1.0.1; x'
+	[ "$status" -eq 1 ]
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/missing" --branch main --version v1.0.1
+	[ "$status" -eq 1 ]
+	CI_REPO=$RECV run_ci receive --bundle "$BATS_TEST_TMPDIR/sync.bundle" --branch '-x' --version v1.0.1
+	[ "$status" -eq 1 ]
+	run_ci nonsense
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	run_ci bundle --commit
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+}
+
+@test "ci merge: writes the check, the sync, its report and bundle, the outputs and a summary" {
+	sync_fixture
+	upstream_clean_release
+	local before
+	before=$(refs "$DOWN")
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
+		run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	local commit
+	commit=$(jq -r .commit "$BATS_TEST_TMPDIR/out/merge.json")
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=v1.0.1\ncommit=%s' "$commit")" ]
+	[ "$(jq -r '.[0].target' "$BATS_TEST_TMPDIR/out/check-all.json")" = v1.0.1 ]
+	[ -s "$BATS_TEST_TMPDIR/out/areas.json" ]
+	[ -s "$BATS_TEST_TMPDIR/out/report.md" ]
+	[ "$(git bundle list-heads "$BATS_TEST_TMPDIR/out/sync.bundle" | cut -d' ' -f1)" = "$commit" ]
+	[ "$(refs "$DOWN")" = "$before" ]
+	# the summary has the check result and the whole report
+	grep -Fq '"target": "v1.0.1"' "$BATS_TEST_TMPDIR/summary"
+	grep -Fxf "$BATS_TEST_TMPDIR/out/report.md" "$BATS_TEST_TMPDIR/summary" >/dev/null
+	[ "$(grep -Fxf "$BATS_TEST_TMPDIR/out/report.md" "$BATS_TEST_TMPDIR/summary" | wc -l)" -ge "$(grep -c . "$BATS_TEST_TMPDIR/out/report.md")" ]
+	# the bundle is received by a fresh clone of origin
+	git clone -q "$ORIGIN" "$BATS_TEST_TMPDIR/recv"
+	CI_REPO=$BATS_TEST_TMPDIR/recv run_ci receive --bundle "$BATS_TEST_TMPDIR/out/sync.bundle" --branch main \
+		--version v1.0.1 --commit "$commit"
+	[ "$status" -eq 0 ]
+}
+
+@test "ci merge: with nothing to sync, writes the check and empty outputs, and no bundle" {
+	sync_fixture
+	upstream_release v1.1.0
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
+		run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=\ncommit=')" ]
+	[ "$(jq -c '.[0].newer_series' "$BATS_TEST_TMPDIR/out/check-all.json")" = '["v1.1.0"]' ]
+	[ ! -e "$BATS_TEST_TMPDIR/out/sync.bundle" ]
+	[ ! -e "$BATS_TEST_TMPDIR/out/merge.json" ]
+	grep -q "Nothing to sync" "$BATS_TEST_TMPDIR/summary"
+	[[ "$output" == *"Nothing to sync"* ]]
+}
+
+@test "ci merge: a version given moves main to a later series" {
+	sync_fixture
+	upstream_release v1.1.0
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci merge --branch main --version v1.1.0 \
+		--output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	grep -qx 'version=v1.1.0' "$BATS_TEST_TMPDIR/gh-output"
+	local commit
+	commit=$(jq -r .commit "$BATS_TEST_TMPDIR/out/merge.json")
+	[ "$(git -C "$DOWN" show "$commit:upstream-tracking.json" | jq -r '.branches.main.series')" = 1.1 ]
+	# all tracked branches are still checked for the issue
+	[ "$(jq -r '.[0].branch' "$BATS_TEST_TMPDIR/out/check-all.json")" = main ]
+}
+
+@test "ci merge: fails for a branch that is not tracked, and for a failing merge" {
+	sync_fixture
+	upstream_clean_release
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci merge --branch other --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"* ]]
+	[ ! -s "$BATS_TEST_TMPDIR/gh-output" ]
+	run_ci merge --branch main --version v9.9.9 --output "$BATS_TEST_TMPDIR/out2"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"* ]]
+	[ ! -e "$BATS_TEST_TMPDIR/out2/sync.bundle" ]
+}
+
+# A PR clone of origin that lacks the head commit, which origin has as refs/pull/1/head
+pr_fixture() {
+	sync_fixture
+	"$@"
+	run_sync
+	[ "$status" -eq 0 ]
+	HEAD_SHA=$(git -C "$WT" rev-parse HEAD)
+	git -C "$WT" push -q "$ORIGIN" "HEAD:refs/pull/1/head"
+	PR=$BATS_TEST_TMPDIR/pr
+	git clone -q "file://$ORIGIN" "$PR"
+	! git -C "$PR" cat-file -e "$HEAD_SHA^{commit}"
+}
+
+@test "ci verify-pr: fetches the PR head when it is missing and passes for a complete sync" {
+	pr_fixture upstream_clean_release
+	run_ci verify-pr --repo "$PR" --head "$HEAD_SHA" --pr-ref refs/pull/1/head
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$PR" cat-file -t "$HEAD_SHA")" = commit ]
+}
+
+@test "ci verify-pr: fails with ERROR lines for an incomplete sync" {
+	pr_fixture upstream_conflict_release
+	run_ci verify-pr --repo "$PR" --head "$HEAD_SHA" --pr-ref refs/pull/1/head
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"* ]]
+}
+
+@test "ci verify-pr: fetches the full history of a shallow clone" {
+	pr_fixture upstream_clean_release
+	rm -rf "$PR"
+	git clone -q --depth 1 "file://$ORIGIN" "$PR"
+	git -C "$PR" fetch -q --depth 1 origin refs/pull/1/head
+	[ "$(git -C "$PR" rev-parse --is-shallow-repository)" = true ]
+	run_ci verify-pr --repo "$PR" --head "$HEAD_SHA" --pr-ref refs/pull/1/head
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$PR" rev-parse --is-shallow-repository)" = false ]
+}
+
+@test "ci verify-pr: rejects a bad head, a bad PR ref and a head that cannot be found" {
+	pr_fixture upstream_clean_release
+	run_ci verify-pr --repo "$PR" --head 'HEAD~1' --pr-ref refs/pull/1/head
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	run_ci verify-pr --repo "$PR" --head "$HEAD_SHA" --pr-ref 'refs/heads/main'
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+	run_ci verify-pr --repo "$PR" --head 0123456789abcdef0123456789abcdef01234567 --pr-ref refs/pull/1/head
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
 }
