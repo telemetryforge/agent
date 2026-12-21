@@ -200,7 +200,7 @@ A missed daily run does no harm, because the next one finds the same release. Jo
 
 ### Newer release issue
 
-One open issue, labelled `upstream-sync`, lists newer upstream series and is updated in place. If it is closed, it is only reopened when a release appears that it did not list.
+One open issue, labelled `upstream-sync`, lists newer upstream series and is updated in place. If it is closed, it is only reopened when a series appears that it did not list. A new patch release in a series it already lists updates the text without reopening it, so that the issue does not become a stream that people learn to ignore.
 
 It links the release notes and explains how to start the upgrade manually. It also has a section of fixes to consider backporting for each tracked branch:
 
