@@ -21,6 +21,7 @@
 #include <fluent-bit.h>
 #include <fluent-bit/flb_compat.h>
 #include <fluent-bit/flb_env.h>
+#include <fluent-bit/flb_hash_table.h>
 #include <fluent-bit/flb_sds.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1026,9 +1027,27 @@ void test_env_var_overwrite()
     unlink(test_file);
 }
 
-#ifdef FLB_TEST_ENV_WRAP_SDS
-/* The test binary is linked with --wrap=flb_sds_create */
+#ifdef FLB_TEST_ENV_WRAP
+/*
+ * The test binary is linked with --wrap=flb_sds_create and
+ * --wrap=flb_hash_table_add
+ */
 flb_sds_t __real_flb_sds_create(const char *str);
+int __real_flb_hash_table_add(struct flb_hash_table *ht, const char *key,
+                              int key_len, void *val, ssize_t val_size);
+
+static int wrap_fail_hash_table_add = FLB_FALSE;
+
+int __wrap_flb_hash_table_add(struct flb_hash_table *ht, const char *key,
+                              int key_len, void *val, ssize_t val_size)
+{
+    if (wrap_fail_hash_table_add) {
+        wrap_fail_hash_table_add = FLB_FALSE;
+        return -1;
+    }
+
+    return __real_flb_hash_table_add(ht, key, key_len, val, val_size);
+}
 
 static int wrap_fail_sds_create = FLB_FALSE;
 
@@ -1084,6 +1103,69 @@ void test_env_var_overwrite_alloc_failure()
 
     flb_env_destroy(env);
 }
+
+/* Count the list entries of a variable */
+static int env_var_count(struct flb_env *env, const char *key)
+{
+    int count;
+    struct mk_list *head;
+    struct flb_env_var *var;
+
+    count = 0;
+    mk_list_foreach(head, &env->vars) {
+        var = mk_list_entry(head, struct flb_env_var, _head);
+        if (var->name && strcmp(var->name, key) == 0) {
+            count++;
+        }
+    }
+
+    return count;
+}
+
+/*
+ * If the new value cannot be stored in the hash table, the overwrite must
+ * fail and leave the previous value in place.
+ */
+void test_env_var_overwrite_hash_failure()
+{
+    int ret;
+    int count;
+    const char *value;
+    struct flb_env *env;
+
+    env = flb_env_create();
+    if (!TEST_CHECK(env != NULL)) {
+        return;
+    }
+
+    ret = flb_env_set(env, "OVERWRITE_HASH_VAR", "old_value");
+    TEST_CHECK(ret >= 0);
+
+    wrap_fail_hash_table_add = FLB_TRUE;
+    ret = flb_env_set(env, "OVERWRITE_HASH_VAR", "new_value");
+    wrap_fail_hash_table_add = FLB_FALSE;
+    TEST_CHECK(ret == -1);
+
+    value = flb_env_get(env, "OVERWRITE_HASH_VAR");
+    if (!TEST_CHECK(value != NULL && strcmp(value, "old_value") == 0)) {
+        TEST_MSG("Got=%s expect=old_value", value ? value : "(null)");
+    }
+
+    count = env_var_count(env, "OVERWRITE_HASH_VAR");
+    if (!TEST_CHECK(count == 1)) {
+        TEST_MSG("expected 1 entry, found %d", count);
+    }
+
+    /* a new variable that cannot be stored is not set at all */
+    wrap_fail_hash_table_add = FLB_TRUE;
+    ret = flb_env_set(env, "NEW_HASH_VAR", "value");
+    wrap_fail_hash_table_add = FLB_FALSE;
+    TEST_CHECK(ret == -1);
+    TEST_CHECK(flb_env_get(env, "NEW_HASH_VAR") == NULL);
+    TEST_CHECK(env_var_count(env, "NEW_HASH_VAR") == 0);
+
+    flb_env_destroy(env);
+}
 #endif
 
 TEST_LIST = {
@@ -1096,8 +1178,9 @@ TEST_LIST = {
     { "mixed_env_vars"               , test_mixed_env_vars},
     { "file_env_var_missing"         , test_file_env_var_missing},
     { "env_var_overwrite"            , test_env_var_overwrite},
-#ifdef FLB_TEST_ENV_WRAP_SDS
+#ifdef FLB_TEST_ENV_WRAP
     { "env_var_overwrite_alloc_failure", test_env_var_overwrite_alloc_failure},
+    { "env_var_overwrite_hash_failure", test_env_var_overwrite_hash_failure},
 #endif
     { "expand_default_hyphen"        , test_expand_default_hyphen},
     { "expand_nested_default"        , test_expand_nested_default},
