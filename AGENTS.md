@@ -40,45 +40,130 @@ in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 - Inspect the upstream tag range and release notes. Keep a record of applied,
   already-present, adapted, skipped and failed changes, with reasons.
 
-### Sync helpers and their side effects
+### Which series each branch follows
 
-- [sync-upstream-patches.sh](scripts/sync-upstream-patches.sh) generates and
-  applies upstream patches. [create-sync-pr.sh](scripts/create-sync-pr.sh)
-  publishes an already prepared change; it does not perform the upgrade.
-- Read both scripts before using them. The sync script defaults to per-patch
-  commits, stages the entire source tree, and can discard source changes on
-  failure. Even `--dry-run` recreates a shared directory under `/tmp` and
-  performs cleanup. It is not a read-only preview.
-- `--single-commit` without `--auto-commit` suppresses automatic commits, but
-  does not remove destructive cleanup. Do not execute the script's destructive
-  paths without explicit approval. Prefer inspecting the upstream range and
-  applying reviewed patches individually in an isolated task workspace.
-- The PR helper pushes, can fall back to force-with-lease, and produces a
-  verbose description. Do not invoke it unmodified when those effects are
-  unauthorized. Use explicit non-force `git push` and `gh pr create` commands
-  instead when publication is requested.
+- [upstream-tracking.json](upstream-tracking.json) records the upstream series
+  (`major.minor`) that each branch follows. It is read from `main` for all
+  branches, and changing it is a reviewed PR. The version a branch has now is
+  in its `source/oss_version.txt`.
+- Patch releases in a branch's series are synced. Newer series are only
+  reported, in one issue, and are never synced without a decision.
+- LTS branches stay on their series. A fix from a newer series is a backport,
+  recorded with an `Upstream-Ref:` line (see below). Only `main` moves to a
+  newer series, by hand (see below).
+- Only tags matching `vX.Y.Z` count as releases, compared numerically. Prereleases
+  and four-part tags such as `v4.2.3.1` are ignored.
+
+### Sync scripts and their side effects
+
+- [upstream_sync.py](scripts/upstream_sync.py) holds the logic. Its subcommands
+  are `check` (the release a branch should move to, and newer series), `merge`,
+  `verify`, `areas`, `diff`, `candidates` (fixes in later series to consider
+  backporting), `pr-body` and `issue-body`. Run each with `--help`.
+- [sync-upstream.sh](scripts/sync-upstream.sh) does a whole sync locally. It
+  creates the branch `sync/upstream-<branch>-<version>` in a new worktree,
+  pushes nothing and needs no GitHub login. It does not fetch: run
+  `git fetch origin` first, because it reads `origin/<branch>`. If the branch or
+  worktree exists it stops and changes nothing.
+- [review-upstream-sync.sh](scripts/review-upstream-sync.sh) is an optional
+  local Claude Code review of a sync worktree. It uses your own login, can only
+  read and search files, posts nothing and writes `review.md`. The review is
+  advisory and cannot approve a PR.
+- [publish-upstream-sync.sh](scripts/publish-upstream-sync.sh) pushes the sync
+  branch without force and opens the draft PR.
+  [upstream-series-issue.sh](scripts/upstream-series-issue.sh) creates or
+  updates the issue about newer series. These two are the only scripts that use
+  `gh`. They take the repository from `origin`, refuse `fluent/fluent-bit`, and
+  accept `--dry-run`. Run one for real only when asked to publish.
+- `merge` builds the result as git objects in a temporary repository. It does
+  not change the working tree, index or branches of the caller. Everything the
+  other scripts create (branch, worktree, output directory) is new.
+- The workflows only call these scripts, and the daily schedule is not enabled
+  yet. See [Upstream Release Sync](.github/workflows/README.md#upstream-release-sync)
+  and [PR Upstream Sync Check](.github/workflows/README.md#pr-upstream-sync-check).
+  The workflow can be started by hand, and is a dry run unless that is turned off.
 - Commit, push and PR creation each require explicit permission. Commit only
   the relevant paths, use Conventional Commits, sign commits and sign off with
   `git commit -s`. Do not include attribution footers. PR descriptions should
   concisely explain what changed and why, without verification logs.
 
+### Doing a sync
+
+1. `git fetch origin`, then
+   `scripts/sync-upstream.sh [--branch BRANCH] [--version VERSION]`. Without
+   `--version` it takes the newest release of the branch's series, or says that
+   there is nothing to sync.
+2. The sync commit is titled `feat: update to upstream <version>`, has one parent
+   and `Upstream-From:` and `Upstream-To:` trailers, and updates
+   `source/oss_version.txt`. Do not amend or rewrite it: `verify` finds the sync
+   through these trailers and compares the result with its parent.
+3. If anything needs a decision, the commit contains `upstream-sync-todo.txt`
+   in the repository root, with one line per item: `conflict:` for an
+   unresolved conflict and `untested:` for a changed area without a test.
+   Conflicted files keep their conflict markers, or keep our version, as the
+   report says. Resolve each item in later commits on the sync branch. Remove its
+   line when it is dealt with, explain the decision in the commit message
+   (including a decision to keep our version or to add no test), and delete the
+   file when it is empty.
+4. Run `python3 scripts/upstream_sync.py verify` in the worktree whenever you
+   like. It fails while `upstream-sync-todo.txt` exists or conflict markers
+   remain, if `source/oss_version.txt` is not the target, and if an upstream
+   change to a file we had not modified, a deletion or a new file is missing.
+   It only warns when a later commit differs from the merge result, as that
+   may have dropped a change.
+5. Optionally run `scripts/review-upstream-sync.sh --output DIR` on the
+   worktree. The review is a starting point, not a decision.
+6. When asked to publish, run `scripts/publish-upstream-sync.sh` (try
+   `--dry-run` first). PRs are always drafts, labelled `upstream-sync` and
+   `build-packages`. Mark the PR ready only after review: Cubic reviews it then,
+   using [cubic.yaml](cubic.yaml), and its findings are handled as for any other
+   PR. The `PR - Upstream sync complete` check runs `verify` on every push to a
+   sync branch. It is not a required check yet.
+7. The automation never pushes to a sync branch after creating it.
+
+### Moving `main` to a new series
+
+Only `main` can move to a newer series, and only by a deliberate decision. Run
+`scripts/sync-upstream.sh --branch main --version <V>` with a published stable
+release `<V>` in a later series. The script passes `--series-change` to `merge`
+and updates the series in `upstream-tracking.json` in the sync commit. LTS
+branches only accept versions in their own series. Review that PR with extra
+care, since all changes between the two series arrive together. A branch
+whose baseline is not in its tracked series fails `check`, so fix the file
+or the baseline first.
+
 ### Applying and recording changes
 
 - Preserve downstream branding, custom plugins, hardening, package naming and
   build settings. Do not replace `source/` wholesale with an upstream checkout.
+  A sync keeps our agent version lines in `CMakeLists.txt`, keeps files we
+  deleted deleted and keeps our file type where it differs (such as our
+  `README.md` symlink). Each of these is listed in the report: check that the
+  result is intended.
 - Review packaging, version and workflow changes individually; do not blindly
-  import upstream versions of downstream configuration. Include relevant tests.
-  The sync script's filename-based categories are advisory, not proof of scope.
+  import upstream versions of downstream configuration.
 - Keep vendored libraries under `source/lib` aligned with the selected upstream
   baseline. Do not patch dependency internals to resolve review findings; track
   them for an upstream dependency update.
+- Every changed area needs a test or a recorded reason. Put tests for upstream
+  changes in `testing/bats/tests/integration/plugins/upgrade-<version>.bats`
+  with the `upgrade` tag, like
+  [upgrade-5.1.5.bats](testing/bats/tests/integration/plugins/upgrade-5.1.5.bats),
+  and C-level behaviour in the internal or runtime tests. Each test names the
+  upstream change it covers. A test for behaviour that must not change also runs
+  against the agent from before the sync and must pass on both. A test for a fix
+  or a new feature must fail on the agent from before the sync, where that can be
+  run. Keep new upstream tests and make them run in our builds, or list the
+  reason in the report. Downstream features (branding, disabled plugins,
+  hardening defaults and our own plugins) always need a passing test. See
+  [testing/bats/README.md](testing/bats/README.md).
 - For every additional backport, record its full upstream commit SHA, commit
   URL, associated PR or issue when available, why it is needed, and any local
   adaptation. Use an `Upstream-Ref:` commit-body line when committing a backport.
-  Distinguish upstream fixes from downstream-only changes.
-- Update `source/oss_version.txt` only after accounting for the selected range.
-  A script's success exit status or version-file update is not proof that every
-  patch applied. Inspect failed/skipped patches and the resulting diff.
+  Distinguish upstream fixes from downstream-only changes. The `candidates`
+  subcommand lists fixes in later series that no `Upstream-Ref:` names.
+- `source/oss_version.txt` is updated by the sync commit. Do not edit it by
+  hand, and do not take it as proof that the sync is complete: `verify` is.
 - [setup-code.sh](scripts/setup-code.sh) applies configured downstream patches
   and rewrites Agent version/branding; it is not an upstream downloader. Check
   [patches-agent.files](patches/patches-agent.files) before running it on a

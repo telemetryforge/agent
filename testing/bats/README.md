@@ -83,6 +83,37 @@ with the binary under test (`FLUENT_BIT_BINARY`):
   the upstream v4.2.8 to v5.1.5 sync, tagged `upgrade` in addition to
   `plugins`.
 
+#### Upgrade tests (`upgrade-<version>.bats`)
+
+Every upstream sync adds tests for the areas it changes, in
+`tests/integration/plugins/upgrade-<version>.bats`, where `<version>` is the
+upstream release the sync moves to. Use [`upgrade-5.1.5.bats`](./tests/integration/plugins/upgrade-5.1.5.bats)
+as the example. The file has the tags `integration,plugins,upgrade`.
+C-level behaviour goes in the internal or runtime tests instead.
+
+- Each test names the upstream change it covers (PR, issue or commit) in a
+  comment above it, and its name starts with `upgrade:`.
+- A test for behaviour that must not change also runs against the agent from
+  before the sync, and must pass on both.
+- A test for a fix or a new feature must fail on the agent from before the
+  sync, where that can be run.
+- Tests that upstream added or changed in the same range are kept and must run
+  in our builds. The sync report lists any that cannot run, with the reason.
+- Downstream features (branding, disabled plugins, hardening defaults and our
+  own plugins) always need a passing test, whatever upstream changed.
+
+The sync report lists each changed area with its upstream tests and the agent
+tests that use it. An area with neither is a line in `upstream-sync-todo.txt`
+until a test is added or the reason for none is recorded. The process is in
+[AGENTS.md](../../AGENTS.md#upgrading-upstream-fluent-bit).
+
+Run only the upgrade tests against a locally built binary:
+
+```bash
+FLUENT_BIT_BINARY=../../source/build/bin/fluent-bit \
+./run-bats.sh --filter-tags upgrade --recursive ./tests
+```
+
 Run them against a locally built binary:
 
 ```bash

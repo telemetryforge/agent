@@ -25,16 +25,24 @@ It also has built-in functionality for:
 
 ### Version Support Matrix
 
-| Version | Release Date | Type | End of Support | Status | Branch |
-| ------- | ------------ | ---- | -------------- | ------ | ------ |
-| **[27.4](https://github.com/orgs/telemetryforge/projects/6)** | Apr 2027 | LTS | Apr 2029 | 🟡 Planned | `main` |
-| **[26.10](https://github.com/orgs/telemetryforge/projects/5)** | Oct 2026 | LTS | Oct 2028 | 🟢 Active | `main` |
-| **[26.4](https://github.com/orgs/telemetryforge/projects/4)** | Apr 2026 | LTS | Apr 2028 | 🟢 Active | `release/26.4-lts` |
-| **[25.10](https://github.com/orgs/telemetryforge/projects/3)** | Oct 2025 | LTS | Oct 2027 | 🟢 Active | `release/25.10-lts` |
-| 25.07 | Jul 2025 | Regular | Jan 2026 | 🔴 EOL | |
+| Version | Release Date | Type | End of Support | Status | Branch | Upstream series |
+| ------- | ------------ | ---- | -------------- | ------ | ------ | --------------- |
+| **[27.4](https://github.com/orgs/telemetryforge/projects/6)** | Apr 2027 | LTS | Apr 2029 | 🟡 Planned | `main` | To be chosen |
+| **[26.10](https://github.com/orgs/telemetryforge/projects/5)** | Oct 2026 | LTS | Oct 2028 | 🟢 Active | `main` | 4.2 |
+| **[26.4](https://github.com/orgs/telemetryforge/projects/4)** | Apr 2026 | LTS | Apr 2028 | 🟢 Active | `release/26.4-lts` | 4.1 |
+| **[25.10](https://github.com/orgs/telemetryforge/projects/3)** | Oct 2025 | LTS | Oct 2027 | 🟢 Active | `release/25.10-lts` | 4.0 |
+| 25.07 | Jul 2025 | Regular | Jan 2026 | 🔴 EOL | | |
 
 Main releases follow a date-based format with `Year.Month.Week` forming the version.
 Once it transitions to an LTS release then we maintain the major and minor versions from then on, only incrementing the patch version.
+
+### Curated upstream releases
+
+Each Telemetry Forge Agent release is built on an upstream Fluent Bit series that we have chosen for its stability.
+We do not automatically move to the latest upstream release.
+Patch releases in the chosen series are picked up automatically and reviewed before we merge them.
+Moving to a newer series is a deliberate decision, made after review and testing.
+LTS versions stay on their series for their whole lifetime, and we backport important fixes when upstream no longer releases for that series.
 
 ### Release Schedule
 

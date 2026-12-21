@@ -303,10 +303,10 @@ refs() {
 	[[ "$stderr" == "ERROR:"* ]]
 }
 
-@test "no script or workflow refers to the two replaced sync scripts" {
+@test "nothing but the design documents refers to the two replaced sync scripts" {
 	local old1="sync-upstream""-patches" old2="create-sync""-pr"
 	cd "$ROOT"
-	run git grep --untracked -n -e "$old1" -e "$old2" -- scripts .github
+	run git grep --untracked -n -e "$old1" -e "$old2" -- scripts .github AGENTS.md README.md testing
 	echo "$output"
 	[ "$status" -eq 1 ]
 	[ ! -e "$SCRIPTS/$old1.sh" ]
