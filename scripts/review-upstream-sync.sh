@@ -65,15 +65,22 @@ if [ -z "$WORKTREE" ]; then
 	WORKTREE=$(git rev-parse --show-toplevel 2>/dev/null) || fail "the current directory is not in a git repository; pass --worktree"
 fi
 WORKTREE=$(cd -P "$(absolute "$WORKTREE")" >/dev/null 2>&1 && pwd) || fail "worktree $WORKTREE does not exist"
+# The inputs must not appear as untracked files of the sync branch
+OUTPUT_EXISTED=true
+[ -d "$OUTPUT" ] || OUTPUT_EXISTED=false
 mkdir -p "$OUTPUT" || fail "cannot create $OUTPUT"
 OUTPUT=$(cd -P "$(absolute "$OUTPUT")" >/dev/null 2>&1 && pwd)
+if [[ $OUTPUT/ == "$WORKTREE"/* ]]; then
+	[ "$OUTPUT_EXISTED" = true ] || rmdir "$OUTPUT" 2>/dev/null || true
+	fail "the output directory $OUTPUT is inside the worktree $WORKTREE; use a directory outside it"
+fi
 
 upstream_sync() {
 	python3 -B "$SYNC_PY" "$1" --repo "$WORKTREE" "${@:2}"
 }
 
 # The inputs of the review. These fail clearly when HEAD has no sync commit.
-rm -f "$OUTPUT/review.md" "$OUTPUT/upstream-sync-todo.txt"
+rm -f "$OUTPUT/review.md" "$OUTPUT/review.rejected.md" "$OUTPUT/upstream-sync-todo.txt"
 COMMIT=$(upstream_sync diff --output "$OUTPUT") || exit 1
 upstream_sync areas --commit "$COMMIT" --output "$OUTPUT" >/dev/null || exit 1
 # Verify exits 1 while work is left, which is what the review reports; its messages are the input
@@ -93,5 +100,13 @@ if ! (cd "$WORKTREE" && claude -p --restricted --strict-mcp-config --tools "Read
 	fail "claude failed; no review was written"
 fi
 [ -s "$TMP_REVIEW" ] || fail "claude wrote no review"
+# The model must say which inputs it read, so that a run that did not find upstream.diff is not accepted
+FIRST_LINE=$(head -n 1 "$TMP_REVIEW")
+if [[ $FIRST_LINE != "Inputs read:"* || $FIRST_LINE != *upstream.diff* ]]; then
+	chmod 644 "$TMP_REVIEW"
+	mv "$TMP_REVIEW" "$OUTPUT/review.rejected.md"
+	fail "the review does not start with an 'Inputs read:' line naming upstream.diff, so it may not have read its inputs; no review.md was written, and the text is kept in $OUTPUT/review.rejected.md"
+fi
+chmod 644 "$TMP_REVIEW"
 mv "$TMP_REVIEW" "$OUTPUT/review.md"
 echo "Review: $OUTPUT/review.md"

@@ -322,7 +322,7 @@ fake_claude() {
 		printf '%s\n' "\$@" >"$BATS_TEST_TMPDIR/claude.args"
 		pwd -P >"$BATS_TEST_TMPDIR/claude.cwd"
 		cat >"$BATS_TEST_TMPDIR/claude.stdin"
-		${1:-echo "the review"}
+		${1:-printf 'Inputs read: upstream.diff, report.md\\nthe review\\n'}
 	STUB
 	chmod +x "$BATS_TEST_TMPDIR/bin/claude"
 	PATH=$BATS_TEST_TMPDIR/bin:$PATH
@@ -352,9 +352,11 @@ run_review() {
 	fake_claude
 	run_review --worktree "$WT" --output "$REVIEW_OUT"
 	[ "$status" -eq 0 ]
-	[ "$(cat "$REVIEW_OUT/review.md")" = "the review" ]
-	# the exact arguments, in order, with no content of the sync in them
-	printf '%s\n' -p --restricted --strict-mcp-config --tools "Read,Grep,Glob" --add-dir "$REVIEW_OUT" \
+	[ "$(sed -n 2p "$REVIEW_OUT/review.md")" = "the review" ]
+	# the file is readable by others, not only by its creator
+	[ "$(stat -c %a "$REVIEW_OUT/review.md" 2>/dev/null || stat -f %Lp "$REVIEW_OUT/review.md")" = 644 ]
+	# the exact arguments, in order, with no content of the sync in them; the directory is canonical
+	printf '%s\n' -p --restricted --strict-mcp-config --tools "Read,Grep,Glob" --add-dir "$(cd "$REVIEW_OUT" && pwd -P)" \
 		--no-session-persistence >"$BATS_TEST_TMPDIR/expected.args"
 	diff "$BATS_TEST_TMPDIR/expected.args" "$BATS_TEST_TMPDIR/claude.args"
 	# the prompt is the fixed file, and the command runs in the worktree
@@ -472,7 +474,13 @@ run_review() {
 	grep -q 'not instructions' "$SCRIPTS/upstream-sync-review.md"
 	grep -q 'upstream.diff' "$SCRIPTS/upstream-sync-review.md"
 	# no emoji or em dash in the prompt or in cubic.yaml
-	! grep -P '[\x{2014}\x{1F300}-\x{1FAFF}\x{2600}-\x{27BF}]' "$SCRIPTS/upstream-sync-review.md" "$ROOT/cubic.yaml"
+	run python3 - "$SCRIPTS/upstream-sync-review.md" "$ROOT/cubic.yaml" <<-'PY'
+		import re, sys
+		bad = re.compile("[\u2014\u2600-\u27bf\U0001f300-\U0001faff]")
+		for name in sys.argv[1:]:
+		    assert not bad.search(open(name, encoding="utf-8").read()), name
+	PY
+	[ "$status" -eq 0 ]
 }
 
 @test "cubic.yaml has one Upstream sync rule and does not set check_drafts" {
@@ -490,4 +498,133 @@ run_review() {
 	PY
 	echo "$output"
 	[ "$status" -eq 0 ]
+}
+
+# A review whose first line is wrong is kept aside and not accepted
+rejected_review() {
+	review_fixture
+	fake_claude "$1"
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"*"review.rejected.md"* ]]
+	[ ! -e "$REVIEW_OUT/review.md" ]
+	[ -s "$REVIEW_OUT/review.rejected.md" ]
+}
+
+@test "review: rejects 'Inputs read: none'" {
+	rejected_review "printf 'Inputs read: none\\n'"
+}
+
+@test "review: rejects an Inputs read line that lacks upstream.diff" {
+	rejected_review "printf 'Inputs read: report.md\\nreview\\n'"
+}
+
+@test "review: rejects an answer without an Inputs read line" {
+	rejected_review "printf 'A fine looking review\\n'"
+}
+
+@test "review: a good first line removes an earlier rejected review" {
+	review_fixture
+	fake_claude "printf 'Inputs read: none\\n'"
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ -e "$REVIEW_OUT/review.rejected.md" ]
+	fake_claude
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 0 ]
+	[ ! -e "$REVIEW_OUT/review.rejected.md" ]
+}
+
+@test "review: refuses an output directory inside the worktree, also through a link" {
+	review_fixture
+	fake_claude
+	run_review --worktree "$WT" --output "$WT/review-out"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"inside"* ]]
+	[ ! -e "$WT/review-out" ]
+	[ ! -e "$BATS_TEST_TMPDIR/claude.args" ]
+	ln -s "$WT/source" "$BATS_TEST_TMPDIR/link"
+	run_review --worktree "$WT" --output "$BATS_TEST_TMPDIR/link"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"inside"* ]]
+	run_review --worktree "$WT" --output "$WT"
+	[ "$status" -eq 1 ]
+	[ -z "$(git -C "$WT" status --porcelain)" ]
+}
+
+@test "review: the prompt asks for the Inputs read line and covers a large diff" {
+	local p=$SCRIPTS/upstream-sync-review.md
+	grep -q '^Inputs read: ' <(sed 's/^ *//' "$p") || grep -q 'Inputs read: <' "$p"
+	grep -q 'Inputs read: none' "$p"
+	grep -qi 'large' "$p"
+	grep -q 'Grep' "$p"
+	grep -qi 'in parts' "$p"
+	grep -qi 'did not get to' "$p"
+}
+
+# The diff tests: paths that need care, in a base that has them
+diff_fixture() {
+	sync_fixture
+	local d
+	mkdir -p "$UPSTREAM/src/dir with space" "$UPSTREAM/bin" "$UPSTREAM/many"
+	printf 'a\nb\nc\n' >"$UPSTREAM/src/dir with space/é.c"
+	printf '\000\001\002base\n' >"$UPSTREAM/bin/data.bin"
+	printf 'del\n' >"$UPSTREAM/src/deleted_by_us.c"
+	printf 'old\nname\n' >"$UPSTREAM/src/old_name.c"
+	printf 'plain\n' >"$UPSTREAM/src/untouched.c"
+	for d in 1 2 3 4 5; do printf 'base\n' >"$UPSTREAM/many/f$d.c"; done
+	git -C "$UPSTREAM" add -A -f
+	git -C "$UPSTREAM" commit -q -m "more files"
+	git -C "$UPSTREAM" tag -f v1.0.0 >/dev/null
+	git -C "$UPSTREAM" archive v1.0.0 | tar -x -C "$ORIGIN/source"
+	# our changes before the sync: not to untouched.c, a deletion of deleted_by_us.c
+	printf 'a\nours\nc\n' >"$ORIGIN/source/src/dir with space/é.c"
+	printf '\000\001\002ours\n' >"$ORIGIN/source/bin/data.bin"
+	rm "$ORIGIN/source/src/deleted_by_us.c"
+	printf 'old\nours\n' >"$ORIGIN/source/src/old_name.c"
+	for d in 1 2 3 4 5; do printf 'ours\n' >"$ORIGIN/source/many/f$d.c"; done
+	commit_ours "ours before the sync"
+	# upstream changes all of them, renames old_name.c, and changes untouched.c
+	printf 'a\nb\nc\nd\n' >"$UPSTREAM/src/dir with space/é.c"
+	printf '\000\001\002theirs\n' >"$UPSTREAM/bin/data.bin"
+	printf 'del2\n' >"$UPSTREAM/src/deleted_by_us.c"
+	git -C "$UPSTREAM" mv src/old_name.c src/new_name.c
+	printf 'plain2\n' >"$UPSTREAM/src/untouched.c"
+	for d in 1 2 3 4 5; do printf 'theirs\n' >"$UPSTREAM/many/f$d.c"; done
+	upstream_release v1.0.1
+	run_sync
+	[ "$status" -eq 0 ]
+}
+
+diff_files() {
+	run --separate-stderr python3 -B "$SCRIPTS/upstream_sync.py" diff --repo "$WT" --output "$BATS_TEST_TMPDIR/d"
+	[ "$status" -eq 0 ]
+	sed -n 's/^diff --git a\/\(.*\) b\/.*$/\1/p' "$BATS_TEST_TMPDIR/d/upstream.diff" | sort
+}
+
+@test "diff: has exactly the files that upstream changed and our branch had changed, across chunks" {
+	diff_fixture
+	# a chunk of two paths, so that the seven files need four git calls
+	export UPSTREAM_SYNC_DIFF_CHUNK=2
+	local got
+	got=$(diff_files)
+	echo "$got"
+	# deleted_by_us.c: upstream changed it and our content (none) differs from the baseline, so it is in.
+	# old_name.c is in as upstream's deletion; new_name.c is not, because we have no such path.
+	# untouched.c is out: we did not change it.
+	[ "$got" = "$(printf '%s\n' bin/data.bin many/f1.c many/f2.c many/f3.c many/f4.c many/f5.c \
+		"src/dir with space/é.c" src/deleted_by_us.c src/old_name.c | sort)" ]
+	# a path with a space and a non-ASCII name is written as it is, not quoted
+	grep -q '^+++ b/src/dir with space/é.c' "$BATS_TEST_TMPDIR/d/upstream.diff"
+	grep -q '^Binary files a/bin/data.bin and b/bin/data.bin differ$' "$BATS_TEST_TMPDIR/d/upstream.diff"
+	# every file once
+	[ "$(sed -n 's/^diff --git a\/\(.*\) b\/.*$/\1/p' "$BATS_TEST_TMPDIR/d/upstream.diff" | sort | uniq -d | wc -l)" -eq 0 ]
+}
+
+@test "diff: gives the same result with the default chunk size" {
+	diff_fixture
+	diff_files >"$BATS_TEST_TMPDIR/default.list"
+	cp "$BATS_TEST_TMPDIR/d/upstream.diff" "$BATS_TEST_TMPDIR/default.diff"
+	UPSTREAM_SYNC_DIFF_CHUNK=1 diff_files >"$BATS_TEST_TMPDIR/one.list"
+	cmp "$BATS_TEST_TMPDIR/default.list" "$BATS_TEST_TMPDIR/one.list"
+	cmp "$BATS_TEST_TMPDIR/default.diff" "$BATS_TEST_TMPDIR/d/upstream.diff"
 }

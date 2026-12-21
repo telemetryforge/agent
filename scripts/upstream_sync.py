@@ -1384,6 +1384,10 @@ def cmd_areas(args):
 # our branch before the sync had already changed from the upstream baseline.
 
 
+# Paths per git call; lowered in tests through UPSTREAM_SYNC_DIFF_CHUNK
+DIFF_CHUNK = int(os.environ.get("UPSTREAM_SYNC_DIFF_CHUNK", "200"))
+
+
 def modified_upstream_paths(base, theirs, ours):
     """Paths that upstream changed between the tags and that we had changed before the sync."""
     paths = []
@@ -1416,13 +1420,13 @@ def cmd_diff(args):
         their_tree = tmp.oid(f"{UPSTREAM_REFS}{to_tag}^{{tree}}")
         paths = modified_upstream_paths(tmp.ls_tree(base_tree), tmp.ls_tree(their_tree),
                                         tmp.ls_tree(source_tree(tmp, parent)))
-        # In chunks, so that the command line stays short; git has no pathspec file for diff
+        # In chunks, so that the command line stays short; git diff has no pathspec file
         chunks = []
-        for i in range(0, len(paths), 200):
+        for i in range(0, len(paths), DIFF_CHUNK):
             chunks.append(git_call(
-                [f"--git-dir={tmp.git_dir}", "--literal-pathspecs"],
+                [f"--git-dir={tmp.git_dir}", "--literal-pathspecs", "-c", "core.quotepath=false"],
                 ["diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
-                 base_tree, their_tree, "--", *(os.fsdecode(p) for p in paths[i:i + 200])],
+                 base_tree, their_tree, "--", *(os.fsdecode(p) for p in paths[i:i + DIFF_CHUNK])],
                 env=tmp.env,
             ).stdout)
         diff = b"".join(chunks)
