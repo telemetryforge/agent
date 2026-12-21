@@ -82,6 +82,8 @@ with the binary under test (`FLUENT_BIT_BINARY`):
 - `upgrade-5.1.5.bats`: targeted regressions for functionality touched by
   the upstream v4.2.8 to v5.1.5 sync, tagged `upgrade` in addition to
   `plugins`.
+- `downstream-features.bats`: downstream features that an upstream sync must
+  not lose, tagged `downstream` in addition to `plugins`. See below.
 
 Run them against a locally built binary:
 
@@ -90,9 +92,37 @@ FLUENT_BIT_BINARY=../../source/build/bin/fluent-bit \
 ./run-bats.sh --filter-tags plugins --recursive ./tests
 ```
 
-To run only the upgrade tests, use `--filter-tags upgrade` instead.
+To run only the upgrade tests, use `--filter-tags upgrade` instead, and
+`--filter-tags downstream` for the downstream feature tests.
 These tests only need the binary and `curl`; they bind ports in the
-42000-62000 range on localhost.
+42000-62000 range on localhost. The `llm_tag` downstream test also needs
+`python3` for its mock model API and is skipped without it.
+
+#### Downstream feature tests (`downstream-features.bats`)
+
+These tests pin what we add to or remove from upstream Fluent Bit, so a sync
+that silently loses one of them fails. Each test fails against a plain
+upstream binary.
+
+- Branding: `--version`, the startup banner and the engine log line name the
+  agent and not upstream Fluent Bit.
+- Disabled plugins: every plugin that upstream enables by default and we
+  switch off is rejected with `invalid <type> plugin '<name>'`. The lists are
+  the registered plugin names, so update them when the defaults in
+  `source/cmake/plugins_options.cmake` change. The private Calyptia plugins
+  cannot be probed that way, so the test checks that their names are not in
+  the binary at all.
+- Our own plugins: the `telemetryforge` input and custom plugins send their
+  registration to a second agent instance standing in for the API, and
+  `llm_tag` retags records from the answers of a mock model API.
+
+Other downstream checks are not repeated here: the exact version, Git commit
+and build metadata (`tests/functional/common/simple.bats` and
+`verify-environment.bats`), build features we disable or require
+(`tests/functional/common/verify-hardening-config.bats`), package and
+service naming (`tests/functional/linux`), the `git_config` plugins
+(`tests/functional/plugins/git_config`) and the processors
+(`processors.bats`).
 
 #### Upgrade tests (`upgrade-<version>.bats`)
 
@@ -271,6 +301,7 @@ The currently supported tags are:
 - `integration`
 - `plugins` (per-plugin regression tests; see the plugins section above)
 - `upgrade` (targeted upstream-upgrade regression tests)
+- `downstream` (downstream features an upstream sync must keep; see the plugins section above)
 - `vagrant` (opt-in VM-based end-to-end tests; see the Windows Vagrant section above)
 
 Please ensure to correctly tag either the whole file or specific tests as required, e.g.
