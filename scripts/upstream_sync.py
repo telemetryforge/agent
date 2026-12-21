@@ -1040,11 +1040,16 @@ def is_test_source(path):
 
 
 def names_area(path, name):
-    """True when a path has the area name as a directory, or as its file name without the
-    extension and without an flb_ prefix."""
+    """True when a path has the area name as a directory, or as one or more whole leading or
+    trailing _-separated parts of its file name without the extension and an flb_ prefix."""
     parts = os.fsdecode(path).split("/")
+    if name in parts[:-1]:
+        return True
     stem = parts[-1].rsplit(".", 1)[0]
-    return name in parts[:-1] or name in (stem, stem[len("flb_"):] if stem.startswith("flb_") else stem)
+    if stem.startswith("flb_"):
+        stem = stem[len("flb_"):]
+    words = stem.split("_")
+    return any(name in ("_".join(words[:k]), "_".join(words[-k:])) for k in range(1, len(words) + 1))
 
 
 def named_plugins(data):
@@ -1078,7 +1083,7 @@ def named_plugins(data):
             stack.pop()
         m = YAML_NAME_RE.match(line)
         if m:
-            kind = next((YAML_SECTIONS[k] for _, k in reversed(stack) if k in YAML_SECTIONS), None)
+            kind = yaml_section([k for _, k in stack])
             if kind:
                 found.add((kind, m.group(1)))
             continue
@@ -1087,6 +1092,23 @@ def named_plugins(data):
             key_indent = indent + (len(m.group(2)) if m.group(2) else 0)
             stack.append((key_indent, m.group(3).lower()))
     return found
+
+
+def yaml_section(keys):
+    """Return the plugin kind of a name: line below the given YAML keys, or None.
+
+    Only a real pipeline section counts: inputs, outputs, filters or customs at the top or
+    directly under pipeline, holding the name itself, or processors (optionally below logs,
+    metrics or traces) of an input or output. A route target such as inputs > routes > to >
+    outputs is not one.
+    """
+    keys = [k for k in keys if k != b"pipeline"] if keys[:1] == [b"pipeline"] else list(keys)
+    if len(keys) == 1 and keys[0] in YAML_SECTIONS and keys[0] != b"processors":
+        return YAML_SECTIONS[keys[0]]
+    if (len(keys) in (2, 3) and keys[0] in (b"inputs", b"outputs") and keys[1] == b"processors"
+            and all(k in (b"logs", b"metrics", b"traces") for k in keys[2:])):
+        return YAML_SECTIONS[b"processors"]
+    return None
 
 
 def agent_matcher(kind, name, known):

@@ -1226,20 +1226,14 @@ agent_test() {
 	mkdir -p "$UPSTREAM/plugins/in_tail_db" "$UPSTREAM/tests/runtime"
 	echo db >"$UPSTREAM/plugins/in_tail_db/in_tail_db.c"
 	echo change >>"$UPSTREAM/plugins/in_tail/in_tail.c"
-	echo test >"$UPSTREAM/tests/runtime/in_tail_db.c"
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
 	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
-	# An upstream test file must be named after the area, not just start with its name
+	# An upstream test file whose name starts with the area name covers it
 	echo test >"$UPSTREAM/tests/runtime/in_tail_rotation.c"
 	upstream_release v1.0.2
 	run_merge --version v1.0.2
-	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
-	echo test >"$UPSTREAM/tests/runtime/in_tail.c"
-	upstream_release v1.0.3
-	run_merge --version v1.0.3
 	[ "$status" -eq 0 ]
 	lacks_path upstream-sync-todo.txt
 }
@@ -1419,4 +1413,39 @@ agent_test() {
 	run_areas
 	[ "$status" -eq 1 ]
 	[[ "$stderr" == "ERROR: "* ]]
+}
+
+@test "areas: an upstream test named with a prefix or suffix of the area covers it" {
+	merge_fixture
+	mkdir -p "$UPSTREAM/tests/internal" "$UPSTREAM/tests/integration/fts"
+	local f
+	for f in config_format config packs sdk log; do
+		echo 1 >"$UPSTREAM/src/flb_$f.c"
+	done
+	echo t >"$UPSTREAM/tests/internal/config_format_yaml.c"
+	echo t >"$UPSTREAM/tests/integration/fts/test_fts_packs.py"
+	echo t >"$UPSTREAM/tests/internal/sdk_test.py"
+	# Not whole leading or trailing parts
+	echo t >"$UPSTREAM/tests/internal/backpacks_x.c"
+	echo t >"$UPSTREAM/tests/internal/catalog.c"
+	echo t >"$UPSTREAM/tests/internal/a_log_b.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: log (1 upstream commits)' ]
+	run_areas
+	[ "$(area config | jq -c .upstream_tests)" = '["source/tests/internal/config_format_yaml.c"]' ]
+	[ "$(area config_format | jq -c .upstream_tests)" = '["source/tests/internal/config_format_yaml.c"]' ]
+	[ "$(area packs | jq -c .upstream_tests)" = '["source/tests/integration/fts/test_fts_packs.py"]' ]
+	[ "$(area sdk | jq -c .upstream_tests)" = '["source/tests/internal/sdk_test.py"]' ]
+}
+
+@test "areas: a route target under an input does not configure an output" {
+	merge_fixture
+	agent_test $'pipeline:\n  inputs:\n    - name: dummy\n      routes:\n        logs:\n          - name: forward\n            to:\n              outputs:\n                - name: forward\n  outputs:\n    - name: stdout'
+	echo change >>"$UPSTREAM/plugins/out_forward/out_forward.c"
+	upstream_release v1.0.1
+	run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: out_forward (1 upstream commits)' ]
 }
