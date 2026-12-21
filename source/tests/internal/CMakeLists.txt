@@ -294,6 +294,7 @@ endif()
 if(FLB_TESTS_LINKER_HAS_WRAP)
   set(FLB_TESTS_INTERNAL_WRAP
     flb-it-env
+    flb-it-hashtable
     flb-it-mp
     flb-it-oauth2
     flb-it-processor_sampling
@@ -360,6 +361,13 @@ if(TARGET flb-it-env AND "flb-it-env" IN_LIST FLB_TESTS_INTERNAL_WRAP)
   target_link_libraries(flb-it-env
     "-Wl,--wrap=flb_sds_create"
     "-Wl,--wrap=flb_hash_table_add")
+endif()
+
+# Fault injection for the value copy of a hash table replacement
+if(TARGET flb-it-hashtable AND "flb-it-hashtable" IN_LIST FLB_TESTS_INTERNAL_WRAP)
+  target_compile_definitions(flb-it-hashtable PRIVATE
+    FLB_TEST_HASH_TABLE_WRAP_MALLOC)
+  target_link_libraries(flb-it-hashtable "-Wl,--wrap=malloc")
 endif()
 
 # Lock tracking and fault injection for flb_oauth2_create_from_config()
