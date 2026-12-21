@@ -677,6 +677,22 @@ diff_files() {
 	[ "$(sed -n 's/^diff --git a\/\(.*\) b\/.*$/\1/p' "$BATS_TEST_TMPDIR/d/upstream.diff" | sort | uniq -d | wc -l)" -eq 0 ]
 }
 
+@test "diff: a bad chunk size is an error of diff only" {
+	diff_fixture
+	local value
+	for value in abc 0 -1; do
+		UPSTREAM_SYNC_DIFF_CHUNK=$value run --separate-stderr python3 -B "$SCRIPTS/upstream_sync.py" diff \
+			--repo "$WT" --output "$BATS_TEST_TMPDIR/d"
+		echo "$stderr"
+		[ "$status" -eq 1 ]
+		[[ "$stderr" == "ERROR: UPSTREAM_SYNC_DIFF_CHUNK"* ]]
+		[[ "$stderr" != *Traceback* ]]
+	done
+	UPSTREAM_SYNC_DIFF_CHUNK=abc run --separate-stderr python3 -B "$SCRIPTS/upstream_sync.py" verify --repo "$WT"
+	[[ "$stderr" != *Traceback* ]]
+	[[ "$stderr" != *UPSTREAM_SYNC_DIFF_CHUNK* ]]
+}
+
 @test "diff: gives the same result with the default chunk size" {
 	diff_fixture
 	diff_files >"$BATS_TEST_TMPDIR/default.list"

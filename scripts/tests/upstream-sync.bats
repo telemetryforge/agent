@@ -235,21 +235,36 @@ run_check() {
 	! grep -qv '^None$' "$BATS_TEST_TMPDIR/auth.log"
 }
 
-@test "fails when the release API answers 403 or 500" {
+@test "fails when the release API answers 403, 429 or 500, naming the rate limit for the first two" {
 	new_upstream v5.1.5 v5.1.6
 	new_downstream main:5.1:v5.1.5
-	start_api 403
+	local code
+	for code in 403 429 500; do
+		start_api "$code"
+		run_check
+		echo "$stderr"
+		[ "$status" -eq 1 ]
+		[ -z "$output" ]
+		[[ "$stderr" == "ERROR: "*"HTTP $code"* ]]
+		if [ "$code" = 500 ]; then
+			[[ "$stderr" != *"rate limit"* ]]
+		else
+			[[ "$stderr" == *"rate limit"*"GH_TOKEN"* ]]
+		fi
+		kill "$SERVER_PID"
+		rm -f "$BATS_TEST_TMPDIR/port"
+	done
+}
+
+@test "looks up each release once per run" {
+	new_upstream v5.1.4 v5.1.5 v5.1.6
+	new_downstream main:5.1:v5.1.5 release/a:5.1:v5.1.4
+	start_api ok
 	run_check
-	echo "$stderr"
-	[ "$status" -eq 1 ]
-	[ -z "$output" ]
-	kill "$SERVER_PID"
-	rm -f "$BATS_TEST_TMPDIR/port"
-	start_api 500
-	run_check
-	echo "$stderr"
-	[ "$status" -eq 1 ]
-	[ -z "$output" ]
+	[ "$status" -eq 0 ]
+	[ "$(jq -r '[.[].target] | unique | join(" ")' <<<"$output")" = v5.1.6 ]
+	# the two baselines and the target that both branches move to, once each
+	[ "$(wc -l <"$BATS_TEST_TMPDIR/auth.log")" -eq 3 ]
 }
 
 # Merge tests use upstream v1.0.0 with a few files, and a downstream main whose source/ is that release.
@@ -481,7 +496,7 @@ upstream_readme_link() {
 	cmp <(merged source/logo.bin) <(printf 'ours\0')
 	[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/logo.bin","kind":"binary","markers":false}]' ]
 	# A file at the top level is an area of its own
-	[ "$(merged upstream-sync-todo.txt)" = $'conflict: source/logo.bin (binary)\nuntested: logo.bin (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'conflict: source/logo.bin (binary)\nuntested: logo.bin (1 upstream commit)' ]
 }
 
 @test "merge: keeps our file when upstream adds a directory in its place" {
@@ -528,7 +543,7 @@ upstream_readme_link() {
 	[ "$status" -eq 0 ]
 	[ "$(merged 'source/dir with space/naïve.c')" = new ]
 	[ "$(git -C "$DOWN" -c core.quotePath=false ls-tree -r --name-only "$COMMIT" 'source/dir with space')" = 'source/dir with space/naïve.c' ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: dir with space (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: dir with space (1 upstream commit)' ]
 }
 
 @test "merge: keeps our executable bit and the upstream content" {
@@ -615,6 +630,56 @@ move_into_deleted_dir() {
 	[ "$status" -eq 1 ]
 	[[ "$stderr" == "ERROR: "*upstream-tracking.json* ]]
 	[ ! -e "$OUT/merge.json" ]
+}
+
+# Our tree marks src/core.c as binary in .gitattributes; upstream and we both change line 5
+attributes_conflict() {
+	merge_fixture
+	printf 'src/core.c binary\n' >"$ORIGIN/source/.gitattributes"
+	commit_ours "attributes"
+	text_conflict
+	upstream_release v1.0.1
+}
+
+@test "merge: the attributes of no tree or of the system apply, whatever init.defaultBranch is" {
+	attributes_conflict
+	local default
+	for default in main other; do
+		rm -rf "$OUT"
+		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=$default \
+			run_merge --version v1.0.1
+		[ "$status" -eq 0 ]
+		[ "$(jq -c .conflicts "$OUT/merge.json")" = '[{"path":"source/src/core.c","kind":"contents","markers":true}]' ]
+		merged source/src/core.c | grep -qx '<<<<<<< main'
+	done
+	# nor the attributes file of the global configuration
+	printf '*.c binary\n' >"$BATS_TEST_TMPDIR/attributes"
+	printf '[core]\n\tattributesFile = %s\n' "$BATS_TEST_TMPDIR/attributes" >"$BATS_TEST_TMPDIR/gitconfig"
+	rm -rf "$OUT"
+	GIT_CONFIG_GLOBAL=$BATS_TEST_TMPDIR/gitconfig run_merge --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(jq -r '.conflicts[0].markers' "$OUT/merge.json")" = true ]
+}
+
+@test "merge: says clearly that git 2.38 or later is needed" {
+	merge_fixture
+	upstream_clean_release
+	local real
+	real=$(command -v git)
+	mkdir -p "$BATS_TEST_TMPDIR/oldgit"
+	cat >"$BATS_TEST_TMPDIR/oldgit/git" <<-STUB
+		#!/bin/bash
+		if [ "\$*" = version ] || [ "\$*" = --version ]; then
+			echo "git version 2.37.9"
+			exit 0
+		fi
+		exec "$real" "\$@"
+	STUB
+	chmod +x "$BATS_TEST_TMPDIR/oldgit/git"
+	PATH=$BATS_TEST_TMPDIR/oldgit:$PATH run_merge --version v1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "*"git 2.38 or later"*"2.37.9"* ]]
+	[ "$(grep -c . <<<"$stderr")" -eq 1 ]
 }
 
 @test "merge: commit details" {
@@ -964,6 +1029,34 @@ run_verify() {
 	[[ "$stderr" == "ERROR: "*"no sync commit"* ]]
 }
 
+@test "verify: finds the sync commit under any grep.patternType" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	local type
+	for type in fixed basic extended perl; do
+		git -C "$DOWN" config grep.patternType "$type"
+		run_verify
+		[ "$status" -eq 0 ]
+		[ -z "$stderr" ]
+	done
+}
+
+@test "verify: a merged history without a common commit is an error, not an excuse" {
+	merge_fixture
+	upstream_clean_release
+	sync_branch
+	local orphan
+	orphan=$(git -C "$DOWN" commit-tree "$(git -C "$DOWN" mktree </dev/null)" -m "unrelated")
+	git -C "$DOWN" merge -q --no-edit --allow-unrelated-histories "$orphan"
+	# a file put back to its old content would otherwise be excused
+	printf 'readme\n' >"$DOWN/source/README.md"
+	commit_down "revert readme"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR: "*"$orphan"*"no common"* ]]
+}
+
 @test "verify: a shallow clone without the parent says to fetch the full history" {
 	merge_fixture
 	upstream_clean_release
@@ -1039,11 +1132,11 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commit)' ]
 	[ "$(jq -c .untested "$OUT/merge.json")" = '["in_tail"]' ]
 	run_areas
 	[ "$status" -eq 0 ]
-	[ "$output" = 'untested: in_tail (1 upstream commits)' ]
+	[ "$output" = 'untested: in_tail (1 upstream commit)' ]
 	[ "$(area in_tail | jq -r .untested)" = true ]
 	[ "$(area in_tail | jq -c .files)" = '["source/plugins/in_tail/in_tail.c"]' ]
 	[ "$(jq -c .untested "$OUT/areas/areas.json")" = '["in_tail"]' ]
@@ -1076,7 +1169,7 @@ agent_test() {
 	upstream_release v1.0.2
 	run_merge --version v1.0.2
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_stream_processor (1 upstream commits)\nuntested: in_var (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_stream_processor (1 upstream commit)\nuntested: in_var (1 upstream commit)' ]
 }
 
 @test "areas: a change to a file we deleted needs no test" {
@@ -1100,7 +1193,7 @@ agent_test() {
 	git -C "$ORIGIN" rm -q testing/bats/tests/core.bats
 	commit_ours "drop core test"
 	run_merge --version v1.0.1
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: core (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: core (1 upstream commit)' ]
 }
 
 @test "areas: a plugin that a platform setup turns on needs a test" {
@@ -1112,7 +1205,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: out_off (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: out_off (1 upstream commit)' ]
 }
 
 @test "areas: a short name inside another word does not cover the plugin" {
@@ -1122,7 +1215,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commit)' ]
 	# The full name, or the short name after name: in an inputs section, does cover it
 	agent_test $'pipeline:\n  inputs:\n    - name: tail'
 	run_merge --version v1.0.1
@@ -1141,7 +1234,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commit)' ]
 	# An upstream test file whose name starts with the area name covers it
 	echo test >"$UPSTREAM/tests/runtime/in_tail_rotation.c"
 	upstream_release v1.0.2
@@ -1160,7 +1253,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = $'untested: out_forward (1 upstream commits)\nuntested: out_http (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: out_forward (1 upstream commit)\nuntested: out_http (1 upstream commit)' ]
 	# The option of the right kind, and a name: line in an outputs section, do cover them
 	agent_test $'run fluent-bit -i dummy -o http\npipeline:\n  outputs:\n    - name: forward\n  inputs:\n    - name: forward'
 	run_merge --version v1.0.1
@@ -1168,7 +1261,7 @@ agent_test() {
 	# A name: line outside any section counts for no kind
 	agent_test $'- name: forward\n- name: http\n- name: forward'
 	run_merge --version v1.0.1
-	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_forward (1 upstream commits)\nuntested: out_forward (1 upstream commits)\nuntested: out_http (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_forward (1 upstream commit)\nuntested: out_forward (1 upstream commit)\nuntested: out_http (1 upstream commit)' ]
 }
 
 @test "areas: a classic Name line covers a plugin only in a section of its kind" {
@@ -1178,7 +1271,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: in_tail (1 upstream commit)' ]
 	agent_test $'cat > fluent-bit.conf <<EOF\n[INPUT]\n\tNAME tail\n\tPath /tmp/x\nEOF'
 	run_merge --version v1.0.1
 	lacks_path upstream-sync-todo.txt
@@ -1195,7 +1288,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = $'untested: json (1 upstream commits)\nuntested: log (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: json (1 upstream commit)\nuntested: log (1 upstream commit)' ]
 	# A test source named after the area, or in a directory named after it, covers it
 	mkdir -p "$UPSTREAM/tests/internal/log"
 	echo t >"$UPSTREAM/tests/internal/flb_json.c"
@@ -1220,7 +1313,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = $'untested: engine (1 upstream commits)\nuntested: in_tail (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: engine (1 upstream commit)\nuntested: in_tail (1 upstream commit)' ]
 }
 
 @test "areas: version lines in the root CMakeLists.txt need no test" {
@@ -1252,7 +1345,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = $'untested: engine (2 upstream commits)\nuntested: http_server (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: engine (2 upstream commits)\nuntested: http_server (1 upstream commit)' ]
 	run_areas
 	[ "$status" -eq 0 ]
 	[ "$(area engine | jq -c .files)" = '["source/include/fluent-bit/flb_engine.h","source/src/flb_engine.c"]' ]
@@ -1344,7 +1437,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: log (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: log (1 upstream commit)' ]
 	run_areas
 	[ "$(area config | jq -c .upstream_tests)" = '["source/tests/internal/config_format_yaml.c"]' ]
 	[ "$(area config_format | jq -c .upstream_tests)" = '["source/tests/internal/config_format_yaml.c"]' ]
@@ -1359,7 +1452,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = 'untested: out_forward (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = 'untested: out_forward (1 upstream commit)' ]
 }
 
 @test "areas: a test of a longer-named area does not cover a shorter one" {
@@ -1378,7 +1471,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_tail (1 upstream commits)\nuntested: log (1 upstream commits)\nuntested: out_azure (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: in_tail (1 upstream commit)\nuntested: log (1 upstream commit)\nuntested: out_azure (1 upstream commit)' ]
 }
 
 @test "areas: vendored test code is not an upstream test" {
@@ -1391,7 +1484,7 @@ agent_test() {
 	upstream_release v1.0.1
 	run_merge --version v1.0.1
 	[ "$status" -eq 0 ]
-	[ "$(merged upstream-sync-todo.txt)" = $'untested: lib (1 upstream commits)\nuntested: opentelemetry (1 upstream commits)' ]
+	[ "$(merged upstream-sync-todo.txt)" = $'untested: lib (1 upstream commit)\nuntested: opentelemetry (1 upstream commit)' ]
 }
 
 @test "areas: a processor name covers the filter of that name" {
@@ -1593,7 +1686,14 @@ for bad in ("Co-authored-by", "Generated with", "Claude", " AI ", "agent wrote")
 	[[ "$output" == *'- `source/gone/0.c`'* ]]
 	[[ "$output" == *"2 areas"* ]]
 	[[ "$output" == *"upstream-sync-todo.txt"* ]]
+	# true on an LTS branch too: the scripts live on main, the check runs where its workflow is
+	[[ "$output" != *"on every push"* ]]
+	[[ "$output" == *"checkout of \`main\`"* ]]
+	[[ "$output" == *"PR - Upstream sync complete"* ]]
 	plain_text <<<"$output"
+	run_pr_body --branch main
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"from a checkout of \`main\`: \`python3 scripts/upstream_sync.py areas --commit "* ]]
 }
 
 @test "pr-body: lists at most 50 items and says that the rest is in the report" {
@@ -1764,13 +1864,13 @@ issue() {
 	[ "$output" = "edit 7 reopen" ]
 }
 
-@test "issue-body: reads a record in the older form with versions as their series" {
+@test "issue-body: a record of another form lists no series" {
 	candidates_fixture
 	git -C "$UPSTREAM" tag v2.0.9
 	check_json '"v1.1.0", "v2.0.9"'
 	run_issue_body "$(issue 7 'Newer upstream Fluent Bit releases' CLOSED $'<!-- upstream-sync-issue versions: v1.1.0 v2.0.0 -->\nold')"
 	[ "$status" -eq 0 ]
-	[ "$output" = "edit 7" ]
+	[ "$output" = "edit 7 reopen" ]
 }
 
 @test "issue-body: one list, each line with the branches it is listed for" {

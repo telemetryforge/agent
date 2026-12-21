@@ -112,9 +112,19 @@ def tag_name(version):
     return "v%d.%d.%d" % version
 
 
+# The answers of the release API in this run, by URL
+_published = {}
+
+
 def is_published(tag, api):
-    """True for a published, non-draft, non-prerelease release; False on 404."""
+    """True for a published, non-draft, non-prerelease release; False on 404. Asked once per run."""
     url = f"{api.rstrip('/')}/releases/tags/{tag}"
+    if url not in _published:
+        _published[url] = lookup_release(tag, url)
+    return _published[url]
+
+
+def lookup_release(tag, url):
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
     token = os.environ.get("GH_TOKEN")
     parsed = urllib.parse.urlparse(url)
@@ -126,6 +136,9 @@ def is_published(tag, api):
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return False
+        if exc.code in (403, 429):
+            raise SyncError(f"release lookup for {tag} failed: HTTP {exc.code}; the GitHub API rate limit "
+                            "was probably hit. Set GH_TOKEN to a GitHub token to raise it")
         raise SyncError(f"release lookup for {tag} failed: HTTP {exc.code}")
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, FileNotFoundError):
@@ -210,8 +223,6 @@ def cmd_check(args):
         branches = ["main"]
     else:
         branches = list(tracking)
-    if args.version and not args.branch:
-        args.branch = "main"
     for branch in branches:
         if branch not in tracking:
             raise SyncError(f"branch {branch} is not in upstream-tracking.json")
@@ -270,6 +281,26 @@ def caller_git(repo, args, input=None, ok=(0,)):
     return git_call(["-C", repo], args, input=input, ok=ok).stdout
 
 
+# merge-tree --write-tree, which the merge needs, came with git 2.38
+GIT_MIN = (2, 38)
+# The branch that HEAD of a temporary repository names. No merge label uses it, so HEAD stays
+# unborn and no tree's .gitattributes applies to the merge, whatever init.defaultBranch says.
+UNUSED_BRANCH = "upstream-sync/unborn"
+_git_checked = []
+
+
+def require_git():
+    """Fail clearly, once per run, when git is older than GIT_MIN."""
+    if _git_checked:
+        return
+    out = git_call([], ["version"]).stdout.decode("utf-8", "replace").strip()
+    m = re.match(r"git version ([0-9]+)\.([0-9]+)", out)
+    if not m or tuple(int(x) for x in m.groups()) < GIT_MIN:
+        raise SyncError("git %d.%d or later is required for merge-tree --write-tree; this is %s"
+                        % (GIT_MIN + (out or "an unknown git",)))
+    _git_checked.append(True)
+
+
 class TempRepo:
     """A temporary bare repository that reads the caller's objects through alternates.
 
@@ -278,19 +309,23 @@ class TempRepo:
     """
 
     def __init__(self, repo):
+        require_git()
         self.repo = repo
         self.dir = tempfile.mkdtemp(prefix="upstream-sync-")
         try:
             self.git_dir = os.path.join(self.dir, "repo.git")
             self.env = {k: v for k, v in os.environ.items() if k not in LOCAL_GIT_ENV}
             self.env.update(WRAP_IDENT)
+            # Neither the system's nor the user's attributes apply to the merge
+            self.env["GIT_ATTR_NOSYSTEM"] = "1"
             fmt = caller_git(repo, ["rev-parse", "--show-object-format"]).decode().strip()
             objects = caller_git(
                 repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]
             ).decode().strip()
-            git_call([], ["init", "-q", "--bare", f"--object-format={fmt}", self.git_dir], env=self.env)
+            git_call([], ["init", "-q", "--bare", f"--object-format={fmt}",
+                          f"--initial-branch={UNUSED_BRANCH}", self.git_dir], env=self.env)
             for key, value in (("core.hooksPath", os.devnull), ("gc.auto", "0"),
-                               ("maintenance.auto", "false")):
+                               ("maintenance.auto", "false"), ("core.attributesFile", os.devnull)):
                 self.git(["config", key, value])
             with open(os.path.join(self.git_dir, "objects", "info", "alternates"), "w") as f:
                 f.write(objects + "\n")
@@ -700,7 +735,7 @@ MARKER_RE = re.compile(rb"(?m)^(<<<<<<<|>>>>>>>)( |$)")
 def find_sync_commit(repo, head):
     """Return (commit, from_tag or None, to_tag) of the newest sync commit in the first-parent history of head."""
     out = caller_git(repo, [
-        "log", "--no-show-signature", "--first-parent", "-z", "--grep=^Upstream-To:",
+        "log", "--no-show-signature", "--first-parent", "-z", "--basic-regexp", "--grep=^Upstream-To:",
         "--format=%H%x1f%s%x1f%(trailers:key=Upstream-To,valueonly,separator=%x1e)"
         "%x1f%(trailers:key=Upstream-From,valueonly,separator=%x1e)",
         "--end-of-options", head,
@@ -758,13 +793,14 @@ def base_changed_paths(tmp, parent, tips):
     for tip in tips:
         proc = tmp.git(["merge-base", parent, tip], ok=(0, 1))
         start = proc.decode().strip()
-        if start:
-            out = tmp.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only",
-                           start, tip, "--", "source"])
-            paths = out.split(b"\0")
-        else:
-            out = tmp.git(["ls-tree", "-r", "-z", "--name-only", tip, "source"])
-            paths = out.split(b"\0")
+        if not start:
+            # Every path of such a history would count as changed by the base branch
+            raise SyncError(f"{tip} was merged into the sync branch but has no common history with "
+                            f"{parent}, the branch before the sync, so its changes cannot be told "
+                            "apart from the sync; remove that merge")
+        out = tmp.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only",
+                       start, tip, "--", "source"])
+        paths = out.split(b"\0")
         changed.update(p[len(b"source/"):] for p in paths if p.startswith(b"source/"))
     return changed
 
@@ -1279,8 +1315,8 @@ def removed_by_upstream(tmp, ours, merged, base_tree, their_tree, renamed_by_us)
 
 
 def untested_lines(areas):
-    return [f"untested: {a['name']} ({a['commits']} upstream commits)".encode("utf-8", "surrogateescape")
-            for a in areas["areas"] if a["untested"]]
+    return [f"untested: {a['name']} ({a['commits']} upstream commit{'' if a['commits'] == 1 else 's'})"
+            .encode("utf-8", "surrogateescape") for a in areas["areas"] if a["untested"]]
 
 
 def render_report(data):
@@ -1392,8 +1428,12 @@ def cmd_areas(args):
 # our branch before the sync had already changed from the upstream baseline.
 
 
-# Paths per git call; lowered in tests through UPSTREAM_SYNC_DIFF_CHUNK
-DIFF_CHUNK = int(os.environ.get("UPSTREAM_SYNC_DIFF_CHUNK", "200"))
+def diff_chunk():
+    """Paths per git call: 200, lowered in tests through UPSTREAM_SYNC_DIFF_CHUNK."""
+    value = os.environ.get("UPSTREAM_SYNC_DIFF_CHUNK", "200")
+    if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+        raise SyncError(f"UPSTREAM_SYNC_DIFF_CHUNK must be a positive number, not {value!r}")
+    return int(value)
 
 
 def modified_upstream_paths(base, theirs, ours):
@@ -1421,6 +1461,7 @@ def cmd_diff(args):
         from_tag = read_baseline_at(args.repo, parent)
     if parse_version(from_tag) is None:
         raise SyncError(f"sync commit {commit}: Upstream-From '{from_tag}' is not a vX.Y.Z release")
+    chunk = diff_chunk()
 
     with TempRepo(args.repo) as tmp:
         fetch_tags(tmp, args.upstream, [from_tag, to_tag])
@@ -1430,11 +1471,11 @@ def cmd_diff(args):
                                         tmp.ls_tree(source_tree(tmp, parent)))
         # In chunks, so that the command line stays short; git diff has no pathspec file
         chunks = []
-        for i in range(0, len(paths), DIFF_CHUNK):
+        for i in range(0, len(paths), chunk):
             chunks.append(git_call(
                 [f"--git-dir={tmp.git_dir}", "--literal-pathspecs", "-c", "core.quotepath=false"],
                 ["diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
-                 base_tree, their_tree, "--", *(os.fsdecode(p) for p in paths[i:i + DIFF_CHUNK])],
+                 base_tree, their_tree, "--", *(os.fsdecode(p) for p in paths[i:i + chunk])],
                 env=tmp.env,
             ).stdout)
         diff = b"".join(chunks)
@@ -1461,10 +1502,8 @@ SUBJECT_LIMIT = 120
 PATH_LIMIT = 200
 ISSUE_TITLE = "Newer upstream Fluent Bit releases"
 ISSUE_RECORD = "<!-- upstream-sync-issue series:"
-# The record of the listed series; an older form listed versions, which are read as their series
-ISSUE_RECORD_RE = re.compile(
-    r"\A<!-- upstream-sync-issue (?:series:((?: [0-9]+\.[0-9]+)*)|versions:((?: v[0-9]+\.[0-9]+\.[0-9]+)*)) -->(?:\n|\Z)"
-)
+# The record of the listed series, on the first line of the issue body
+ISSUE_RECORD_RE = re.compile(r"\A<!-- upstream-sync-issue series:((?: [0-9]+\.[0-9]+)*) -->(?:\n|\Z)")
 # A candidate must change something under one of these top-level directories of upstream
 CODE_DIRS = (b"plugins", b"src", b"include", b"lib", b"cmake")
 CANDIDATE_RE = re.compile(
@@ -1685,8 +1724,8 @@ def render_pr_body(branch, from_tag, to_tag, commit, data, web, report_url):
     if report_url:
         lines.append(f"- Full report: {report_url}")
     else:
-        lines.append(f"- Full report: run `python3 scripts/upstream_sync.py areas --commit {commit} "
-                     "--output DIR` to write it to DIR/report.md")
+        lines.append(f"- Full report: run this from a checkout of `main`: `python3 scripts/upstream_sync.py areas "
+                     f"--commit {commit} --output DIR` to write it to DIR/report.md")
     lines += [
         "",
         f"The sync commit {commit} merges the release into the branch. Files that we have not "
@@ -1737,7 +1776,9 @@ def render_pr_body(branch, from_tag, to_tag, commit, data, web, report_url):
         "- Each line of `upstream-sync-todo.txt` is dealt with: by resolving the conflict, by adding a "
         "test, or by recording why none is needed. The line is removed and the decision explained in "
         "the commit message. The file is deleted when it is empty.",
-        "- The sync check passes. It runs `python3 scripts/upstream_sync.py verify` on every push.",
+        "- The sync check passes: `python3 scripts/upstream_sync.py verify --repo <worktree of this branch>`, "
+        "run from a checkout of `main`, where the sync scripts are. Where this branch has the "
+        "`PR - Upstream sync complete` workflow, that check also runs it on this PR.",
         "- The PR is marked ready for review once that is done.",
     ]
     return "\n".join(lines) + "\n"
@@ -1780,11 +1821,7 @@ def series_of(version):
 def issue_record(body):
     """The series that an issue body records on its first line."""
     m = ISSUE_RECORD_RE.match((body or "").replace("\r\n", "\n"))
-    if not m:
-        return set()
-    if m.group(1) is not None:
-        return set(m.group(1).split())
-    return {series_of(v) for v in m.group(2).split()}
+    return set(m.group(1).split()) if m else set()
 
 
 def render_issue_body(entries, candidates, web, remote):
