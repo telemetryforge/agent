@@ -523,25 +523,27 @@ reduce runner disk usage while retaining debugging information.
 
 **Inputs:**
 
-- `branch` - A branch tracked in `upstream-tracking.json`. Default: `main`
-- `version` - The upstream release to sync to, `vX.Y.Z`. Empty means the newest release of the series of the branch, as `upstream_sync.py check` reports it. Only `main` may move to a later series
-- `dry-run` - Produce the report without creating a PR or updating the issue. Default: `true`
+- `branch` - A branch tracked in `upstream-tracking.json`. Empty, the default, means every tracked branch
+- `version` - The upstream release to sync to, `vX.Y.Z`. Only allowed with `branch`. Empty means the newest release of the series of each branch, as `upstream_sync.py check` reports it. Only `main` may move to a later series, so a series change is only started by hand, for `main` with a version
+- `dry-run` - Produce the reports without creating a PR or updating the issue. Default: `true`
 
-**Purpose:** Merges the newest upstream Fluent Bit release of the series that a branch follows and opens a draft PR for review. Also keeps the one issue about newer upstream series up to date.
+**Purpose:** Merges the newest upstream Fluent Bit release of the series that each tracked branch follows and opens a draft PR for review, one per branch. Also keeps the one issue about newer upstream series up to date.
 
 **Jobs:**
 
-1. **merge** - Runs `scripts/ci-upstream-sync.sh merge`: checks the branch, merges the release into the branch as a commit object and writes its report. Uploads the `upstream-sync` artifact: the check result, `merge.json`, `areas.json`, `report.md` and `sync.bundle`, a git bundle of the sync commit that needs its parent. Then checks every tracked branch for the issue. Has `contents: read` and no secrets, because it processes upstream content. Writes the check results and the report to the job summary
-2. **publish** - Skipped for a dry run. Gets the CI token as `cron-lts-update-branches.yaml` does, checks the bundle with `scripts/ci-upstream-sync.sh receive`, then runs `scripts/publish-upstream-sync.sh --scheduled`, checks `check-all.json` with `validate-check` and runs `scripts/upstream-series-issue.sh`
+1. **branches** - Runs `scripts/ci-upstream-sync.sh branches`, which reads `upstream-tracking.json` at the checked-out commit, checks the inputs and every branch name, and outputs the matrix of branches, each with an artifact name without a slash (`upstream-sync-release-26.4-lts` for `release/26.4-lts`). Then `scripts/ci-upstream-sync.sh check-all` checks every tracked branch for the issue and uploads `check-all.json` as the `upstream-sync-check` artifact; a failure there is only a warning. Has `contents: read` and no secrets
+2. **merge** - One job per branch of the matrix, without fail-fast. Runs `scripts/ci-upstream-sync.sh merge`: checks the branch, merges the release into the branch as a commit object, writes its report and runs `verify` on it. Uploads the artifact of the branch: the check result, `merge.json`, `areas.json`, `report.md`, `verify.txt`, `result.json` and `sync.bundle`, a git bundle of the sync commit that needs its parent. Has `contents: read` and no secrets, because it processes upstream content. Writes the check result, the report and the result of `verify` to the job summary
+3. **publish** - Skipped for a dry run. One job per branch of the matrix, without fail-fast, also when the merge of another branch failed. Gets the CI token as `cron-lts-update-branches.yaml` does, checks `result.json` of the artifact of its branch with `scripts/ci-upstream-sync.sh result`, checks the bundle with `receive`, then runs `scripts/publish-upstream-sync.sh --scheduled`
+4. **issue** - Runs once, after the branches. For a run that is not a dry run, gets the CI token, checks `check-all.json` with `validate-check` and runs `scripts/upstream-series-issue.sh`. Fails the run when the check of all branches failed
 
 **Key Features:**
 
 - The same scripts run locally: `scripts/sync-upstream.sh` does the whole sync in a new worktree
 - The publish job uses nothing from the artifact as a command or path. It only takes the commit of the bundle, after checking that the bundle has one head, a commit titled `feat: update to upstream <version>` whose only parent is the tip of the branch on origin now
-- Without a newer release the run ends successfully and only updates the issue
-- PRs are drafts on `sync/upstream-<branch with / as ->-<version>`, labelled `upstream-sync` and `build-packages`. An existing branch or PR for the version, open or closed, or an older open sync PR of the same series, means no new PR
-- `receive` accepts only a commit that changes `source/`, `upstream-sync-todo.txt` and `upstream-tracking.json`, and `validate-check` checks the check result before the issue is updated
-- The requested branch is checked and synced first. When the check of all branches fails, the issue is not updated and the run fails at its end, after the report is uploaded and the PR is published
+- Without a newer release for a branch, its jobs end successfully; the issue is still updated
+- PRs are drafts on `sync/upstream-<branch with / as ->-<version>`, labelled `upstream-sync` and `build-packages`. An existing PR for the version, open or closed, or an older open sync PR of the same series, means no new PR. A branch of that name without a PR that is not this sync unchanged fails the publish job of that branch, so that it is not left without a PR unnoticed
+- `result` accepts only the branch of the matrix entry, a `vX.Y.Z` version and a full commit SHA. `receive` accepts only a commit that changes `source/`, `upstream-sync-todo.txt` and `upstream-tracking.json`, and `validate-check` checks the check result before the issue is updated
+- Each branch is checked and synced on its own. When the check of all branches fails, the issue is not updated and the run fails at its end, after the reports are uploaded and the PRs are published
 - One concurrency group without cancelling a running run. GitHub keeps only one pending run per group, so when several runs are dispatched quickly, a pending one in the middle can be cancelled
 
 ### PR Upstream Sync Check
@@ -1294,35 +1296,49 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   participant Manual as workflow_dispatch
-  participant Merge as merge
+  participant Br as branches
+  participant Merge as merge (per branch)
   participant Up as fluent/fluent-bit
-  participant Art as Artifact
-  participant Pub as publish
+  participant Art as Artifacts
+  participant Pub as publish (per branch)
+  participant Iss as issue
   participant GCP as GCP Secrets
   participant GH as GitHub
 
-  Manual->>Merge: branch + version + dry-run
-  Merge->>Up: Fetch release tags, read the release API
-  Merge->>Merge: check the branch
-  alt A release to sync
-    Merge->>Merge: merge, areas, bundle of the sync commit
-  else Nothing to sync
-    Merge->>Merge: Empty version output
-  end
-  Merge->>Merge: check all tracked branches, a warning when it fails
-  Merge->>Art: check-all.json, report, sync.bundle
-  Merge->>Merge: Job summary with check result and report
+  Manual->>Br: branch + version + dry-run
+  Br->>Br: branches: check the inputs and the names in upstream-tracking.json, output the matrix
+  Br->>Up: check all tracked branches, a warning when it fails
+  Br->>Art: upstream-sync-check: check-all.json
 
-  opt not dry-run
-    Pub->>GCP: Get the CI token
-    Pub->>Art: Download
-    opt A release to sync
-      Pub->>Pub: receive: check the bundle, add its commit
-      Pub->>GH: publish-upstream-sync.sh --scheduled: push branch, open draft PR
+  loop Each branch of the matrix, without fail-fast
+    Merge->>Up: Fetch release tags, read the release API
+    Merge->>Merge: check the branch
+    alt A release to sync
+      Merge->>Merge: merge, areas, bundle of the sync commit, verify
+    else Nothing to sync
+      Merge->>Merge: Empty version in result.json
     end
-    Pub->>Pub: validate-check of check-all.json
-    Pub->>GH: upstream-series-issue.sh: create or update the issue
+    Merge->>Art: upstream-sync-<branch>: result.json, report, verify.txt, sync.bundle
+    Merge->>Merge: Job summary with check result, report and verify
+
+    opt not dry-run
+      Pub->>GCP: Get the CI token
+      Pub->>Art: Download the artifact of the branch
+      Pub->>Pub: result: check result.json
+      opt A release to sync
+        Pub->>Pub: receive: check the bundle, add its commit
+        Pub->>GH: publish-upstream-sync.sh --scheduled: push branch, open draft PR
+      end
+    end
   end
+
+  opt not dry-run and the check of all branches passed
+    Iss->>GCP: Get the CI token
+    Iss->>Art: Download check-all.json
+    Iss->>Iss: validate-check of check-all.json
+    Iss->>GH: upstream-series-issue.sh: create or update the issue
+  end
+  Iss->>Iss: Fail the run when the check of all branches failed
 ```
 
 ## Configuration Files

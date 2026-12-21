@@ -2,20 +2,35 @@
 set -euo pipefail
 
 # The steps of the upstream sync workflows that have logic, so that they can be run and tested
-# locally. cron-upstream-releases.yaml runs "merge" in a job without secrets, which hands the sync
-# commit over as a bundle, and "receive" in the job that publishes it. pr-upstream-sync.yaml runs
-# "verify-pr". The logic of the sync is in upstream_sync.py. Needs no GitHub login and pushes nothing.
+# locally. cron-upstream-releases.yaml runs "branches" and "check-all" first, then for each branch
+# "merge" in a job without secrets, which hands the sync commit over as a bundle, and "result" and
+# "receive" in the job that publishes it. pr-upstream-sync.yaml runs "verify-pr". The logic of the
+# sync is in upstream_sync.py. Needs no GitHub login and pushes nothing.
 #
 # Usage: ci-upstream-sync.sh COMMAND [OPTIONS]
+#   branches [--branch B] [--version V]
+#       Print the branches to sync as a JSON list for a job matrix, each entry with the branch and
+#       the name of its artifact: upstream-sync- and the branch, with every character other than a
+#       letter, digit, '.', '_' or '-' replaced by '-'. Also written as matrix= to GITHUB_OUTPUT.
+#       Without B, or with B empty, every branch in upstream-tracking.json; with B, only that tracked
+#       branch. V needs B. Every name must be a safe branch name ([A-Za-z0-9._/-], valid for git,
+#       not starting with '-') and the artifact names must differ; otherwise nothing is output.
+#   check-all --output DIR
+#       Check all tracked branches into DIR/check-all.json, for the issue about newer series. A
+#       failure is only a warning, with status 0, so that one broken branch entry does not stop the
+#       sync of the others. Writes check-all=ok or failed to GITHUB_OUTPUT.
 #   merge --branch B [--version V] --output DIR
 #       Check B into DIR/check.json and sync it to V, or to the target that check reports. Without a
 #       target there is nothing to sync. Otherwise write the sync commit (DIR/merge.json), its report
-#       (DIR/areas.json, DIR/report.md) and a bundle of the commit (DIR/sync.bundle). No ref is
-#       changed. Then check all tracked branches into DIR/check-all.json, for the issue about newer
-#       series; when that fails it is only a warning, so that one broken branch entry does not stop
-#       the sync of the others. Writes version= and commit= (both empty without a target) and
-#       check-all=ok or failed to GITHUB_OUTPUT, and the check results and report to
-#       GITHUB_STEP_SUMMARY, when set.
+#       (DIR/areas.json, DIR/report.md), a bundle of the commit (DIR/sync.bundle) and the result of
+#       verify on it (DIR/verify.txt; work left in a new sync is expected, so verify does not fail
+#       the merge). No ref is changed. Last, write DIR/result.json with the branch, version and
+#       commit (both empty without a target), and version= and commit= to GITHUB_OUTPUT.
+#   result --output DIR --branch B
+#       Check DIR/result.json of the merge of B, which comes from a job that processed upstream
+#       content, and write its version= and commit= to GITHUB_OUTPUT. Fails when the file is
+#       missing, is for another branch, or has anything but a vX.Y.Z version and a full commit SHA
+#       (or both empty).
 #   bundle --commit SHA --file FILE
 #       Write a bundle with the one commit SHA, which must have exactly one parent. The parent is a
 #       prerequisite, so the bundle holds only the new objects. No ref is changed.
@@ -31,8 +46,11 @@ set -euo pipefail
 #       Run the upstream_sync.py verify next to this script on the history of DIR up to SHA, so that
 #       a PR cannot change the check that it is checked with. Fetches the PR ref from origin of DIR
 #       when SHA is missing, and the full history when DIR is shallow.
+# The results of check, the report and the output of verify go to GITHUB_STEP_SUMMARY when it is
+# set, and each WARNING of verify also becomes a warning annotation when GITHUB_ACTIONS is true.
 # GH_TOKEN is optional: it only raises the rate limit of the upstream release API.
-# Environment: UPSTREAM_URL, UPSTREAM_API, GH_TOKEN, REPO_ROOT, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY.
+# Environment: UPSTREAM_URL, UPSTREAM_API, GH_TOKEN, REPO_ROOT, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY,
+# GITHUB_ACTIONS.
 
 SCRIPT_DIR=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)
 SYNC_PY=$SCRIPT_DIR/upstream_sync.py
@@ -52,7 +70,7 @@ case $COMMAND in
 	usage
 	exit 0
 	;;
-merge | bundle | receive | validate-check | verify-pr) ;;
+branches | check-all | merge | result | bundle | receive | validate-check | verify-pr) ;;
 *) fail "unknown command $COMMAND; see --help" ;;
 esac
 
@@ -113,6 +131,47 @@ summary() {
 	else
 		cat >/dev/null
 	fi
+}
+
+# Print file $2 as a Markdown code block of language $1, with a fence longer than any run of
+# backticks in it, so that no text of the file can end the block
+fenced() {
+	# shellcheck disable=SC2016 # the backticks are Python text, not a command substitution
+	python3 -c '
+import re, sys
+text = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+fence = "`" * max([3] + [len(m) + 1 for m in re.findall("`+", text)])
+sys.stdout.write(fence + sys.argv[1] + "\n" + text + ("" if text.endswith("\n") or not text else "\n") + fence + "\n")
+' "$1" "$2"
+}
+
+# Print a workflow warning annotation for each WARNING line of file $1. The text is untrusted
+# (paths), so %, CR and LF are escaped as the runner expects and no "::" is left in it.
+annotate_warnings() {
+	python3 -c '
+import sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines():
+    if line.startswith("WARNING: "):
+        text = line[len("WARNING: "):].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        while "::" in text:
+            text = text.replace("::", ": :")
+        print("::warning::" + text)
+' "$1"
+}
+
+# Add the output of verify in file $1 to the summary under the heading $2, and its warnings as
+# annotations in GitHub Actions
+report_verify() {
+	{
+		printf '### %s\n\n' "$2"
+		if [ -s "$1" ]; then
+			fenced text "$1"
+		else
+			printf 'No errors or warnings.\n'
+		fi
+		printf '\n'
+	} | summary
+	[ "${GITHUB_ACTIONS:-}" != true ] || annotate_warnings "$1"
 }
 
 # Write the bundle of commit $1 to the absolute path $2
@@ -188,29 +247,138 @@ print(e["target"] or "-", "true" if e["series_change"] else "false")
 			cat "$OUTPUT/report.md"
 			printf '\n'
 		} | summary
+		# A new sync usually has work left, which verify reports as errors: they do not fail the merge
+		upstream_sync verify --head "$commit" >"$OUTPUT/verify.txt" 2>&1 || true
+		echo "verify of the sync commit:"
+		cat "$OUTPUT/verify.txt"
+		report_verify "$OUTPUT/verify.txt" "Verify of the sync commit"
 	fi
 
-	# All branches, only for the issue about newer series
+	python3 -c '
+import json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump({"branch": sys.argv[2], "version": sys.argv[3], "commit": sys.argv[4]}, f)
+    f.write("\n")
+' "$OUTPUT/result.json" "$BRANCH" "$version" "$commit" || fail "cannot write $OUTPUT/result.json"
+	if [ -n "${GITHUB_OUTPUT:-}" ]; then
+		printf 'version=%s\ncommit=%s\n' "$version" "$commit" >>"$GITHUB_OUTPUT"
+	fi
+}
+
+cmd_check_all() {
+	[ -n "$OUTPUT" ] || fail "--output is required; see --help"
+	OUTPUT=$(absolute "$OUTPUT")
+	mkdir -p "$OUTPUT" || fail "cannot create $OUTPUT"
+	cd "$REPO_ROOT"
 	local check_all=ok errors
 	if errors=$(upstream_sync check 2>&1 >"$OUTPUT/check-all.json"); then
 		{
-			printf '### Check of all tracked branches\n\n```json\n'
-			cat "$OUTPUT/check-all.json"
-			printf '```\n'
+			printf '## Check of all tracked branches\n\n'
+			fenced json "$OUTPUT/check-all.json"
 		} | summary
 	else
 		check_all=failed
 		rm -f "$OUTPUT/check-all.json"
 		warn "the check of all tracked branches failed, so the issue about newer series is not updated: $errors"
+		printf '%s\n' "$errors" >"$OUTPUT/check-all-errors.txt"
 		{
-			printf '### Check of all tracked branches\n\nWARNING: it failed, so the issue about newer series is not updated:\n\n```text\n'
-			printf '%s\n' "$errors"
-			printf '```\n'
+			printf '## Check of all tracked branches\n\nWARNING: it failed, so the issue about newer series is not updated:\n\n'
+			fenced text "$OUTPUT/check-all-errors.txt"
 		} | summary
 	fi
-	if [ -n "${GITHUB_OUTPUT:-}" ]; then
-		printf 'version=%s\ncommit=%s\ncheck-all=%s\n' "$version" "$commit" "$check_all" >>"$GITHUB_OUTPUT"
-	fi
+	[ -z "${GITHUB_OUTPUT:-}" ] || printf 'check-all=%s\n' "$check_all" >>"$GITHUB_OUTPUT"
+}
+
+cmd_branches() {
+	[ -z "$VERSION" ] || check_version "$VERSION"
+	[ -z "$VERSION" ] || [ -n "$BRANCH" ] ||
+		fail "--version needs --branch: a version is only synced into one named branch"
+	local matrix names name
+	matrix=$(python3 -c '
+import json, re, sys
+path, wanted = sys.argv[1:3]
+SAFE = re.compile(r"[A-Za-z0-9._/-]+")
+
+
+def fail(message):
+    sys.stderr.write("ERROR: " + message + "\n")
+    sys.exit(1)
+
+
+try:
+    with open(path, encoding="utf-8") as f:
+        tracked = json.load(f)["branches"]
+    names = list(tracked)
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    fail(f"cannot read the tracked branches from {path}: {exc}")
+if wanted:
+    if wanted not in tracked:
+        fail(f"branch {wanted} is not in upstream-tracking.json")
+    names = [wanted]
+if not names:
+    fail(f"{path} tracks no branch")
+entries, artifacts = [], {}
+for name in names:
+    if not isinstance(name, str) or not SAFE.fullmatch(name) or name.startswith("-"):
+        fail(f"upstream-tracking.json tracks {json.dumps(name)}, which is not a safe branch name")
+    artifact = "upstream-sync-" + re.sub(r"[^A-Za-z0-9._-]", "-", name)
+    if artifact in artifacts:
+        fail(f"branches {artifacts[artifact]} and {name} would have the same artifact name {artifact}")
+    artifacts[artifact] = name
+    entries.append({"branch": name, "artifact": artifact})
+print(json.dumps(entries, separators=(",", ":")))
+' "$REPO_ROOT/upstream-tracking.json" "$BRANCH") || exit 1
+	# Each name again with the rules of git; the names cannot hold a newline
+	names=$(python3 -c 'import json, sys; print("\n".join(e["branch"] for e in json.loads(sys.argv[1])))' "$matrix") ||
+		fail "cannot read the list of branches"
+	while IFS= read -r name; do
+		git check-ref-format "refs/heads/$name" ||
+			fail "upstream-tracking.json tracks '$name', which is not a valid branch name"
+	done <<<"$names"
+	echo "$matrix"
+	[ -z "${GITHUB_OUTPUT:-}" ] || printf 'matrix=%s\n' "$matrix" >>"$GITHUB_OUTPUT"
+}
+
+cmd_result() {
+	[ -n "$OUTPUT" ] || fail "--output is required; see --help"
+	check_branch_name
+	OUTPUT=$(absolute "$OUTPUT")
+	[ -f "$OUTPUT/result.json" ] ||
+		fail "$OUTPUT/result.json is missing: the merge of $BRANCH did not finish, so there is nothing to publish"
+	local values
+	values=$(python3 -c '
+import json, re, sys
+path, branch = sys.argv[1:3]
+
+
+def fail(message):
+    sys.stderr.write(f"ERROR: {path} is not the result of the merge of {branch}: {message}\n")
+    sys.exit(1)
+
+
+try:
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+except (OSError, ValueError) as exc:
+    fail(str(exc))
+if not isinstance(data, dict) or set(data) != {"branch", "version", "commit"}:
+    fail("it must have exactly the keys branch, version and commit")
+if data["branch"] != branch:
+    fail("it is for branch " + repr(data["branch"]))
+version, commit = data["version"], data["commit"]
+if not isinstance(version, str) or not isinstance(commit, str):
+    fail("version and commit must be strings")
+if (version == "") != (commit == ""):
+    fail("version and commit must both be set or both be empty")
+if version and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
+    fail(f"version {version!r} is not vX.Y.Z")
+if commit and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+    fail(f"commit {commit!r} is not a full commit SHA")
+print(f"version={version}")
+print(f"commit={commit}")
+' "$OUTPUT/result.json" "$BRANCH") || exit 1
+	echo "$values"
+	[ -z "${GITHUB_OUTPUT:-}" ] || printf '%s\n' "$values" >>"$GITHUB_OUTPUT"
 }
 
 cmd_bundle() {
@@ -391,11 +559,20 @@ cmd_verify_pr() {
 			fail "cannot fetch the full history into $REPO"
 	fi
 	echo "Verifying the sync in the history of $HEAD_SHA with $SYNC_PY"
-	python3 -B "$SYNC_PY" verify --repo "$REPO" --head "$HEAD_SHA"
+	local log status=0
+	log=$(mktemp "${TMPDIR:-/tmp}/upstream-sync-verify.XXXXXX") || fail "cannot create a temporary file"
+	python3 -B "$SYNC_PY" verify --repo "$REPO" --head "$HEAD_SHA" 2>"$log" || status=$?
+	cat "$log" >&2
+	report_verify "$log" "Verify of the upstream sync"
+	rm -f "$log"
+	exit "$status"
 }
 
 case $COMMAND in
+branches) cmd_branches ;;
+check-all) cmd_check_all ;;
 merge) cmd_merge ;;
+result) cmd_result ;;
 bundle) cmd_bundle ;;
 receive) cmd_receive ;;
 validate-check) cmd_validate_check ;;

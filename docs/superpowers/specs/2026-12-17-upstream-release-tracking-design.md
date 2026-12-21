@@ -174,16 +174,18 @@ It needs only git, standard command line tools and access to the upstream reposi
 
 **`cron-upstream-releases.yaml`** runs daily and by manual dispatch. Manual inputs:
 
-- `branch`: a tracked branch, `main` by default.
-- `version`: an upstream release. Empty means the normal check.
+- `branch`: a tracked branch. Empty by default, which means every tracked branch, as in a scheduled run.
+- `version`: an upstream release, only together with `branch`. Empty means the normal check.
 - `dry-run`: on by default, as in the other maintenance workflows. It produces the report without creating a PR or issue.
 
 A manual version must be newer than the baseline and must be a published stable release. For `main` it can be in any later series, and the PR then also updates the series in `upstream-tracking.json`. LTS branches only accept versions in their own series. The local script follows the same rules.
 
-A missed daily run does no harm, because the next one finds the same release. Jobs are separated by access:
+A missed daily run does no harm, because the next one finds the same release. A run first lists the branches to sync, then checks and merges each branch in its own job, so that every tracked branch gets its PR and one failing branch does not stop the others. Jobs are separated by access:
 
-1. **Check and merge:** read-only, no secrets. Produces the commit as a git bundle, plus the report.
-2. **Publish:** has the existing CI token. Pushes the branch without force and opens the PR.
+1. **Check and merge:** read-only, no secrets. Produces the commit as a git bundle, plus the report, per branch.
+2. **Publish:** has the existing CI token. Pushes the branch without force and opens the PR, per branch.
+
+The issue about newer series is updated once per run, after the branches.
 
 **`pr-upstream-sync.yaml`** runs on every PR. It runs the verification script when the branch starts with `sync/upstream-`, and passes straight away otherwise. This lets its check be required by branch protection without holding up other PRs. Making it required on each tracked branch is a settings change. (by hand)
 

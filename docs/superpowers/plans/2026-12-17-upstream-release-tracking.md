@@ -248,7 +248,7 @@ Issue: title `Newer upstream Fluent Bit releases`, label `upstream-sync`, at mos
 
 **Files:** Create `.github/workflows/cron-upstream-releases.yaml`, `.github/workflows/pr-upstream-sync.yaml`. Modify `.github/workflows/README.md`, `.github/workflows/AGENTS.md`.
 
-- `cron-upstream-releases.yaml`: `workflow_dispatch` with `branch` (default `main`), `version` and `dry-run` (default true). The daily schedule is added in Task 11. Job `merge` has `contents: read` and no secrets, and uploads a git bundle and the report. Job `publish` runs only when it is not a dry run, gets the CI token as `cron-lts-update-branches.yaml` does, and calls the two publish scripts. One concurrency group, without cancelling.
+- `cron-upstream-releases.yaml`: `workflow_dispatch` with `branch` (default empty, meaning every tracked branch; changed in the final fix wave), `version` (only with `branch`) and `dry-run` (default true). A first job lists the branches, `merge` and `publish` run as a matrix over them, and the issue is updated once. The daily schedule is added in Task 11. Job `merge` has `contents: read` and no secrets, and uploads a git bundle and the report. Job `publish` runs only when it is not a dry run, gets the CI token as `cron-lts-update-branches.yaml` does, and calls the two publish scripts. One concurrency group, without cancelling.
 - `pr-upstream-sync.yaml`: on every `pull_request`, `contents: read`, full history. Job name `PR - Upstream sync complete`. It runs `verify --head` on the PR's head SHA when `github.head_ref` starts with `sync/upstream-`, and passes otherwise.
 - `github.head_ref` and all inputs reach scripts through `env`, never inside `run`.
 
@@ -284,5 +284,5 @@ Each step needs my go-ahead, because it publishes something or changes settings.
 - [ ] **Step 3:** Make `PR - Upstream sync complete` a required check on each tracked branch. (by hand)
 - [ ] **Step 4:** Sync `release/25.10-lts` to v4.0.14, add tests for its untested areas in `upgrade-4.0.14.bats`, run the new tests against the agent from before and after, and complete the review.
 - [ ] **Step 5:** Do the same for `release/26.4-lts` and v4.1.2, including its two conflicts.
-- [ ] **Step 6:** Add the daily schedule `17 5 * * *` to `cron-upstream-releases.yaml`.
+- [ ] **Step 6:** Add the daily schedule `17 5 * * *` to `cron-upstream-releases.yaml`. A scheduled run has no inputs: it syncs every tracked branch, each in its own matrix job, and updates the issue once.
 - [ ] **Step 7:** When `release/26.10-lts` exists, add it to `upstream-tracking.json` with series 4.2 and update its README row.

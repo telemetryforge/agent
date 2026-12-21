@@ -1775,8 +1775,13 @@ commit_with() {
 	[ "$status" -eq 0 ]
 	local commit
 	commit=$(jq -r .commit "$BATS_TEST_TMPDIR/out/merge.json")
-	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=v1.0.1\ncommit=%s\ncheck-all=ok' "$commit")" ]
-	[ "$(jq -r '.[0].target' "$BATS_TEST_TMPDIR/out/check-all.json")" = v1.0.1 ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=v1.0.1\ncommit=%s' "$commit")" ]
+	[ "$(jq -c . "$BATS_TEST_TMPDIR/out/result.json")" = "$(printf '{"branch":"main","version":"v1.0.1","commit":"%s"}' "$commit")" ]
+	# the check of all branches is a job of its own now
+	[ ! -e "$BATS_TEST_TMPDIR/out/check-all.json" ]
+	# verify ran on the sync commit, and its result is in the summary
+	[ -e "$BATS_TEST_TMPDIR/out/verify.txt" ]
+	grep -q '^### Verify' "$BATS_TEST_TMPDIR/summary"
 	[ -s "$BATS_TEST_TMPDIR/out/areas.json" ]
 	[ -s "$BATS_TEST_TMPDIR/out/report.md" ]
 	[ "$(git bundle list-heads "$BATS_TEST_TMPDIR/out/sync.bundle" | cut -d' ' -f1)" = "$commit" ]
@@ -1799,8 +1804,8 @@ commit_with() {
 	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
 		run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
 	[ "$status" -eq 0 ]
-	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=\ncommit=\ncheck-all=ok')" ]
-	[ "$(jq -c '.[0].newer_series' "$BATS_TEST_TMPDIR/out/check-all.json")" = '["v1.1.0"]' ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=\ncommit=')" ]
+	[ "$(jq -c . "$BATS_TEST_TMPDIR/out/result.json")" = '{"branch":"main","version":"","commit":""}' ]
 	[ ! -e "$BATS_TEST_TMPDIR/out/sync.bundle" ]
 	[ ! -e "$BATS_TEST_TMPDIR/out/merge.json" ]
 	grep -q "Nothing to sync" "$BATS_TEST_TMPDIR/summary"
@@ -1818,8 +1823,18 @@ commit_with() {
 	local commit
 	commit=$(jq -r .commit "$BATS_TEST_TMPDIR/out/merge.json")
 	[ "$(git -C "$DOWN" show "$commit:upstream-tracking.json" | jq -r '.branches.main.series')" = 1.1 ]
-	# all tracked branches are still checked for the issue
-	[ "$(jq -r '.[0].branch' "$BATS_TEST_TMPDIR/out/check-all.json")" = main ]
+}
+
+@test "ci merge: verify does not fail the merge of a sync with work left, and goes to the summary" {
+	sync_fixture
+	upstream_conflict_release
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
+		run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	grep -q '^ERROR: .*upstream-sync-todo.txt' "$BATS_TEST_TMPDIR/out/verify.txt"
+	grep -q '^ERROR: .*upstream-sync-todo.txt' "$BATS_TEST_TMPDIR/summary"
+	[ -s "$BATS_TEST_TMPDIR/out/sync.bundle" ]
 }
 
 @test "ci merge: fails for a branch that is not tracked, and for a failing merge" {
@@ -1860,6 +1875,42 @@ pr_fixture() {
 	pr_fixture upstream_conflict_release
 	run_ci verify-pr --repo "$PR" --head "$HEAD_SHA" --pr-ref refs/pull/1/head
 	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"* ]]
+}
+
+@test "ci verify-pr: writes the result to the job summary and each warning as an escaped annotation" {
+	sync_fixture
+	local odd='source/examples/a%b::c```.conf'
+	printf 'x\n' >"$UPSTREAM/${odd#source/}"
+	upstream_clean_release
+	run_sync
+	[ "$status" -eq 0 ]
+	echo local >>"$WT/$odd"
+	git -C "$WT" commit -q -am "edit after the merge"
+	HEAD_SHA=$(git -C "$WT" rev-parse HEAD)
+	git -C "$WT" push -q "$ORIGIN" "HEAD:refs/pull/1/head"
+	PR=$BATS_TEST_TMPDIR/pr
+	git clone -q "file://$ORIGIN" "$PR"
+	GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
+		run_ci verify-pr --repo "$PR" --head "$HEAD_SHA" --pr-ref refs/pull/1/head
+	[ "$status" -eq 0 ]
+	[[ "$stderr" == *"WARNING: $odd"* ]]
+	grep -Fq "WARNING: $odd" "$BATS_TEST_TMPDIR/summary"
+	# the fence is longer than any run of backticks in the text
+	grep -qx '````' "$BATS_TEST_TMPDIR/summary"
+	local annotation
+	annotation=$(grep '^::warning::' <<<"$output")
+	[ "$(grep -c . <<<"$annotation")" -eq 1 ]
+	[[ "$annotation" == *'source/examples/a%25b: :c```.conf'* ]]
+	[[ "${annotation#::warning::}" != *"::"* ]]
+}
+
+@test "ci verify-pr: an incomplete sync puts its errors in the summary and fails" {
+	pr_fixture upstream_conflict_release
+	GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
+		run_ci verify-pr --repo "$PR" --head "$HEAD_SHA" --pr-ref refs/pull/1/head
+	[ "$status" -eq 1 ]
+	grep -q '^ERROR: .*upstream-sync-todo.txt' "$BATS_TEST_TMPDIR/summary"
 	[[ "$stderr" == *"ERROR:"* ]]
 }
 
@@ -2011,7 +2062,7 @@ good_check() {
 	sync_fixture
 	upstream_clean_release
 	cd "$DOWN"
-	run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+	run_ci check-all --output "$BATS_TEST_TMPDIR/out"
 	[ "$status" -eq 0 ]
 	run_ci validate-check --check "$BATS_TEST_TMPDIR/out/check-all.json"
 	[ "$status" -eq 0 ]
@@ -2054,22 +2105,151 @@ good_check() {
 	[ "$status" -eq 1 ]
 }
 
-@test "ci merge: a broken entry of another branch is a warning, and the sync of this branch goes on" {
+@test "ci merge: a broken entry of another branch does not stop the sync of this branch" {
+	sync_fixture
+	upstream_clean_release
+	jq '.branches["release/gone"] = {series: "1.0"}' "$DOWN/upstream-tracking.json" >"$BATS_TEST_TMPDIR/t.json"
+	cp "$BATS_TEST_TMPDIR/t.json" "$DOWN/upstream-tracking.json"
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	grep -qx 'version=v1.0.1' "$BATS_TEST_TMPDIR/gh-output"
+	[ -s "$BATS_TEST_TMPDIR/out/sync.bundle" ]
+}
+
+@test "ci check-all: writes the check of all tracked branches and check-all=ok" {
+	sync_fixture
+	upstream_clean_release
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
+		run_ci check-all --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = check-all=ok ]
+	[ "$(jq -r '.[0].target' "$BATS_TEST_TMPDIR/out/check-all.json")" = v1.0.1 ]
+	grep -Fq '"target": "v1.0.1"' "$BATS_TEST_TMPDIR/summary"
+}
+
+@test "ci check-all: a broken entry is a warning with status 0 and check-all=failed" {
 	sync_fixture
 	upstream_clean_release
 	jq '.branches["release/gone"] = {series: "1.0"}' "$DOWN/upstream-tracking.json" >"$BATS_TEST_TMPDIR/t.json"
 	cp "$BATS_TEST_TMPDIR/t.json" "$DOWN/upstream-tracking.json"
 	cd "$DOWN"
 	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output GITHUB_STEP_SUMMARY=$BATS_TEST_TMPDIR/summary \
-		run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+		run_ci check-all --output "$BATS_TEST_TMPDIR/out"
 	[ "$status" -eq 0 ]
-	grep -qx 'version=v1.0.1' "$BATS_TEST_TMPDIR/gh-output"
-	grep -qx 'check-all=failed' "$BATS_TEST_TMPDIR/gh-output"
-	[ -s "$BATS_TEST_TMPDIR/out/sync.bundle" ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = check-all=failed ]
 	[ ! -e "$BATS_TEST_TMPDIR/out/check-all.json" ]
 	[[ "$stderr" == *"WARNING:"*"release/gone"* ]]
 	grep -q 'WARNING' "$BATS_TEST_TMPDIR/summary"
 	grep -q 'release/gone' "$BATS_TEST_TMPDIR/summary"
+}
+
+# A tracking file in the clone with the given branch names, each on series 1.0
+tracked() {
+	local args=() b
+	for b in "$@"; do
+		args+=(--arg "$b" 1.0)
+	done
+	jq -n '{branches: ($ARGS.named | map_values({series: .}))}' "${args[@]}" >"$DOWN/upstream-tracking.json"
+}
+
+@test "ci branches: lists every tracked branch for the matrix, with an artifact name without a slash" {
+	sync_fixture
+	tracked main release/26.4-lts
+	cd "$DOWN"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci branches
+	[ "$status" -eq 0 ]
+	local want='[{"branch":"main","artifact":"upstream-sync-main"},{"branch":"release/26.4-lts","artifact":"upstream-sync-release-26.4-lts"}]'
+	[ "$(jq -c . <<<"$output")" = "$want" ]
+	[ "$(sed -n 's/^matrix=//p' "$BATS_TEST_TMPDIR/gh-output" | jq -c .)" = "$want" ]
+	[ "$(grep -c . "$BATS_TEST_TMPDIR/gh-output")" -eq 1 ]
+	# empty values, as the workflow passes them, mean every branch
+	run_ci branches --branch "" --version ""
+	[ "$status" -eq 0 ]
+	[ "$(jq -c . <<<"$output")" = "$want" ]
+}
+
+@test "ci branches: a named branch is the only one, and a version needs a named branch" {
+	sync_fixture
+	tracked main release/26.4-lts
+	cd "$DOWN"
+	run_ci branches --branch release/26.4-lts --version v1.0.1
+	[ "$status" -eq 0 ]
+	[ "$(jq -c . <<<"$output")" = '[{"branch":"release/26.4-lts","artifact":"upstream-sync-release-26.4-lts"}]' ]
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci branches --version v1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"--version"*"--branch"* ]]
+	[ ! -e "$BATS_TEST_TMPDIR/gh-output" ]
+	run_ci branches --branch release/other
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"release/other"*"upstream-tracking.json"* ]]
+	run_ci branches --branch main --version 1.0.1
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+}
+
+@test "ci branches: refuses a tracked name that is not a safe branch name, before any output" {
+	sync_fixture
+	cd "$DOWN"
+	local bad
+	for bad in 'bad name' '-x' 'a..b' 'a$(id)' 'a"b' 'release/x.lock'; do
+		tracked main "$bad"
+		GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci branches
+		[ "$status" -eq 1 ]
+		[[ "$stderr" == "ERROR:"* ]]
+		[ -z "$output" ]
+		[ ! -e "$BATS_TEST_TMPDIR/gh-output" ]
+	done
+	# two names with the same artifact name
+	tracked release/a release-a
+	run_ci branches
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"artifact"* ]]
+	# no branch at all
+	tracked
+	run_ci branches
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"* ]]
+}
+
+@test "ci result: hands the version and commit of a merge artifact to the publish job, after checks" {
+	sync_fixture
+	upstream_clean_release
+	cd "$DOWN"
+	run_ci merge --branch main --output "$BATS_TEST_TMPDIR/out"
+	[ "$status" -eq 0 ]
+	local commit
+	commit=$(jq -r .commit "$BATS_TEST_TMPDIR/out/merge.json")
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci result --output "$BATS_TEST_TMPDIR/out" --branch main
+	[ "$status" -eq 0 ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=v1.0.1\ncommit=%s' "$commit")" ]
+	# another branch than the matrix entry
+	run_ci result --output "$BATS_TEST_TMPDIR/out" --branch release/x
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"release/x"* ]]
+	# bad values
+	local bad
+	for bad in '{"branch":"main","version":"v1.0.1\nx=y","commit":"'"$commit"'"}' \
+		'{"branch":"main","version":"v1.0.1","commit":"HEAD"}' \
+		'{"branch":"main","version":"","commit":"'"$commit"'"}' \
+		'{"branch":"main","version":"v1.0.1","commit":"'"$commit"'","x":1}' '[]'; do
+		printf '%s\n' "$bad" >"$BATS_TEST_TMPDIR/out/result.json"
+		rm -f "$BATS_TEST_TMPDIR/gh-output"
+		GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci result --output "$BATS_TEST_TMPDIR/out" --branch main
+		[ "$status" -eq 1 ]
+		[ ! -e "$BATS_TEST_TMPDIR/gh-output" ]
+	done
+	# nothing to sync
+	printf '{"branch":"main","version":"","commit":""}\n' >"$BATS_TEST_TMPDIR/out/result.json"
+	GITHUB_OUTPUT=$BATS_TEST_TMPDIR/gh-output run_ci result --output "$BATS_TEST_TMPDIR/out" --branch main
+	[ "$status" -eq 0 ]
+	[ "$(cat "$BATS_TEST_TMPDIR/gh-output")" = "$(printf 'version=\ncommit=')" ]
+	# a merge that did not finish
+	rm "$BATS_TEST_TMPDIR/out/result.json"
+	run_ci result --output "$BATS_TEST_TMPDIR/out" --branch main
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"result.json"* ]]
 }
 
 @test "ci merge: a broken entry of the branch itself fails" {
