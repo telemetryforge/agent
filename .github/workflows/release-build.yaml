@@ -180,6 +180,8 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           output-file: image-ubi-sbom.spdx
+          # The release step attaches the SBOMs, and replacing them here fails when a failed release is re-run
+          upload-release-assets: false
 
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         if: ${{ needs.build-image.result == 'success' }}
@@ -189,6 +191,8 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           output-file: image-debian-sbom.spdx
+          # The release step attaches the SBOMs, and replacing them here fails when a failed release is re-run
+          upload-release-assets: false
 
       - name: Generate JSON schema from container
         if: ${{ needs.build-image.result == 'success' }}
