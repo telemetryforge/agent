@@ -169,8 +169,9 @@ runs-on: ${{ env.LINUX_AMD_RUNNER }}
 
 `build-config.json` in the repository root controls build targets:
 
-- `.linux_targets` — full set of Linux targets used for PR builds
-- `.release.linux_targets` — reduced set used for main/release branch and tag builds
+- `.linux_targets`: full set of Linux targets used for PR builds
+- `.release.linux_targets`: reduced set used for main/release branch and tag builds
+- `.container_platforms`: container image platforms of the branch, read by `scripts/get-container-platforms.sh`. It differs per branch (25.10 has no `s390x`), and the sync from `main` leaves it alone
 
 ## Version Scheme
 
