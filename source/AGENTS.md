@@ -1,5 +1,19 @@
 # Repository Guidelines
 
+## Skills
+
+- Task-specific guidance lives in [skills/](skills/README.md). Before changing
+  code, read [skills/fluent-bit/SKILL.md](skills/fluent-bit/SKILL.md) and
+  follow its reading order for the task: testing, patch and review workflow,
+  pipeline architecture and subsystem patterns.
+- Paths and commands in the skill are relative to this directory (`source/`).
+  Use the configure commands in this file, which add the Telemetry Forge Agent
+  options. The skill's `.github/workflows/call-windows-unit-tests.yaml` does
+  not exist in this repository; Windows builds and tests follow the
+  [repository root AGENTS.md](../AGENTS.md).
+- This file and the root [AGENTS.md](../AGENTS.md) state the repository rules.
+  When a skill and either file disagree, the `AGENTS.md` wins.
+
 ## Preferred Commands
 - Configure: `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
 - Configure on Windows: in the VM from [dev/windows](../dev/windows/README.md), use the vcpkg

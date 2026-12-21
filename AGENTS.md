@@ -5,6 +5,20 @@ Telemetry Forge Agent maintains a downstream Fluent Bit source tree in
 in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 [testing AGENTS.md](testing/AGENTS.md) when working in those directories.
 
+## Skills
+
+- Before changing code under `source/`, read
+  [source/AGENTS.md](source/AGENTS.md) and the Fluent Bit skill at
+  [source/skills/fluent-bit/SKILL.md](source/skills/fluent-bit/SKILL.md), then
+  follow the skill's reading order for the task. The skill is copied from
+  upstream Fluent Bit; do not edit it here except as part of an upstream sync.
+- Paths and commands in the skill are relative to `source/`, not to this
+  repository's root. Its Windows CI workflow,
+  `.github/workflows/call-windows-unit-tests.yaml`, does not exist here: follow
+  the Windows rules in this file instead.
+- `AGENTS.md` files state the repository rules. When a skill and an
+  `AGENTS.md` disagree, the `AGENTS.md` wins.
+
 ## Sessions, pull requests and merging
 
 - Every session that will produce a pull request works in its own git
