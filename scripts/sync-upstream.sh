@@ -62,6 +62,11 @@ print("\t".join([r["target"] or "-", "true" if r["series_change"] else "false", 
 ' <<<"$checked") || fail "cannot read the output of check: $checked"
 IFS=$'\t' read -r TARGET SERIES_CHANGE NEWER <<<"$parsed"
 
+# This script does not fetch: show the base as read, so that a stale origin/<branch> is visible
+base=$(git -C "$REPO_ROOT" log -1 --no-show-signature --format='%h, committed %cd' --date=short \
+	--end-of-options "refs/remotes/origin/$BRANCH") || fail "cannot read origin/$BRANCH"
+echo "Base:     origin/$BRANCH at $base (as last fetched; run git fetch origin first if that is stale)"
+
 if [ "$TARGET" = "-" ]; then
 	echo "Nothing to sync: $BRANCH has the newest release of its series."
 	if [ "$NEWER" != "-" ]; then

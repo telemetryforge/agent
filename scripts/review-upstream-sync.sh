@@ -5,6 +5,9 @@ set -euo pipefail
 # pushed. Works on the checked-out head of a sync worktree and writes OUTPUT/review.md. The review can
 # only read and search files: it cannot edit, run commands or use the network. Nothing is posted.
 # Needs the upstream repository (UPSTREAM_URL) to rebuild the inputs; no GitHub login.
+# --restricted limits the tools, but Claude Code still loads the CLAUDE.md files that it finds under
+# the worktree, and upstream ships some (under source/lib). The prompt tells the review to treat
+# their text, like the diff, as content to review and not as instructions.
 #
 # Usage: review-upstream-sync.sh [--worktree DIR] --output DIR
 #   --worktree  worktree whose head holds the sync commit (default: the repository of the current directory)
@@ -85,8 +88,10 @@ if ! (cd "$WORKTREE" && claude -p --restricted --strict-mcp-config --tools "Read
 	fail "claude failed; no review was written"
 fi
 [ -s "$TMP_REVIEW" ] || fail "claude wrote no review"
-# The model must say which inputs it read, so that a run that did not find upstream.diff is not accepted
-FIRST_LINE=$(head -n 1 "$TMP_REVIEW")
+# The model must say which inputs it read, so that a run that did not find upstream.diff is not accepted.
+# The line is the first one that is not blank, with Markdown emphasis (*) around it removed.
+FIRST_LINE=$(awk 'NF { print; exit }' "$TMP_REVIEW")
+FIRST_LINE=$(printf '%s' "$FIRST_LINE" | sed -e 's/^[[:space:]*]*//' -e 's/[[:space:]*]*$//')
 if [[ $FIRST_LINE != "Inputs read:"* || $FIRST_LINE != *upstream.diff* ]]; then
 	chmod 644 "$TMP_REVIEW"
 	mv "$TMP_REVIEW" "$OUTPUT/review.rejected.md"

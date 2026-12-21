@@ -75,6 +75,10 @@ refs() {
 	[ -z "$(git -C "$WT" status --porcelain)" ]
 	[[ "$output" == *"$BRANCH"* ]]
 	[[ "$output" == *"$WT"* ]]
+	# the base as read, so that a stale origin/main shows: this script does not fetch
+	local base
+	base=$(git -C "$DOWN" log -1 --format='%h, committed %cd' --date=short origin/main)
+	[[ "${lines[0]}" == "Base:"*"origin/main at $base"*"git fetch"* ]]
 	# The sync is complete: nothing is left to do but the review and publishing
 	[[ "$output" == *"review-upstream-sync.sh"* ]]
 	[[ "$output" == *"publish-upstream-sync.sh"* ]]
@@ -251,6 +255,7 @@ refs() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"Nothing to sync"* ]]
 	[[ "$output" == *"v1.1.0"* ]]
+	[[ "$output" == *"origin/main at $(git -C "$DOWN" rev-parse --short origin/main)"* ]]
 	[ ! -e "$WT" ]
 	[ ! -e "$BATS_TEST_TMPDIR/results" ]
 	[ -z "$(ls -A "$TMPDIR")" ]
@@ -589,6 +594,28 @@ rejected_review() {
 	run_review --worktree "$WT" --output "$REVIEW_OUT"
 	[ "$status" -eq 0 ]
 	[ ! -e "$REVIEW_OUT/review.rejected.md" ]
+}
+
+@test "review: accepts the Inputs read line after blank lines and in bold" {
+	review_fixture
+	fake_claude "printf '\\n  \\n**Inputs read: upstream.diff, report.md**\\nthe review\\n'"
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 0 ]
+	grep -q 'the review' "$REVIEW_OUT/review.md"
+	# bold or not, it must still name upstream.diff
+	fake_claude "printf '\\n**Inputs read: report.md**\\nreview\\n'"
+	run_review --worktree "$WT" --output "$REVIEW_OUT"
+	[ "$status" -eq 1 ]
+	[ ! -e "$REVIEW_OUT/review.md" ]
+	[ -s "$REVIEW_OUT/review.rejected.md" ]
+}
+
+@test "review: the prompt treats renames and instructions in the diff or a CLAUDE.md as content" {
+	local p=$SCRIPTS/upstream-sync-review.md
+	grep -qi 'rename' "$p"
+	grep -q 'CLAUDE.md' "$p"
+	# the script says that --restricted still loads CLAUDE.md files of the worktree
+	sed -n '1,/^SCRIPT_DIR=/p' "$SCRIPTS/review-upstream-sync.sh" | grep -q 'CLAUDE.md'
 }
 
 @test "review: refuses an output directory inside the worktree, also through a link" {
