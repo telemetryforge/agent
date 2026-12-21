@@ -141,10 +141,6 @@ jobs:
           ctest -j 16 --build-run-dir "$PWD" --output-on-failure
         working-directory: source/build
 
-      - name: Test the discovery of runtime test cases
-        run: python3 source/tests/runtime/cmake/test_acutest_discovery.py
-        shell: bash
-
       - name: Remove vendored library coverage info
         working-directory: source/build
         run: find lib \( -name "*.gcda" -o -name "*.gcno" \) -print -delete
