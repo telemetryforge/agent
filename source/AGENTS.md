@@ -6,10 +6,12 @@
   code, read [skills/fluent-bit/SKILL.md](skills/fluent-bit/SKILL.md) and
   follow its reading order for the task: testing, patch and review workflow,
   pipeline architecture and subsystem patterns.
-- Paths and commands in the skill are relative to this directory (`source/`).
-  Use the configure commands in this file, which add the Telemetry Forge Agent
-  options. The skill's `.github/workflows/call-windows-unit-tests.yaml` does
-  not exist in this repository; Windows builds and tests follow the
+- Shell commands and source paths in the skill are relative to this directory
+  (`source/`); its companion documents, such as `testing.md`, are next to
+  `SKILL.md`. Use the configure commands in this file, which add the Telemetry
+  Forge Agent options. The skill's
+  `.github/workflows/call-windows-unit-tests.yaml` does not exist in this
+  repository; Windows builds and tests follow the
   [repository root AGENTS.md](../AGENTS.md).
 - This file and the root [AGENTS.md](../AGENTS.md) state the repository rules.
   When a skill and either file disagree, the `AGENTS.md` wins.
@@ -103,10 +105,10 @@ Keep changes scoped: plugin logic in its plugin directory, shared behavior in `s
 - Prefer focused `ctest -R ...` runs or specific test binaries when the touched area is known.
 - Windows supports `tests/runtime`, `flb-rt-*` targets, and runtime CTest
   matches. Configure with `-DFLB_TESTS_RUNTIME=On` and run applicable focused
-  runtime coverage. In `.github/workflows/call-windows-unit-tests.yaml`, keep
-  runtime execution disabled for x86 and ARM64 unless the workflow scope
-  explicitly changes; that exclusion controls GitHub Actions running time only.
-  It does not apply to local agents or AI cloud builds.
+  runtime coverage. Upstream's Windows unit-test workflow disables runtime
+  tests for x86 and ARM64 to control GitHub Actions running time; this
+  repository does not have that workflow. That CI-only restriction does not
+  apply to local agents or AI cloud builds.
 - Use `tests/integration` when validating end-to-end plugin behavior, network
   protocols, downstream request generation, or local fake-server interactions
   that are awkward to cover in `ctest` binaries alone.

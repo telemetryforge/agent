@@ -12,8 +12,9 @@ in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
   [source/skills/fluent-bit/SKILL.md](source/skills/fluent-bit/SKILL.md), then
   follow the skill's reading order for the task. The skill is copied from
   upstream Fluent Bit; do not edit it here except as part of an upstream sync.
-- Paths and commands in the skill are relative to `source/`, not to this
-  repository's root. Its Windows CI workflow,
+- Shell commands and source paths in the skill are relative to `source/`, not
+  to this repository's root. Its companion documents, such as `testing.md`,
+  are in `source/skills/fluent-bit/`. Its Windows CI workflow,
   `.github/workflows/call-windows-unit-tests.yaml`, does not exist here: follow
   the Windows rules in this file instead.
 - `AGENTS.md` files state the repository rules. When a skill and an
