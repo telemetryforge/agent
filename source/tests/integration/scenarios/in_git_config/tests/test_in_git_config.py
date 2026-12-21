@@ -53,6 +53,10 @@ class GitRepository:
     def branch(self, name):
         self._git("checkout", "-q", "-b", name)
 
+    def head(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
 
 @pytest.fixture
 def repository(tmp_path):
@@ -326,6 +330,20 @@ def test_startup_fetch_skips_a_commit_that_cannot_start(agent, repository):
     log = agent.run("working", repo=repository.path, path="one",
                     check=lambda service: time.sleep(3), **NO_POLL)
     assert "new commit detected" not in log
+
+
+def test_startup_fetch_publishes_the_loaded_commit(agent, repository):
+    """The info metric must not wait for the next poll after a reload."""
+    repository.commit(one="from one")
+    sha = repository.head()[:7]
+
+    def scrape(service):
+        url = f"http://127.0.0.1:{service.flb.http_monitoring_port}/api/v2/metrics/prometheus"
+        service.wait_for_condition(
+            lambda: f'sha="{sha}"' in requests.get(url, timeout=5).text,
+            timeout=10, interval=0.2, description="git_config info metric")
+
+    agent.run("from one", repo=repository.path, path="one", check=scrape, **NO_POLL)
 
 
 class GitHttpServer(ThreadingHTTPServer):

@@ -1220,6 +1220,10 @@ static int cb_git_config_commit(struct flb_input_instance *ins,
 
     commit_if_reloaded(ctx);
     if (!config_ref_exists(ctx, "new")) {
+#ifdef FLB_HAVE_METRICS
+        /* The config had no SHA to report at init, as it was not committed yet */
+        update_info_metric(ctx);
+#endif
         flb_input_collector_pause(ctx->commit_coll_fd, ins);
     }
 
