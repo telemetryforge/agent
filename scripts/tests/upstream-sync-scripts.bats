@@ -525,8 +525,11 @@ run_review() {
 	grep -qi untrusted "$SCRIPTS/upstream-sync-review.md"
 	grep -q 'not instructions' "$SCRIPTS/upstream-sync-review.md"
 	grep -q 'upstream.diff' "$SCRIPTS/upstream-sync-review.md"
-	# no emoji or em dash in the prompt or in cubic.yaml
-	run python3 - "$SCRIPTS/upstream-sync-review.md" "$ROOT/cubic.yaml" <<-'PY'
+	# no emoji or em dash in the prompt or in cubic.yaml. The weekly update copies only .github/ and
+	# scripts/ to the LTS branches, which have no cubic.yaml: there only the prompt is checked.
+	local files=("$SCRIPTS/upstream-sync-review.md")
+	[ ! -e "$ROOT/cubic.yaml" ] || files+=("$ROOT/cubic.yaml")
+	run python3 - "${files[@]}" <<-'PY'
 		import re, sys
 		bad = re.compile("[\u2014\u2600-\u27bf\U0001f300-\U0001faff]")
 		for name in sys.argv[1:]:
@@ -536,6 +539,8 @@ run_review() {
 }
 
 @test "cubic.yaml has one Upstream sync rule and does not set check_drafts" {
+	# Cubic reads cubic.yaml from the default branch only, and the LTS branches do not have it
+	[ -e "$ROOT/cubic.yaml" ] || skip "no cubic.yaml in this checkout, as on the LTS branches"
 	run python3 - "$ROOT/cubic.yaml" <<-'PY'
 		import re, sys
 		t = open(sys.argv[1]).read()
