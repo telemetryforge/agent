@@ -312,7 +312,7 @@ reduce runner disk usage while retaining debugging information.
 5. **workflow-file-format-pr** - Verifies workflow files are formatted
 6. **prchecker-lint** - Validates PR title format (conventional commits)
 7. **actions-pin-sha** - Checks workflow action pinning to SHAs
-8. **zizmor-lint** - Runs zizmor security linting for workflows
+8. **zizmor-lint** - Runs zizmor security linting for workflows and fails on any finding, using the pinned zizmor version and the repository `zizmor.yml` configuration
 
 **Key Features:**
 

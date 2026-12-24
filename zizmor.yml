@@ -1,1 +1,10 @@
+# https://docs.zizmor.sh/configuration/
 rules:
+  # Keep the widely supported ./ syntax for local actions and reusable workflows
+  # until the $/ self-repository syntax is supported by our other tooling (actionlint)
+  self-repository:
+    disable: true
+  misfeature:
+    ignore:
+      # Converting the cmd steps away from shell: cmd needs a native Windows build to verify
+      - call-build-windows-packages.yaml

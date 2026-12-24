@@ -85,6 +85,67 @@ struct flb_in_telemetryforge {
     struct flb_fstore_file *fs_file;
 };
 
+#ifdef FLB_HAVE_TLS
+/*
+ * The TLS backend ignores a version it does not recognize and keeps its own
+ * default, so a typo would weaken the minimum without any error. Return the
+ * rank of a version, oldest first, or -1 when it is not one we accept.
+ */
+static int tls_version_rank(const char *version)
+{
+    static const char *const versions[] = {
+        "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3", NULL
+    };
+    int i;
+
+    for (i = 0; versions[i] != NULL; i++) {
+        if (strcasecmp(version, versions[i]) == 0) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+/* The defaults of the OpenSSL backend when a setting is left out */
+#define TLS_DEFAULT_MIN_RANK 1  /* TLSv1.1 */
+#define TLS_DEFAULT_MAX_RANK 3  /* TLSv1.3 */
+
+static int tls_versions_check(struct flb_input_instance *ins)
+{
+    int min = TLS_DEFAULT_MIN_RANK;
+    int max = TLS_DEFAULT_MAX_RANK;
+
+    if (ins->tls_min_version) {
+        min = tls_version_rank(ins->tls_min_version);
+        if (min < 0) {
+            flb_plg_error(ins, "invalid tls.min_version '%s': use TLSv1, TLSv1.1, "
+                          "TLSv1.2 or TLSv1.3", ins->tls_min_version);
+            return -1;
+        }
+    }
+
+    if (ins->tls_max_version) {
+        max = tls_version_rank(ins->tls_max_version);
+        if (max < 0) {
+            flb_plg_error(ins, "invalid tls.max_version '%s': use TLSv1, TLSv1.1, "
+                          "TLSv1.2 or TLSv1.3", ins->tls_max_version);
+            return -1;
+        }
+    }
+
+    /* Otherwise every version is disabled and no connection can be made */
+    if (min > max) {
+        flb_plg_error(ins, "tls.min_version '%s' is newer than tls.max_version '%s'",
+                      ins->tls_min_version ? ins->tls_min_version : "TLSv1.1",
+                      ins->tls_max_version ? ins->tls_max_version : "TLSv1.3");
+        return -1;
+    }
+
+    return 0;
+}
+#endif
+
 /*
  * Create the client TLS context when api_url uses https://. The context is
  * owned by the plugin: ins->tls only exists when the user sets 'tls on', and
@@ -93,6 +154,12 @@ struct flb_in_telemetryforge {
 static int tls_init(struct flb_in_telemetryforge *ctx)
 {
     struct flb_input_instance *ins = ctx->ins;
+
+#ifdef FLB_HAVE_TLS
+    if (tls_versions_check(ins) != 0) {
+        return -1;
+    }
+#endif
 
     if (strncmp(ctx->api_url, "https://", 8) != 0) {
 #ifdef FLB_HAVE_TLS
@@ -121,6 +188,18 @@ static int tls_init(struct flb_in_telemetryforge *ctx)
 
     if (ins->tls_crl_file && flb_tls_set_crl_file(ctx->tls, ins->tls_crl_file) != 0) {
         flb_plg_error(ins, "could not load tls.crl_file");
+        return -1;
+    }
+
+    if ((ins->tls_min_version || ins->tls_max_version) &&
+        flb_tls_set_minmax_proto(ctx->tls, ins->tls_min_version,
+                                 ins->tls_max_version) != 0) {
+        flb_plg_error(ins, "could not set tls.min_version or tls.max_version");
+        return -1;
+    }
+
+    if (ins->tls_ciphers && flb_tls_set_ciphers(ctx->tls, ins->tls_ciphers) != 0) {
+        flb_plg_error(ins, "could not set tls.ciphers");
         return -1;
     }
 

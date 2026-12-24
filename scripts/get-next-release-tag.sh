@@ -97,6 +97,21 @@ if [[ "$BRANCH" == "main" ]]; then
 	while git rev-parse -q --verify "refs/tags/$SERIES.$NUMBER" >/dev/null; do
 		NUMBER=$((NUMBER + 1))
 	done
+	# Versions only go up: after a release ahead of its week, such as v26.12.4 with no
+	# v26.12.2, the free number of an earlier week is older than the last release.
+	LAST_TAG=""
+	for TAG in $(release_tags "$SERIES_REGEX" "$TAG_PATTERN"); do
+		if [[ " $LTS_SERIES " != *" ${TAG%.*} "* ]]; then
+			LAST_TAG=$TAG
+		fi
+	done
+	if [[ -n "$LAST_TAG" ]]; then
+		NEWEST=$(printf '%s\n' "$LAST_TAG" "$SERIES.$NUMBER" | sort -V | tail -n 1)
+		if [[ "$NEWEST" == "$LAST_TAG" ]]; then
+			SERIES=${LAST_TAG%.*}
+			NUMBER=$((${LAST_TAG##*.} + 1))
+		fi
+	fi
 else
 	# tail reads all of its input, unlike head which can make git fail with SIGPIPE
 	LAST_TAG=$(release_tags "$SERIES_REGEX" "$TAG_PATTERN" | tail -n 1)

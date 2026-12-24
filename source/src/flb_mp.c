@@ -1202,8 +1202,10 @@ static int mp_object_to_cfl(void **ptr, msgpack_object *o)
 struct cfl_object *flb_mp_object_to_cfl(msgpack_object *o)
 {
     int ret;
+    int type;
     void *out = NULL;
     struct cfl_object *obj;
+    struct cfl_variant *variant;
 
     /* For now, only allow to convert to map (kvlist) or array */
     if (o->type != MSGPACK_OBJECT_MAP && o->type != MSGPACK_OBJECT_ARRAY) {
@@ -1221,17 +1223,41 @@ struct cfl_object *flb_mp_object_to_cfl(msgpack_object *o)
         return NULL;
     }
 
-    ret = cfl_object_set(obj, ret, out);
-    if (ret == -1) {
-        if (ret == CFL_OBJECT_KVLIST) {
+    type = ret;
+
+    /*
+     * Wrap the container in a variant here rather than in cfl_object_set():
+     * when cfl_object_set() fails it may or may not have destroyed the
+     * container already, so the caller cannot tell what it still owns.
+     */
+    if (type == CFL_OBJECT_KVLIST) {
+        variant = cfl_variant_create_from_kvlist(out);
+        if (!variant) {
             cfl_kvlist_destroy(out);
         }
-        else if (ret == CFL_OBJECT_ARRAY) {
+    }
+    else {
+        variant = cfl_variant_create_from_array(out);
+        if (!variant) {
             cfl_array_destroy(out);
         }
+    }
+
+    if (!variant) {
         cfl_object_destroy(obj);
         return NULL;
     }
+
+    /* A failed set leaves the variant, and the container in it, to us */
+    ret = cfl_object_set(obj, CFL_OBJECT_VARIANT, variant);
+    if (ret != 0) {
+        cfl_variant_destroy(variant);
+        cfl_object_destroy(obj);
+        return NULL;
+    }
+
+    /* Report the container type, as cfl_object_set() would have done */
+    obj->type = type;
 
     return obj;
 }
