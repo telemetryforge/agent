@@ -59,6 +59,9 @@ struct flb_telemetryforge {
     char *tls_vhost;
     char *tls_ca_path;
     char *tls_ca_file;
+    char *tls_min_version;
+    char *tls_max_version;
+    char *tls_ciphers;
     struct mk_list *label_list;
     struct flb_config *config;
     struct flb_input_instance *input_instance;
@@ -148,6 +151,20 @@ static int cb_telemetryforge_init(struct flb_custom_instance *ins,
 
     if (ctx->tls_ca_file) {
         flb_input_set_property(ctx->input_instance, "tls.ca_file", ctx->tls_ca_file);
+    }
+
+    if (ctx->tls_min_version) {
+        flb_input_set_property(ctx->input_instance, "tls.min_version",
+                               ctx->tls_min_version);
+    }
+
+    if (ctx->tls_max_version) {
+        flb_input_set_property(ctx->input_instance, "tls.max_version",
+                               ctx->tls_max_version);
+    }
+
+    if (ctx->tls_ciphers) {
+        flb_input_set_property(ctx->input_instance, "tls.ciphers", ctx->tls_ciphers);
     }
 #endif
 
@@ -245,6 +262,21 @@ static struct flb_config_map config_map[] = {
      FLB_CONFIG_MAP_STR, "tls.ca_file", NULL,
      0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_ca_file),
      "Absolute path to a CA certificate file"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.min_version", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_min_version),
+     "Minimum TLS version for an https:// api_url, such as TLSv1.2"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.max_version", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_max_version),
+     "Maximum TLS version for an https:// api_url, such as TLSv1.3"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.ciphers", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_ciphers),
+     "TLS ciphers for an https:// api_url, in OpenSSL cipher list format"
     },
     {
      FLB_CONFIG_MAP_STR, "label", NULL,

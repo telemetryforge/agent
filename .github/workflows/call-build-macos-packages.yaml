@@ -57,6 +57,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -105,15 +106,18 @@ jobs:
             -DOPENSSL_USE_STATIC_LIBS=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DCPACK_GENERATOR=productbuild \
-            -DTELEMETRY_FORGE_AGENT_DISTRO=${{ matrix.config.runner }} \
+            -DTELEMETRY_FORGE_AGENT_DISTRO="$AGENT_DISTRO" \
             -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE \
-            -DFLUENTDO_AGENT_DISTRO=${{ matrix.config.runner }} \
+            -DFLUENTDO_AGENT_DISTRO="$AGENT_DISTRO" \
             -DFLUENTDO_AGENT_PACKAGE_TYPE=PACKAGE \
-            -DFLB_NIGHTLY_BUILD=${{ inputs.nightly-build-info }} ../
+            -DFLB_NIGHTLY_BUILD="$NIGHTLY_BUILD_INFO" ../
 
           cmake --build .
           cpack -G productbuild
         working-directory: source/build
+        env:
+          AGENT_DISTRO: ${{ matrix.config.runner }}
+          NIGHTLY_BUILD_INFO: ${{ inputs.nightly-build-info }}
 
       - name: Check linkage of the built agents
         continue-on-error: true

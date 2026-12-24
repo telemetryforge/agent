@@ -107,7 +107,7 @@ The main CI/CD pipeline is split across four workflow files based on trigger con
 **Triggers:**
 
 - Pull requests (opened, synchronize, reopened) with path filters
-- Paths include (see the `paths` list in the workflow for all of them): `source/**`, `testing/**`, `config/**`, `patches/**`, `Dockerfile.*`, `build-config.json`, `cosign.pub`, `licenses/**`, `scripts/setup-code.sh`, and the nested reusable workflow files used by this workflow
+- Paths include (see the `paths` list in the workflow for all of them): `source/**`, `testing/**`, `config/**`, `patches/**`, `Dockerfile.*`, `build-config.json`, `cosign.pub`, `licenses/**`, `scripts/setup-code.sh`, `scripts/get-container-platforms.sh`, and the nested reusable workflow files used by this workflow
 
 **Purpose:** Builds and tests container images for PR validation.
 
@@ -315,7 +315,7 @@ reduce runner disk usage while retaining debugging information.
 5. **workflow-file-format-pr** - Verifies workflow files are formatted
 6. **prchecker-lint** - Validates PR title format (conventional commits)
 7. **actions-pin-sha** - Checks workflow action pinning to SHAs
-8. **zizmor-lint** - Runs zizmor security linting for workflows
+8. **zizmor-lint** - Runs zizmor security linting for workflows and fails on any finding, using the pinned zizmor version and the repository `zizmor.yml` configuration
 
 **Key Features:**
 
@@ -659,7 +659,7 @@ get-metadata:
 - `version` - Version to build
 - `ref` - Git reference to checkout
 - `dockerhub-username` - Docker Hub username for pulls
-- `platforms` - JSON platform list (for example `['amd64']` in PR builds, full set elsewhere)
+- `platforms` - JSON platform list (for example `["amd64"]` in PR builds). Leave it blank to build every platform in `container_platforms` of `build-config.json`. A requested platform that is not in that list is left out, and the build fails if none is left, including for `[]`
 - `nightly-build-info` - Nightly build metadata string
 
 **Secrets:**
@@ -671,10 +671,11 @@ get-metadata:
 **Jobs:**
 
 1. **resolve-image-bases** - Resolves canonical UBI and Debian image base names via `call-get-image-base-names.yaml`
-2. **build-ubi-single-arch-container-images** - Matrix-calls single-arch builds for UBI across selected platforms
-3. **build-debian-single-arch-container-images** - Matrix-calls single-arch builds for Debian across selected platforms
-4. **build-ubi-container-image-manifest-and-sign** - Invokes reusable manifest+sign workflow for UBI image
-5. **build-debian-container-image-manifest-and-sign** - Invokes reusable manifest+sign workflow for Debian image
+2. **resolve-platforms** - Runs `scripts/get-container-platforms.sh` on the commit being built to pick the platforms
+3. **build-ubi-single-arch-container-images** - Matrix-calls single-arch builds for UBI across selected platforms
+4. **build-debian-single-arch-container-images** - Matrix-calls single-arch builds for Debian across selected platforms
+5. **build-ubi-container-image-manifest-and-sign** - Invokes reusable manifest+sign workflow for UBI image
+6. **build-debian-container-image-manifest-and-sign** - Invokes reusable manifest+sign workflow for Debian image
 
 **Outputs:**
 
@@ -1351,6 +1352,7 @@ Contains build configuration including:
 
 - `linux_targets` - Full list of Linux distributions for PR builds
 - `release.linux_targets` - Reduced list for main/release builds
+- `container_platforms` - Container image platforms the branch builds. The LTS branches keep their own copy, as the sync from `main` does not change this file: 25.10 has no `s390x`, as its `debian:bookworm-slim` base is not published for it. Without it, all of `amd64`, `arm64` and `s390x` are built
 - `kind_versions` - Kubernetes versions for testing
 
 Example structure:
@@ -1368,6 +1370,11 @@ Example structure:
       "ubuntu/24.04.arm64v8"
     ]
   },
+  "container_platforms": [
+    "amd64",
+    "arm64",
+    "s390x"
+  ],
   "kind_versions": [
     "v1.31.12",
     "v1.32.8"

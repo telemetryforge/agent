@@ -101,6 +101,28 @@ next_tag() {
 	[ "$output" -ge 1 ]
 }
 
+@test "the version after a release is newer than every release of main" {
+	# v26.12.4 was released ahead of its week, and v26.12.2 was never released. The version
+	# to bump main to must not go back to the free number of an earlier week, or stay put.
+	git tag v26.12.1
+	git tag v26.12.3
+	git tag v26.12.4
+	git branch release/26.4-lts
+	git tag v26.4.20
+	SHA=none RELEASE_DATE="2026-12-08 +7 days" run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.12.5" ]]
+}
+
+@test "a release of main after a later series keeps going up" {
+	git tag v27.1.1
+	git commit -q --allow-empty -m second
+	next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v27.1.2" ]]
+}
+
 # Create a package whose agent contains the given text
 package() {
 	mkdir -p root/opt/agent/bin packages packaging
