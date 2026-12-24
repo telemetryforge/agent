@@ -762,6 +762,13 @@ static void flb_test_multiline_partial_message_flush_pending_on_shutdown()
         exit(EXIT_FAILURE);
     }
 
+    /*
+     * The first shutdown tick is aligned to a whole second, so a grace of 1
+     * can expire almost immediately, before the pending record is delivered.
+     */
+    ret = flb_service_set(ctx->flb, "Grace", "2", NULL);
+    TEST_CHECK(ret == 0);
+
     ret = flb_filter_set(ctx->flb, ctx->f_ffd,
                          "multiline.key_content", "log",
                          "mode", "partial_message",

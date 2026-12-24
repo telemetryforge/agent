@@ -47,7 +47,8 @@ jobs:
   # This job converts the JSON build-matrix coming in to a matrix of test jobs.
   # We convert using the following rules:
   # 1. Drop any arm64v8 targets - we only test AMD64 packages for now.
-  # 2. Convert the distro value from something like 'centos/8' to 'dokken/centos-8'
+  # 2. Convert the distro value from something like 'centos/8' to 'dokken/centos-8'.
+  #    There are no dokken images for SUSE, so sles/X uses the SLES BCI image and opensuse/X the openSUSE Leap one.
   # Finally we output another JSON matrix to use for call-test-packages-functional.
   call-test-packages-get-meta:
     name: Get metadata for testing
@@ -76,7 +77,7 @@ jobs:
           echo "Input JSON: $json"
 
           # Build initial candidates: drop arm64 entries, unsupported CentOS versions and map distro -> image
-          echo "$json" | jq -c '[.[] | select(endswith(".arm64v8") | not) | select(. != "centos/7" and . != "centos/8") | {distro: ., image: ("dokken/" + (gsub("/"; "-")))}]' > /tmp/candidates.json
+          echo "$json" | jq -c '[.[] | select(endswith(".arm64v8") | not) | select(. != "centos/7" and . != "centos/8") | {distro: ., image: (if startswith("sles/") then "registry.suse.com/bci/bci-base:" + ltrimstr("sles/") elif startswith("opensuse/") then "registry.opensuse.org/opensuse/leap:" + ltrimstr("opensuse/") else "dokken/" + (gsub("/"; "-")) end)}]' > /tmp/candidates.json
           echo "Candidates:"
           jq -r '.[] | "\(.distro) -> \(.image)"' /tmp/candidates.json || true
 
