@@ -18,6 +18,8 @@ SCRIPT_DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
 REPO_ROOT=${REPO_ROOT:-${SCRIPT_DIR}/..}
 
 YAML_DIR=${YAML_DIR:-$REPO_ROOT/.github/workflows}
+# Use an absolute path: find resolves a relative one against the current folder but git against REPO_ROOT
+YAML_DIR=$(cd "$YAML_DIR" && pwd)
 
 if command -v prettier &> /dev/null; then
     PRETTIER_CMD=(prettier)

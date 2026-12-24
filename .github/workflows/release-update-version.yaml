@@ -44,11 +44,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # Fetch all history including tags
+          persist-credentials: false
 
       - name: Set manual tag
         if: github.event_name == 'workflow_dispatch'
         env:
           INPUT_TAG: ${{ github.event.inputs.new-tag }}
+          INPUT_BASE_BRANCH: ${{ github.event.inputs.base-branch }}
         run: |
           VERSION=${INPUT_TAG#v}
 
@@ -59,14 +61,14 @@ jobs:
           fi
 
           echo NEW_TAG="v$VERSION"
-          echo NEW_TAG="v$VERSION" >> $GITHUB_ENV
+          echo NEW_TAG="v$VERSION" >> "$GITHUB_ENV"
 
-          echo BASE_BRANCH="${{ github.event.inputs.base-branch }}"
-          echo BASE_BRANCH="${{ github.event.inputs.base-branch }}" >> $GITHUB_ENV
+          echo BASE_BRANCH="$INPUT_BASE_BRANCH"
+          echo BASE_BRANCH="$INPUT_BASE_BRANCH" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Set LTS tag by incrementing current one
-        if: github.event_name != 'workflow_dispatch' && (startsWith(github.ref_name, 'v25.10') || startsWith(github.ref_name, 'v26.4'))
+        if: github.event_name != 'workflow_dispatch' && (startsWith(github.ref_name, 'v25.10.') || startsWith(github.ref_name, 'v26.4.'))
         env:
           LATEST_TAG: ${{ github.ref_name }}
         run: |
@@ -94,41 +96,39 @@ jobs:
 
           GENERATED_VERSION="v${MAJOR}.${MINOR}.${PATCH}"
           echo NEW_TAG="$GENERATED_VERSION"
-          echo NEW_TAG="$GENERATED_VERSION" >> $GITHUB_ENV
+          echo NEW_TAG="$GENERATED_VERSION" >> "$GITHUB_ENV"
 
           BASE_BRANCH="release/${MAJOR}.${MINOR}-lts"
           echo "BASE_BRANCH=$BASE_BRANCH"
-          echo "BASE_BRANCH=$BASE_BRANCH" >> $GITHUB_ENV
+          echo "BASE_BRANCH=$BASE_BRANCH" >> "$GITHUB_ENV"
         shell: bash
 
-      - name: Fallback to set mainline tag based on date
+      - name: Set mainline tag for the next release
+        id: next-main-tag
+        if: env.NEW_TAG == ''
+        # The same scheme as the releases: a month with five Mondays has a fifth release
+        run: ./scripts/get-next-release-tag.sh
+        shell: bash
+        env:
+          BRANCH: main
+          SHA: none
+          RELEASE_DATE: "+7 days"
+
+      - name: Fallback to the mainline tag and branch
+        env:
+          NEXT_MAIN_TAG: ${{ steps.next-main-tag.outputs.tag-name }}
         run: |
           if [[ -n "${NEW_TAG:-}" ]]; then
             echo "Skipping as already have new tag: $NEW_TAG"
           else
-            year=$(date +%y)
-            month=$(date +%-m)
-            week=$((($(date +%-d) - 1) / 7 + 1))
-
-            next_week=$((week + 1))
-            # Ignore 5 week months
-            if [ $next_week -gt 4 ]; then
-              next_week=1
-              month=$((month + 1))
-              if [ $month -gt 12 ]; then
-                month=1
-                year=$((year + 1))
-              fi
-            fi
-            GENERATED_VERSION="v${year}.${month}.${next_week}"
-            echo NEW_TAG="$GENERATED_VERSION"
-            echo NEW_TAG="$GENERATED_VERSION" >> $GITHUB_ENV
+            echo NEW_TAG="$NEXT_MAIN_TAG"
+            echo NEW_TAG="$NEXT_MAIN_TAG" >> "$GITHUB_ENV"
           fi
 
           if [[ -z "${BASE_BRANCH:-}" ]]; then
             BASE_BRANCH="main"
             echo "BASE_BRANCH=$BASE_BRANCH"
-            echo "BASE_BRANCH=$BASE_BRANCH" >> $GITHUB_ENV
+            echo "BASE_BRANCH=$BASE_BRANCH" >> "$GITHUB_ENV"
           fi
         shell: bash
 
@@ -136,10 +136,10 @@ jobs:
         id: get-version
         run: |
           echo "next_tag=$NEW_TAG"
-          echo "next_tag=$NEW_TAG" >> $GITHUB_OUTPUT
+          echo "next_tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
 
           echo "base_branch=$BASE_BRANCH"
-          echo "base_branch=$BASE_BRANCH" >> $GITHUB_OUTPUT
+          echo "base_branch=$BASE_BRANCH" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Update version to next week
@@ -177,7 +177,7 @@ jobs:
       - name: Create a PR with the update
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry-run }}
         id: cpr
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           commit-message: "ci: update to new version ${{ steps.get-version.outputs.next_tag }}"
           signoff: true
@@ -196,12 +196,16 @@ jobs:
       - name: Check outputs
         if: ${{ steps.cpr.outputs.pull-request-number }}
         run: |
-          echo "Pull Request Number - ${{ steps.cpr.outputs.pull-request-number }}"
-          echo "Pull Request URL - ${{ steps.cpr.outputs.pull-request-url }}"
+          echo "Pull Request Number - ${STEPS_CPR_OUTPUTS_PULL_REQUEST_NUMBER}"
+          echo "Pull Request URL - ${STEPS_CPR_OUTPUTS_PULL_REQUEST_URL}"
         shell: bash
+        env:
+          STEPS_CPR_OUTPUTS_PULL_REQUEST_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
+          STEPS_CPR_OUTPUTS_PULL_REQUEST_URL: ${{ steps.cpr.outputs.pull-request-url }}
 
       - name: Enable Pull Request Automerge
         if: ${{ steps.cpr.outputs.pull-request-number }}
-        run: gh pr merge --squash --auto "${{ steps.cpr.outputs.pull-request-number }}"
+        run: gh pr merge --squash --auto "${STEPS_CPR_OUTPUTS_PULL_REQUEST_NUMBER}"
         env:
           GH_TOKEN: ${{ steps.get-secrets.outputs.github-pat }}
+          STEPS_CPR_OUTPUTS_PULL_REQUEST_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}

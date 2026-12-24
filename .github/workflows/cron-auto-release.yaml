@@ -57,47 +57,51 @@ jobs:
           # All tags and their commits are needed to find the next tag
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
 
       - name: 25.10 run
         if: github.event_name == 'schedule' && github.event.schedule=='0 14 1 * *'
         run: |
-          echo "BRANCH=release/25.10-lts" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v25.10*" >> $GITHUB_ENV
+          echo "BRANCH=release/25.10-lts" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v25.10*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: 26.4 run
         if: github.event_name == 'schedule' && github.event.schedule=='0 14 15 * *'
         run: |
-          echo "BRANCH=release/26.4-lts" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v26.4*" >> $GITHUB_ENV
+          echo "BRANCH=release/26.4-lts" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v26.4*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: main run
         if: github.event_name == 'schedule' && github.event.schedule=='0 10 * * 1'
         run: |
-          echo "BRANCH=main" >> $GITHUB_ENV
-          echo "TAG_PREFIX=v*" >> $GITHUB_ENV
+          echo "BRANCH=main" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=v*" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Manual run
         if: github.event_name == 'workflow_dispatch'
         run: |
-          echo "BRANCH=${{ github.event.inputs.branch }}" >> $GITHUB_ENV
-          echo "TAG_PREFIX=${{ github.event.inputs.tag-prefix }}" >> $GITHUB_ENV
+          echo "BRANCH=$INPUT_BRANCH" >> "$GITHUB_ENV"
+          echo "TAG_PREFIX=$INPUT_TAG_PREFIX" >> "$GITHUB_ENV"
         shell: bash
+        env:
+          INPUT_BRANCH: ${{ github.event.inputs.branch }}
+          INPUT_TAG_PREFIX: ${{ github.event.inputs.tag-prefix }}
 
       - name: Figure out branch we are running for
         id: detect-branch
         run: |
           echo "branch=$BRANCH"
-          echo "branch=$BRANCH" >> $GITHUB_OUTPUT
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Figure out branch we are running for
         id: detect-prefix
         run: |
           echo "prefix=$TAG_PREFIX"
-          echo "prefix=$TAG_PREFIX" >> $GITHUB_OUTPUT
+          echo "prefix=$TAG_PREFIX" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Find matching workflow
@@ -111,10 +115,13 @@ jobs:
 
       - name: Debug
         run: |
-          echo "SHA: ${{ steps.get-commit.outputs.sha }}"
-          echo "Run ID: ${{ steps.get-commit.outputs.run-id }}"
-          echo "Run URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.get-commit.outputs.run-id }}"
+          echo "SHA: ${STEPS_GET_COMMIT_OUTPUTS_SHA}"
+          echo "Run ID: ${STEPS_GET_COMMIT_OUTPUTS_RUN_ID}"
+          echo "Run URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${STEPS_GET_COMMIT_OUTPUTS_RUN_ID}"
         shell: bash
+        env:
+          STEPS_GET_COMMIT_OUTPUTS_SHA: ${{ steps.get-commit.outputs.sha }}
+          STEPS_GET_COMMIT_OUTPUTS_RUN_ID: ${{ steps.get-commit.outputs.run-id }}
 
       # Done in this job as the other one checks out the commit to release, which can have older scripts
       - name: Get the tag name
@@ -167,6 +174,8 @@ jobs:
           fetch-tags: true
           # Need full history
           fetch-depth: 0
+          # The PAT must persist so the later git push can use it
+          persist-credentials: true # zizmor: ignore[artipacked]
 
       - name: Check if tag already exists
         run: |
@@ -183,11 +192,15 @@ jobs:
       # The tag must be pushed using a PAT to ensure workflows then run.
       - name: Create tag
         run: |
-          git tag ${{ needs.find-last-good.outputs.tag-name }}
+          git tag "$TAG_NAME"
         shell: bash
+        env:
+          TAG_NAME: ${{ needs.find-last-good.outputs.tag-name }}
 
       - name: Push tag
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry-run }}
         run: |
-          git push origin ${{ needs.find-last-good.outputs.tag-name }}
+          git push origin "$TAG_NAME"
         shell: bash
+        env:
+          TAG_NAME: ${{ needs.find-last-good.outputs.tag-name }}

@@ -24,7 +24,10 @@ jobs:
     with:
       get-version-from-tag: true
       use-full-linux-targets: false
-      ref: ${{ github.ref }}
+      # The OSS version, which the docs PR uses, and the targets come from the commit being released,
+      # not from wherever the tag points when this job runs. The version still comes from the tag name.
+      ref: ${{ github.sha }}
+      tag: ${{ github.ref }}
 
   build-image:
     uses: ./.github/workflows/call-build-containers.yaml
@@ -36,7 +39,8 @@ jobs:
       id-token: write
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      # Build the commit the tag pointed to when this run started, even if the tag is moved later
+      ref: ${{ github.sha }}
       nightly-build-info: ""
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
@@ -53,7 +57,8 @@ jobs:
       packages: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      # Build the commit the tag pointed to when this run started, even if the tag is moved later
+      ref: ${{ github.sha }}
       target-matrix: ${{ needs.get-meta.outputs.linux-targets }}
       # Must be empty or the agent reports that it is not for production use
       nightly-build-info: ""
@@ -70,7 +75,8 @@ jobs:
       contents: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      # Build the commit the tag pointed to when this run started, even if the tag is moved later
+      ref: ${{ github.sha }}
       # Must be empty or the agent reports that it is not for production use
       nightly-build-info: ""
       run-tests: false
@@ -83,7 +89,8 @@ jobs:
       contents: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      # Build the commit the tag pointed to when this run started, even if the tag is moved later
+      ref: ${{ github.sha }}
       # Must be empty or the agent reports that it is not for production use
       nightly-build-info: ""
       run-tests: false
@@ -105,8 +112,9 @@ jobs:
 
   release:
     name: Create release
-    # Always run even if build jobs fail — we still want a release entry with whatever was built.
-    if: always()
+    # Run even if build jobs fail as we still want a release entry with whatever was built.
+    # Not when the run was cancelled or the metadata, which every build needs, is missing.
+    if: ${{ !cancelled() && needs.get-meta.result == 'success' && !contains(needs.*.result, 'cancelled') }}
     needs:
       - get-meta
       - build-image
@@ -134,7 +142,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # We need full history to be able to detect branch ancestry
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Log in to the Container registry
         if: ${{ needs.build-image.result == 'success' }}
@@ -157,9 +167,9 @@ jobs:
       # Once https://github.com/rhysd/actionlint/issues/693 is resolved we should do these in parallel to speed up the release process.
       # For now we do them sequentially to avoid actionlint errors.
       - name: Sign packages
-        # Only sign if at least one package build produced artefacts
+        # Only sign if at least one package build produced artefacts.
+        # A failure stops the release so that no unsigned package is published.
         if: ${{ needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' }}
-        continue-on-error: true
         uses: ./.github/actions/sign-packages
 
       - name: Check no package is a nightly build
@@ -180,6 +190,8 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           output-file: image-ubi-sbom.spdx
+          # The release step attaches the SBOMs, and replacing them here fails when a failed release is re-run
+          upload-release-assets: false
 
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         if: ${{ needs.build-image.result == 'success' }}
@@ -189,18 +201,16 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           output-file: image-debian-sbom.spdx
+          # The release step attaches the SBOMs, and replacing them here fails when a failed release is re-run
+          upload-release-assets: false
 
       - name: Generate JSON schema from container
         if: ${{ needs.build-image.result == 'success' }}
         timeout-minutes: 1
-        # We don't want to fail the release if this fails since it's not critical and can be debugged after the fact if needed
+        # We don't want to fail the release if this fails since it's not critical and can be debugged after the fact if needed.
+        # The script only adds the schema files to the output once all of them were generated.
         continue-on-error: true
-        run: |
-          echo "Generating JSON schema from container image"
-          docker run --rm -t "${{ env.UBI_IMAGE_NAME }}:${{ env.TAG }}" -J > output/telemetry-forge-ubi-schema.json
-          docker run --rm -t "${{ env.DISTROLESS_IMAGE_NAME }}:${{ env.TAG }}" -J > output/telemetry-forge-debian-schema.json
-          # We use the UBI image schema as the main one since it has more metadata and we can link to the distroless one for reference
-          cp output/telemetry-forge-ubi-schema.json output/telemetry-forge-agent-schema.json
+        run: ./scripts/ci-generate-schema.sh output "$UBI_IMAGE_NAME:$TAG" "$DISTROLESS_IMAGE_NAME:$TAG"
         shell: bash
 
       - name: Save image as tarball
@@ -209,43 +219,65 @@ jobs:
           skopeo copy \
             --all \
             --remove-signatures \
-            --src-creds "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
-            "docker://${{ env.UBI_IMAGE_NAME }}:${{ env.TAG }}" \
+            --src-creds "$REGISTRY_USER:$REGISTRY_TOKEN" \
+            "docker://$UBI_IMAGE_NAME:$TAG" \
             "oci-archive:output/telemetryforge-agent-container.tar"
           skopeo copy \
             --all \
             --remove-signatures \
-            --src-creds "${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
-            "docker://${{ env.DISTROLESS_IMAGE_NAME }}:${{ env.TAG }}" \
+            --src-creds "$REGISTRY_USER:$REGISTRY_TOKEN" \
+            "docker://$DISTROLESS_IMAGE_NAME:$TAG" \
             "oci-archive:output/telemetryforge-agent-container-slim.tar"
           tar -czvf output/telemetryforge-agent-container.tar.gz output/telemetryforge-agent-container.tar output/telemetryforge-agent-container-slim.tar
           rm -f output/telemetryforge-agent-container.tar output/telemetryforge-agent-container-slim.tar
         shell: bash
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Construct release info
         # Add target info and OSS version to new JSON file
         run: |
-          jq '. += { "oss_version": "${{ needs.get-meta.outputs.oss-version }}"}' build-config.json | tee output/release.json
+          jq --arg oss_version "$OSS_VERSION" '. += { "oss_version": $oss_version }' build-config.json | tee output/release.json
         shell: bash
+        env:
+          OSS_VERSION: ${{ needs.get-meta.outputs.oss-version }}
 
       - name: Make nice Linux targets list
         id: linux-targets
         run: |
-          LINUX_TARGETS=$(echo '${{ needs.get-meta.outputs.linux-targets }}' | jq -r '. | join(", ")')
+          LINUX_TARGETS=$(jq -r '. | join(", ")' <<< "$LINUX_TARGETS_JSON")
           echo "linux-targets=$LINUX_TARGETS"
-          echo "linux-targets=$LINUX_TARGETS" >> $GITHUB_OUTPUT
+          echo "linux-targets=$LINUX_TARGETS" >> "$GITHUB_OUTPUT"
         shell: bash
+        env:
+          LINUX_TARGETS_JSON: ${{ needs.get-meta.outputs.linux-targets }}
 
       - name: Check if commit is on default branch
         id: check_branch
         run: |
           # Check if the current commit exists on the default branch
-          if git branch -r --contains ${{ github.sha }} | grep -q "origin/${{ github.event.repository.default_branch }}"; then
-            echo "is_default=true" >> $GITHUB_OUTPUT
+          if [[ -n "$(git branch -r --contains "$COMMIT" --list "origin/$DEFAULT_BRANCH")" ]]; then
+            echo "is_default=true" >> "$GITHUB_OUTPUT"
           else
-            echo "is_default=false" >> $GITHUB_OUTPUT
+            echo "is_default=false" >> "$GITHUB_OUTPUT"
           fi
         shell: bash
+        env:
+          COMMIT: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+      - name: Construct release body
+        run: ./scripts/ci-release-body.sh | tee release-body.md
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.get-meta.outputs.version }}
+          OSS_VERSION: ${{ needs.get-meta.outputs.oss-version }}
+          LINUX_TARGETS: ${{ steps.linux-targets.outputs.linux-targets }}
+          IMAGE_BUILD_RESULT: ${{ needs.build-image.result }}
+          IMAGE_TAG: ${{ needs.build-image.outputs.version }}
+          DEBIAN_IMAGE_NAME: ${{ needs.get-meta.outputs.debian-image-base }}
 
       # End of parallel block
       # See https://github.com/rhysd/actionlint/issues/693
@@ -256,7 +288,7 @@ jobs:
         if: ${{ needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' }}
         continue-on-error: true
         run: |
-          tar -czvf $GITHUB_WORKSPACE/deliverables.tar.gz -C output .
+          tar -czvf "$GITHUB_WORKSPACE/deliverables.tar.gz" -C output .
         shell: bash
 
       - name: Debug
@@ -275,23 +307,12 @@ jobs:
 
       - name: Create release
         # This may fail for workflow_dispatch if the release already exists
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        # Kept over gh release for its append_body and asset upload handling
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.5 # zizmor: ignore[superfluous-actions]
         with:
           append_body: true
           token: ${{ steps.get-secrets-release.outputs.github-pat }}
-          body: |
-            Telemetry Forge Agent release for ${{ github.ref_name }} version
-
-            Version: ${{ needs.get-meta.outputs.version }}
-            OSS Version: ${{ needs.get-meta.outputs.oss-version }}
-
-            Targets:
-              - Windows: 2022/2025
-              - Linux: ${{ steps.linux-targets.outputs.linux-targets }}
-
-            Images:
-              - ${{ env.UBI_IMAGE_NAME }}:${{ env.TAG }}
-              - ${{ env.DISTROLESS_IMAGE_NAME }}:${{ env.TAG }}
+          body_path: release-body.md
           files: |
             install.sh
             *.spdx
@@ -335,7 +356,7 @@ jobs:
       id-token: write
     name: Update documentation on release
     # latest commit, updated by cron-update-docs-workflow-pin.yaml
-    uses: telemetryforge/documentation/.github/workflows/call-add-mapping-version.yaml@22ab1e2f40c0c20b59beb1db70ce804b61b8b719 # main
+    uses: telemetryforge/documentation/.github/workflows/call-add-mapping-version.yaml@22ab1e2f40c0c20b59beb1db70ce804b61b8b719 # main # zizmor: ignore[ref-version-mismatch] tracks main, updated by cron-update-docs-workflow-pin
     with:
       agent-version: ${{ needs.get-meta.outputs.version }}
       oss-version: ${{ needs.get-meta.outputs.oss-version }}

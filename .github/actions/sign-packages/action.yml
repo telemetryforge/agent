@@ -1,8 +1,9 @@
 name: Sign packages
 description: >
   Downloads build artefacts, filters development headers/extras, then signs
-  all packages and generates checksums using a GPG key retrieved from GCP
-  Secret Manager. Signed packages are left in ./output/ for the calling job.
+  all packages, generates and signs their checksums and checks them, using a
+  GPG key retrieved from GCP Secret Manager. Signed packages are left in
+  ./output/ for the calling job.
 
 runs:
   using: composite
@@ -22,7 +23,7 @@ runs:
     - name: Install dependencies to support signing
       run: |
         sudo apt-get update
-        sudo apt-get install -y createrepo-c rpm debsigs coreutils
+        sudo apt-get install -y rpm debsigs coreutils
       shell: bash
 
     # Should be done prior to this action always to make it obvious
@@ -48,7 +49,13 @@ runs:
         passphrase: ${{ steps.get-secrets.outputs.gpg_private_key_passphrase }}
 
     - name: Sign and generate checksums
-      run: ./scripts/sign-packages.sh
+      run: |
+        # The script only generates checksums without a key, which must not happen here
+        if [[ -z "$GPG_KEY" ]]; then
+          echo "::error::No GPG key was imported, so the packages cannot be signed"
+          exit 1
+        fi
+        ./scripts/sign-packages.sh
       shell: bash
       env:
         GPG_KEY: ${{ steps.import_gpg.outputs.name }}

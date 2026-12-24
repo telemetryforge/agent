@@ -11,6 +11,9 @@ on:
       - "source/packaging/distros/ubuntu/**"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   # Set once from repo variable or override here for testing
   STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
@@ -40,6 +43,8 @@ jobs:
 
       - name: Checkout for config file
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -70,5 +75,5 @@ jobs:
         shell: bash
 
       - name: Run Lintian
-        run: find "downloads/" -name '*-agent_*_amd64.deb' -exec lintian --fail-on=error --cfg $PWD/.lintian -c {} \;
+        run: find "downloads/" -name '*-agent_*_amd64.deb' -exec lintian --fail-on=error --cfg "$PWD/.lintian" -c {} \;
         shell: bash
