@@ -173,7 +173,7 @@ runs-on: ${{ vars.LINUX_AMD_TEST_RUNNER || vars.LINUX_AMD_RUNNER || 'ubuntu-24.0
 
 - `.linux_targets`: full set of Linux targets used for PR builds
 - `.release.linux_targets`: reduced set used for main/release branch and tag builds
-- `.container_platforms`: container image platforms of the branch, read by `scripts/get-container-platforms.sh`. It differs per branch (25.10 has no `s390x`), and the sync from `main` leaves it alone
+- `.container_platforms`: container image platforms of the branch, read by `scripts/get-container-platforms.sh`. It is optional: without it the branch builds `amd64`, `arm64` and `s390x`. It differs per branch (25.10 has no `s390x`), and the sync from `main` leaves it alone. The `platforms` input of `call-build-containers.yaml` picks from these: a blank input builds all of them, and a request that leaves none of them, including `[]`, fails
 
 ## Version Scheme
 

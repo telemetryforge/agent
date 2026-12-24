@@ -23,7 +23,7 @@ on:
         type: string
         default: ""
       platforms:
-        description: JSON array of platforms to build (e.g. '["amd64"]'). Only those in `container_platforms` of build-config.json are built. Empty builds all of those.
+        description: JSON array of platforms to build (e.g. '["amd64"]'). Only those in `container_platforms` of build-config.json are built, which defaults to amd64, arm64 and s390x when it is not set. A blank input builds all of them; a list that leaves none of them, including `[]`, fails.
         required: false
         type: string
         default: ""
