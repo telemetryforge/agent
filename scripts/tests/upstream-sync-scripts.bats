@@ -49,10 +49,11 @@ upstream_conflict_release() {
 	upstream_release v1.0.1
 }
 
-# Run the script from the downstream clone, keeping stdout and stderr apart
+# Run the script from the downstream clone, keeping stdout and stderr apart. A test of the
+# options alone has no clone: bash 5.3 fails `cd ""`, so such a test runs in its own directory.
 run_sync() {
-	cd "$DOWN" || return 1
-	REPO_ROOT=$DOWN run --separate-stderr "$SCRIPTS/sync-upstream.sh" "$@"
+	cd "${DOWN:-$BATS_TEST_TMPDIR}" || return 1
+	REPO_ROOT=${DOWN:-} run --separate-stderr "$SCRIPTS/sync-upstream.sh" "$@"
 	echo "status: $status"
 	echo "stdout: $output"
 	echo "stderr: $stderr"
