@@ -224,13 +224,18 @@ create_sync_pr() {
 
 # Run update-version.sh on a copy of the files it changes, with the given Debian base image tag
 update_version_with_debian() {
+	update_version_with_debian_line "FROM debian:$1 AS base-builder"
+}
+
+# The same with the given FROM line of the Debian image
+update_version_with_debian_line() {
 	local root=$BATS_TEST_TMPDIR/version
 	rm -rf "$root"
 	mkdir -p "$root/scripts" "$root/testing/bats"
 	printf '#!/bin/bash\n' >"$root/scripts/setup-code.sh"
 	chmod +x "$root/scripts/setup-code.sh"
 	printf 'FROM registry.access.redhat.com/ubi10:10.3 AS base-builder\nARG TELEMETRY_FORGE_AGENT_DISTRO=ubi/old\n' >"$root/Dockerfile.ubi"
-	printf 'FROM debian:%s AS base-builder\nARG TELEMETRY_FORGE_AGENT_DISTRO=debian/old\n' "$1" >"$root/Dockerfile.debian"
+	printf '%s\nARG TELEMETRY_FORGE_AGENT_DISTRO=debian/old\n' "$1" >"$root/Dockerfile.debian"
 	touch "$root/install.sh" "$root/testing/bats/run-bats.sh" "$root/testing/bats/run-package-functional-tests.sh"
 
 	REPO_ROOT="$root" NEW_TELEMETRY_FORGE_AGENT_VERSION=v4.5.6 run "$SCRIPTS/update-version.sh"
@@ -253,6 +258,15 @@ update_version_with_debian() {
 	[ "$DISTRO" = debian/13.2 ]
 	update_version_with_debian trixie
 	[ "$status" -ne 0 ]
+}
+
+@test "update-version accepts any whitespace in the FROM line of the Debian image" {
+	for line in $'FROM debian:trixie-slim\tAS base-builder' 'FROM  debian:trixie-slim   AS base-builder' \
+		$'FROM\tdebian:trixie-slim AS base-builder' '  FROM debian:trixie-slim AS base-builder' 'FROM debian:trixie-slim'; do
+		update_version_with_debian_line "$line"
+		[ "$status" -eq 0 ]
+		[ "$DISTRO" = debian/trixie ]
+	done
 }
 
 run_k8s_tests_with_docker() {
