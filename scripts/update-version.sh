@@ -36,6 +36,10 @@ for PREFIX in TELEMETRY_FORGE FLUENTDO; do
     sed_wrapper -i "s/RELEASE_VERSION=\${$NAME:-.*$/RELEASE_VERSION=\${$NAME:-$NEW_TELEMETRY_FORGE_AGENT_VERSION}/g" "$REPO_ROOT"/install.sh
     sed_wrapper -i "s/$NAME=\${$NAME:-.*$/$NAME=\${$NAME:-$NEW_TELEMETRY_FORGE_AGENT_VERSION}/g" "$REPO_ROOT"/testing/bats/run-bats.sh
     sed_wrapper -i "s/$NAME=\${$NAME:-.*$/$NAME=\${$NAME:-$NEW_TELEMETRY_FORGE_AGENT_VERSION}/g" "$REPO_ROOT"/testing/bats/run-package-functional-tests.sh
+    # The README documents the default of the scripts above. The LTS branches have no such README.
+    if [ -f "$REPO_ROOT"/testing/bats/README.md ]; then
+        sed_wrapper -i "s/^- \`$NAME\` (default: \`[^\`]*\`)/- \`$NAME\` (default: \`$NEW_TELEMETRY_FORGE_AGENT_VERSION\`)/" "$REPO_ROOT"/testing/bats/README.md
+    fi
 done
 
 # Some additional checks here as this is run regularly so can catch missing changes

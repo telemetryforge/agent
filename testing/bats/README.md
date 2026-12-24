@@ -45,7 +45,7 @@ Run specific suites/tags:
 Useful environment variables:
 
 - `FLUENT_BIT_BINARY` (default: `/fluent-bit/bin/fluent-bit`)
-- `TELEMETRY_FORGE_AGENT_VERSION` (default: `26.7.2`)
+- `TELEMETRY_FORGE_AGENT_VERSION` (default: `26.12.6`)
 - `TELEMETRY_FORGE_AGENT_URL` (default: `https://staging.telemetryforge.io`)
 
 Target selection rule:
@@ -127,7 +127,7 @@ Useful environment variables:
 - `DOWNLOAD_DIR` (default: `$PWD/downloads`)
 - `CLEAN_DOWNLOAD` (set non-empty to wipe `DOWNLOAD_DIR` before test)
 - `BUILD_PACKAGE` (set non-empty to build a package locally before testing)
-- `TELEMETRY_FORGE_AGENT_VERSION` (default: `26.7.2`)
+- `TELEMETRY_FORGE_AGENT_VERSION` (default: `26.12.6`)
 - `TELEMETRY_FORGE_AGENT_URL` (default: `https://staging.telemetryforge.io`)
 
 Behavior:
