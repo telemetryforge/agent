@@ -1,0 +1,26 @@
+service:
+  flush: 1
+  grace: 1
+  log_level: info
+
+customs:
+  - name: git_config
+    repo: file://${GIT_REPO_PATH}
+    ref: main
+    path: fluent-bit-no-exit.yaml
+    fetch_on_startup: true
+    # Longer than any test waits, so only the fetch at startup can load a config
+    poll_interval: 600
+    # Use a different config directory to prevent conflicts with other tests
+    config_dir: ${BATS_TEST_TMPDIR}/tmp/fluent-bit
+
+# Only written until a config from the repository is loaded
+pipeline:
+  inputs:
+    - name: dummy
+      dummy: '{"message": "Startup configuration"}'
+      alias: input_dummy_startup
+  outputs:
+    - name: stdout
+      match: '*'
+      alias: output_stdout_startup
