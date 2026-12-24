@@ -629,8 +629,8 @@ find_package() {
                         log_debug "Mapped DISTRO_ID=$DISTRO_ID to target_os=$target_os"
                         ;;
                     opensuse-leap|suse|sles|opensuse)
-                        # SLES 15.7 and openSUSE Leap 16.1 have their own packages, any other 15.x
-                        # (or releases before these were added) uses the generic suse/15 one
+                        # SLES 15.7 and openSUSE Leap 16.1 have their own packages. Releases before
+                        # these were added have the generic suse/15 one, which also covers 15.6
                         target_os="opensuse"
                         if [ "$DISTRO_ID" = "sles" ]; then
                             target_os="sles"

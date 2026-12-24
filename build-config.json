@@ -44,8 +44,7 @@
     "opensuse/16.1",
     "opensuse/16.1.arm64v8",
     "sles/15.7",
-    "sles/15.7.arm64v8",
-    "suse/15"
+    "sles/15.7.arm64v8"
   ],
   "release": {
     "linux_targets": [
@@ -60,7 +59,7 @@
       "ubuntu/22.04",
       "ubuntu/24.04",
       "ubuntu/26.04",
-      "suse/15"
+      "sles/15.7"
     ]
   },
   "kind_versions": [

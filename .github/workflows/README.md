@@ -658,7 +658,6 @@ get-metadata:
 - Ubuntu (20.04, 22.04, 24.04)
 - openSUSE Leap (16.1)
 - SLES (15.7)
-- SUSE (15)
 
 **Key Features:**
 

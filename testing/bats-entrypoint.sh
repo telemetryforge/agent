@@ -22,6 +22,9 @@ if [[ -d "$DOWNLOAD_DIR" ]]; then
 		yum install -y epel-release 2>/dev/null || true
 		# Install all RPMs found in the download directory and list files installed
 		find "$DOWNLOAD_DIR" -name '*.rpm' -exec yum install -y --rpmverbosity=debug {} \;
+	elif command -v zypper &>/dev/null; then
+		# PR builds are not signed, so skip the signature check for these local files
+		find "$DOWNLOAD_DIR" -name '*.rpm' -exec zypper --non-interactive --no-gpg-checks install -y --allow-unsigned-rpm {} \;
 	elif command -v apt-get &>/dev/null; then
 		apt-get update
 		find "$DOWNLOAD_DIR" -name '*.deb' -exec apt-get install -y {} \;
