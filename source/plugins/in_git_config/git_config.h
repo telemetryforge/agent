@@ -34,6 +34,7 @@ struct flb_in_git_config {
     char *path;
     char *config_dir;      /* Base directory for git_config plugin data */
     int poll_interval;
+    int fetch_on_startup;  /* Poll the repository as soon as the agent starts */
 
     /* Git context */
     struct flb_git_ctx *git_ctx;
@@ -47,10 +48,12 @@ struct flb_in_git_config {
     time_t resume_time;               /* Do not poll before this time */
     int reload_requested;             /* Set until the reload ends this context or is refused */
     flb_sds_t previous_conf_path;     /* Config in use when the reload was requested */
+    int startup_fetch_pending;        /* Poll before loading the saved config */
 
     /* Collector */
     int coll_fd;
     int commit_coll_fd;
+    int startup_coll_fd;
 
     /* Metrics */
     struct cmt_gauge *cmt_last_poll_timestamp;

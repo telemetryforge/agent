@@ -31,6 +31,7 @@ struct flb_custom_git_config {
     char *path;
     char *config_dir;
     int poll_interval;
+    int fetch_on_startup;
 
     /* Dynamically created input plugin */
     struct flb_input_instance *input;
