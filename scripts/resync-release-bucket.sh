@@ -120,15 +120,24 @@ Examples:
 EOF
 }
 
-# Stop with a usage error when an option has no value. A value that looks like an option,
-# as in "--temp-dir --dry-run", is a missing value too.
+# Stop with a usage error when an option has no value. One of the options of this script
+# as the value, as in "--temp-dir --dry-run", is a missing value too.
 require_value() {
-    if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+    local option
+    for option in "${OPTIONS[@]}"; do
+        if [[ $# -ge 2 && "$2" == "$option" ]]; then
+            set -- "$1"
+            break
+        fi
+    done
+    if [[ $# -lt 2 || -z "$2" ]]; then
         log_error "Option $1 needs a value"
         usage >&2
         exit 1
     fi
 }
+
+OPTIONS=(--repo --bucket --max-releases --temp-dir --dry-run --keep-temp --keep-temp-on-failure --debug -h --help)
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -308,13 +317,23 @@ check_version_in_bucket() {
         log_warning "Cannot list the files of version $version in the bucket"
         return 1
     fi
-    local folder object
+    local folder object has_package
     while IFS= read -r folder; do
-        if ! grep -qE "^${folder}.+\.(deb|rpm|msi|exe|zip|pkg)$" <<< "$objects"; then
+        # Match the folder as text: a "." in its name is not a wildcard
+        has_package=false
+        while IFS= read -r object; do
+            case "$object" in
+                "$folder"?*.deb|"$folder"?*.rpm|"$folder"?*.msi|"$folder"?*.exe|"$folder"?*.zip|"$folder"?*.pkg)
+                    has_package=true
+                    break
+                    ;;
+            esac
+        done <<< "$objects"
+        if [[ "$has_package" != "true" ]]; then
             log_warning "Version $version has no package in ${folder#"$output_url"} in the bucket"
             return 1
         fi
-    done < <(grep "^${output_url}package-[^/]*/$" <<< "$listing")
+    done < <(grep -F "${output_url}package-" <<< "$listing" | grep '/$')
     while IFS= read -r object; do
         case "$object" in
             "${output_url}"package-*/*.deb|"${output_url}"package-*/*.rpm|"${output_url}"package-*/*.msi|\
@@ -534,7 +553,11 @@ main() {
     check_requirements
     echo ""
 
-    # Setup temporary directory
+    # Setup temporary directory. An absolute path cannot be taken as an option of a command,
+    # even when the name starts with "-".
+    if [ -n "$TEMP_DIR" ] && [[ "$TEMP_DIR" != /* ]]; then
+        TEMP_DIR="$PWD/$TEMP_DIR"
+    fi
     if [ -n "$TEMP_DIR" ]; then
         if [ -d "$TEMP_DIR" ]; then
             log "Using existing temporary directory: $TEMP_DIR"

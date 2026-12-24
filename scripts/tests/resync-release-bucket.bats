@@ -175,6 +175,28 @@ resync() {
 	[[ "$output" == *"will sync"* ]]
 }
 
+@test "a package in a folder with a similar name does not count" {
+	release v26.12.4
+	resync
+	[ "$status" -eq 0 ]
+	bucket=$BUCKET_ROOT/test-bucket/26.12.4/output
+	# "." in the folder name must not match "x"
+	mkdir -p "$bucket/package-ubuntu-24.04" "$bucket/package-ubuntu-24x04"
+	echo deb >"$bucket/package-ubuntu-24x04/agent.deb"
+	(cd "$bucket/package-ubuntu-24x04" && sha256sum agent.deb >agent.deb.sha256)
+	resync --dry-run
+	[[ "$output" == *"has no package in package-ubuntu-24.04/"* ]]
+}
+
+@test "a temporary folder whose name starts with a hyphen is accepted" {
+	release v26.12.4
+	mkdir -p "$TMPDIR/-keep"
+	cd "$TMPDIR"
+	resync --temp-dir -keep --dry-run
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Using existing temporary directory: $TMPDIR/-keep"* ]]
+}
+
 @test "a stale file in a kept temporary folder is not uploaded" {
 	release v26.12.4
 	mkdir -p "$TMPDIR/keep/26.12.4/extracted/package-debian-bookworm"
