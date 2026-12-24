@@ -296,6 +296,17 @@ run_k8s_tests_with_docker() {
 	[ "$output" = "tdnf install -y git" ]
 }
 
+@test "the BATS image installs ps and find with tdnf" {
+	stub tdnf 'echo "tdnf $*"'
+	# The shell command of the RUN instruction that installs ps and find
+	sed -n '/^RUN missing=""/,/^    fi$/p' "$ROOT/testing/Dockerfile.bats" | sed '1s/^RUN //' >install-tools.sh
+	[ -s install-tools.sh ]
+	PATH="$STUBS" run /bin/bash install-tools.sh
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[ "$output" = "tdnf install -y procps-ng findutils" ]
+}
+
 @test "the git config plugin test runs on macOS and has no trailing spaces" {
 	local test_file=$ROOT/testing/bats/tests/functional/plugins/git_config/verify-git-config-plugin.bats
 	run grep -nE 'sed -i|[[:space:]]$' "$test_file"

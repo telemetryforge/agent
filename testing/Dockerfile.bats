@@ -38,7 +38,9 @@ RUN missing=""; \
     command -v ps &>/dev/null || missing+=" ps"; \
     command -v find &>/dev/null || missing+=" find"; \
     if [ -n "$missing" ]; then \
-        if command -v zypper &>/dev/null; then \
+        if command -v tdnf &>/dev/null; then \
+            tdnf install -y procps-ng findutils; \
+        elif command -v zypper &>/dev/null; then \
             zypper install -y procps findutils; \
         elif command -v microdnf &>/dev/null; then \
             microdnf install -y procps-ng findutils; \
