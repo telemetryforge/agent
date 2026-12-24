@@ -51,6 +51,7 @@ jobs:
           repository: telemetryforge/agent
           ref: ${{ inputs.ref || github.ref }}
           token: ${{ secrets.github-token }}
+          persist-credentials: false
 
       - name: Log in to the Container registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -78,6 +79,9 @@ jobs:
       - name: Install BATS
         uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e # 4.1.0
         with:
+          # Releases after 1.12 wait for the whole BATS_TEST_TIMEOUT when a test fails.
+          # Keep in step with testing/Dockerfile.bats.
+          bats-version: 1.12.0
           github-token: ${{ secrets.GITHUB_TOKEN }}
           assert-install: false
           detik-install: false

@@ -26,6 +26,9 @@ jobs:
       pull-requests: write
       # Required for GCP secrets access
       id-token: write
+    env:
+      # A dry run only shows the change, so it needs no credentials
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -34,6 +37,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve latest documentation main SHA and update release workflow pin
         id: update-pin
@@ -42,7 +47,12 @@ jobs:
         run: ./scripts/update-docs-workflow-pin.sh
         shell: bash
 
+      - name: Show the change
+        run: git diff
+        shell: bash
+
       - name: Authenticate with GCP
+        if: ${{ env.DRY_RUN != 'true' }}
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: "projects/841522437311/locations/global/workloadIdentityPools/github-actions/providers/github-actions"
@@ -52,6 +62,7 @@ jobs:
 
       - id: get-secrets
         name: Get secrets from GCP Secret Manager
+        if: ${{ env.DRY_RUN != 'true' }}
         # This step retrieves secrets from GCP Secret Manager and sets them as outputs
         # The secrets can then be accessed in subsequent steps using ${{ steps.get-secrets.outputs.<secret_name> }}
         uses: "google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262" # v3.0.0
@@ -61,16 +72,18 @@ jobs:
 
       - name: Create PR with updated docs workflow pin
         id: cpr
-        if: ${{ github.event_name == 'schedule' || !inputs.dry-run }}
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        if: ${{ env.DRY_RUN != 'true' }}
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           commit-message: "ci: update docs reusable workflow pin"
           signoff: true
-          branch: ci-update-docs-workflow-pin
+          # One branch per base branch, so that runs on main and an LTS branch do not replace each other
+          branch: ci-update-docs-workflow-pin-${{ github.ref_name }}
           delete-branch: true
           title: "ci: update docs reusable workflow pin"
           token: ${{ steps.get-secrets.outputs.github-pat }}
-          base: main
+          # The branch this run is on, e.g. an LTS branch when started there
+          base: ${{ github.ref_name }}
           labels: ci
           body: |
             Update pinned reusable workflow SHA for docs mapping workflow in `.github/workflows/release-build.yaml`.
@@ -82,12 +95,16 @@ jobs:
       - name: Check outputs
         if: ${{ steps.cpr.outputs.pull-request-number }}
         run: |
-          echo "Pull Request Number - ${{ steps.cpr.outputs.pull-request-number }}"
-          echo "Pull Request URL - ${{ steps.cpr.outputs.pull-request-url }}"
+          echo "Pull Request Number - $PR_NUMBER"
+          echo "Pull Request URL - $PR_URL"
         shell: bash
+        env:
+          PR_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
+          PR_URL: ${{ steps.cpr.outputs.pull-request-url }}
 
       - name: Enable Pull Request Automerge
         if: ${{ steps.cpr.outputs.pull-request-number }}
-        run: gh pr merge --squash --auto "${{ steps.cpr.outputs.pull-request-number }}"
+        run: gh pr merge --squash --auto "$PR_NUMBER"
         env:
+          PR_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
           GH_TOKEN: ${{ steps.get-secrets.outputs.github-pat }}

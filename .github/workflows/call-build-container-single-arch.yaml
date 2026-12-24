@@ -56,10 +56,12 @@ jobs:
       contents: read
       packages: write
     name: ${{ inputs.platform }}/production container image build
-    # Pick runner based on platform - override via repo variables to switch runner pools without workflow changes, otherwise defaults are used
+    # Pick runner based on platform - override via repo variables to switch runner pools without workflow changes, otherwise defaults are used.
     runs-on: ${{ (contains(inputs.platform, 'arm') && (vars.LINUX_ARM_RUNNER || 'ubuntu-24.04-arm')) || (contains(inputs.platform, 's390x') && (vars.LINUX_S390X_RUNNER || 'ubuntu-24.04-s390x')) || (vars.LINUX_AMD_RUNNER || 'ubuntu-24.04') }}
     outputs:
       digest: ${{ steps.production.outputs.digest }}
+    env:
+      HAS_DOCKERHUB_TOKEN: ${{ secrets.dockerhub-token != '' }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -72,6 +74,7 @@ jobs:
           repository: telemetryforge/agent
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Ensure we apply specific version from tag
         run: ./scripts/setup-code.sh
@@ -91,9 +94,9 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
         shell: bash
 
-      # Must be removed on Namespace runners
+      # Must be removed on Namespace runners, and only needed to build another architecture on an AMD64 or ARM64 runner
       - name: Set up QEMU
-        if: ${{ !(contains( runner.name, 'nsc-' ) || contains( inputs.platform, 's390x' )) }}
+        if: ${{ !contains( runner.name, 'nsc-' ) && (runner.arch == 'X64' || runner.arch == 'ARM64') }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
@@ -101,6 +104,8 @@ jobs:
         uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
 
       - name: Log in to docker.io for authorised pulls
+        # The token is not available to pull requests from forks
+        if: ${{ env.HAS_DOCKERHUB_TOKEN == 'true' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ inputs.dockerhub-username }}
@@ -151,17 +156,21 @@ jobs:
       - name: Export production digest
         run: |
           mkdir -p digests
-          digest="${{ steps.production.outputs.digest }}"
+          digest="${STEPS_PRODUCTION_OUTPUTS_DIGEST}"
           touch "digests/${digest#sha256:}"
         shell: bash
+        env:
+          STEPS_PRODUCTION_OUTPUTS_DIGEST: ${{ steps.production.outputs.digest }}
 
       - name: Create sanitised name for artefact
         run: |
-          sanitised_image_base=$(echo "${{ inputs.image-base }}" | tr '/:' '__')
+          sanitised_image_base=$(echo "${INPUTS_IMAGE_BASE}" | tr '/:' '__')
           echo "sanitised_image_base=${sanitised_image_base}"
-          echo "sanitised_image_base=${sanitised_image_base}" >> $GITHUB_OUTPUT
+          echo "sanitised_image_base=${sanitised_image_base}" >> "$GITHUB_OUTPUT"
         id: output-name
         shell: bash
+        env:
+          INPUTS_IMAGE_BASE: ${{ inputs.image-base }}
 
       - name: Upload production digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -16,6 +16,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   # Set once from repo variable or override here for testing
   STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
@@ -59,6 +62,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup environment
         # Check the source/packaging/docker/ubuntu/Dockerfile for the dependencies we need
@@ -71,7 +76,8 @@ jobs:
             libsystemd-dev \
             flex bison \
             libsasl2-2 libsasl2-dev libssl-dev libssl3 libcurl4-openssl-dev \
-            libyaml-dev pkg-config zlib1g-dev libgit2-dev
+            libyaml-dev pkg-config zlib1g-dev libgit2-dev \
+            ninja-build
         shell: bash
 
       - name: Install cmake
@@ -139,6 +145,10 @@ jobs:
         run: |
           ctest -j 16 --build-run-dir "$PWD" --output-on-failure
         working-directory: source/build
+
+      - name: Test the discovery of runtime test cases
+        run: python3 source/tests/runtime/cmake/test_acutest_discovery.py
+        shell: bash
 
       - name: Remove vendored library coverage info
         working-directory: source/build

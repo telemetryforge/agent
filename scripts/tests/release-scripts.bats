@@ -5,7 +5,7 @@ setup() {
 	SCRIPTS=$(cd "$BATS_TEST_DIRNAME/.." && pwd)
 	REPO=$BATS_TEST_TMPDIR/repo
 	git init -q "$REPO"
-	cd "$REPO"
+	cd "$REPO" || exit
 	git config user.name Test
 	git config user.email test@example.com
 	git config commit.gpgsign false
@@ -52,13 +52,131 @@ next_tag() {
 	[ "$status" -eq 0 ]
 }
 
-@test "an LTS commit can be released again" {
+@test "the head of an LTS branch can be released again" {
+	git branch release/26.4-lts
 	git tag v26.4.9
 	git tag v26.4.10
 	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"::warning::"* ]]
+	[[ "$output" == *"::warning::"*"still the head of the branch"* ]]
 	[[ "$output" == *" is v26.4.11" ]]
+}
+
+@test "an LTS commit is released again with a louder warning when its branch has newer commits" {
+	git tag v26.4.10
+	released=$(git rev-parse HEAD)
+	git commit -q --allow-empty -m second
+	git branch release/26.4-lts
+	export BRANCH=release/26.4-lts TAG_PREFIX='v26.4*'
+	SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"*"already released as: v26.4.10"*"release/26.4-lts has newer commits and none of them has passed its tests"* ]]
+	[[ "$output" != *"::error::"* ]]
+	[[ "$output" != *"still the head of the branch"* ]]
+	[[ "$output" == *" is v26.4.11" ]]
+	# A newer commit that has not been released gets no warning
+	next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"already released"* ]]
+}
+
+@test "the remote LTS branch decides whether there are newer commits" {
+	git tag v26.4.10
+	released=$(git rev-parse HEAD)
+	git branch release/26.4-lts
+	git commit -q --allow-empty -m second
+	git update-ref refs/remotes/origin/release/26.4-lts HEAD
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"*"has newer commits and none of them has passed its tests"* ]]
+}
+
+@test "an LTS commit that is no longer on its branch is not said to have newer commits" {
+	git tag v26.4.10
+	released=$(git rev-parse HEAD)
+	git checkout -q --orphan rewritten
+	git commit -q --allow-empty -m unrelated
+	git branch release/26.4-lts
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"*"It is not in the history of release/26.4-lts any more"* ]]
+	[[ "$output" != *"has newer commits"* ]]
+	[[ "$output" == *" is v26.4.11" ]]
+}
+
+@test "an LTS commit is released again when its branch cannot be found" {
+	git tag v26.4.10
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"*"Cannot find branch release/26.4-lts to check for newer commits"* ]]
+	[[ "$output" != *"still the head of the branch"* ]]
+	[[ "$output" == *" is v26.4.11" ]]
+}
+
+@test "an LTS series does not take the tags of a longer one" {
+	git branch release/25.10-lts
+	git tag v25.10.31
+	git tag v25.100.1
+	git tag v25.10.32-rc1
+	BRANCH=release/25.10-lts TAG_PREFIX='v25.10*' next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v25.10.32" ]]
+}
+
+@test "the next LTS tag is found among many tags" {
+	# More tags than fit into a pipe, so a reader that stops early makes git fail with SIGPIPE
+	sha=$(git rev-parse HEAD)
+	for number in $(seq 1 20000); do
+		echo "$sha refs/tags/v26.4.$number"
+	done >.git/packed-refs
+	git commit -q --allow-empty -m second
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.4.20001" ]]
+}
+
+@test "an LTS tag on the same commit does not block a release of main" {
+	git branch release/26.4-lts
+	git tag v26.4.12
+	next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.12.3" ]]
+}
+
+@test "the version after a release of main is the next Monday, which can be the fifth of a month" {
+	git tag v26.11.4
+	SHA=none RELEASE_DATE="2026-11-23 +7 days" run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.11.5" ]]
+	# The workflow that sets that version must use the same scheme as the releases
+	run grep -c 'scripts/get-next-release-tag.sh' "$SCRIPTS/../.github/workflows/release-update-version.yaml"
+	[ "$output" -ge 1 ]
+}
+
+@test "the version after a release is newer than every release of main" {
+	# v26.12.4 was released ahead of its week, and v26.12.2 was never released. The version
+	# to bump main to must not go back to the free number of an earlier week, or stay put.
+	git tag v26.12.1
+	git tag v26.12.3
+	git tag v26.12.4
+	git branch release/26.4-lts
+	git tag v26.4.20
+	SHA=none RELEASE_DATE="2026-12-08 +7 days" run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.12.5" ]]
+}
+
+@test "a release of main after a later series keeps going up" {
+	git tag v27.1.1
+	git commit -q --allow-empty -m second
+	next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v27.1.2" ]]
 }
 
 # Create a package whose agent contains the given text
@@ -163,4 +281,30 @@ check_packages() {
 	run grep -rnE '![[:space:]]*github\.event\.inputs\.' "$SCRIPTS/../.github/workflows" --include='*.y*ml'
 	echo "$output"
 	[ "$status" -eq 1 ]
+}
+
+@test "a commit that git does not know fails instead of passing the repeat check" {
+	git tag v26.12.2
+	for sha in 0123456789abcdef0123456789abcdef01234567 deadbeef; do
+		SHA=$sha run "$SCRIPTS/get-next-release-tag.sh"
+		echo "$output"
+		[ "$status" -ne 0 ]
+		[[ "$output" == *"$sha is not a commit"* ]]
+		[[ "$output" != *"next tag"* ]]
+	done
+}
+
+@test "a failure to list the tags is not taken as no tags" {
+	git tag v26.12.2
+	# A git that fails to list the tags at a commit
+	mkdir -p "$BATS_TEST_TMPDIR/bin"
+	printf '#!/bin/bash
+[[ " $* " == *" --points-at "* ]] && exit 1
+exec %q "$@"
+' "$(command -v git)" >"$BATS_TEST_TMPDIR/bin/git"
+	chmod +x "$BATS_TEST_TMPDIR/bin/git"
+	PATH=$BATS_TEST_TMPDIR/bin:$PATH next_tag
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"cannot list the tags"* ]]
+	[[ "$output" != *"next tag"* ]]
 }
