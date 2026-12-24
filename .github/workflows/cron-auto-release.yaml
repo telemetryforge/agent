@@ -25,7 +25,7 @@ on:
         default: true
         type: boolean
       allow-repeat:
-        description: Release a commit of main again even if it was already released, e.g. to refresh the base images
+        description: Release a commit again even if it was already released and its branch has newer commits
         required: false
         default: false
         type: boolean

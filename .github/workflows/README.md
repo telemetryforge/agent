@@ -398,7 +398,7 @@ reduce runner disk usage while retaining debugging information.
 - Automatic tag creation based on schedule
 - Different versioning for LTS (25.10.x) and mainline (vYY.M.W)
 - Finds last successful "Branch Build and Test" workflow run
-- Fails if that commit of `main` was already released, unless run by hand with `allow-repeat`. LTS branches only get a warning
+- Fails if that commit of `main` was already released, unless run by hand with `allow-repeat`. An LTS commit is released again, with a warning, only while it is still the head of its branch. If the branch has newer commits, none of them has passed its tests, so the run fails in the same way
 - Fails if the tag already exists
 - Uses PAT to trigger downstream workflows
 - Dry-run support for testing (manual runs only; a dry run creates the tag locally but does not push it)

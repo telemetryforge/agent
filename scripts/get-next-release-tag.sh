@@ -1,6 +1,11 @@
 #!/bin/bash
-# Work out the next release tag for a commit, and refuse to release the same commit of main
-# twice so that a broken main is noticed. Requires all tags to be present.
+# Work out the next release tag for a commit, and refuse to release the same commit twice when
+# the branch has moved on, so that a broken branch is noticed. Requires all tags to be present.
+#
+# The same commit of main is never released twice. The same commit of another branch is released
+# again while it is still the head of that branch, to refresh the base images, but not when the
+# branch has newer commits: then none of them has passed its tests, and the old commit would be
+# built with its old workflows.
 #
 # Required environment variables:
 #   BRANCH - Branch to release: "main" uses vYY.M.W, others the next number after the last tag
@@ -8,7 +13,7 @@
 #   TAG_PREFIX - Series of the tags of a branch that is not main, e.g. "v26.4" or "v26.4*"
 #
 # Optional environment variables:
-#   ALLOW_REPEAT - Set to "true" to release a commit again, e.g. to refresh the base images
+#   ALLOW_REPEAT - Set to "true" to release a commit again anyway, e.g. to refresh the base images
 #   RELEASE_DATE - Use this date instead of today, e.g. 2026-12-21 or "+7 days"
 set -euo pipefail
 
@@ -54,10 +59,28 @@ if [[ "$SHA" != "none" ]]; then
 		fi
 	done
 	if [[ -n "$RELEASED_AS" ]]; then
-		MESSAGE="Commit $SHA of $BRANCH was already released as: $RELEASED_AS. No newer commit has passed its tests."
-		if [[ "$BRANCH" == "main" && "$ALLOW_REPEAT" != "true" ]]; then
-			echo "::error::$MESSAGE Fix the build, or run this by hand with allow-repeat to release it again."
-			exit 1
+		MESSAGE="Commit $SHA of $BRANCH was already released as: $RELEASED_AS."
+		STALE=true
+		if [[ "$BRANCH" != "main" ]]; then
+			# The remote branch is the one that is up to date in a workflow checkout
+			HEAD_SHA=$(git rev-parse -q --verify "refs/remotes/origin/$BRANCH^{commit}" ||
+				git rev-parse -q --verify "refs/heads/$BRANCH^{commit}" || true)
+			if [[ -z "$HEAD_SHA" ]]; then
+				echo "ERROR: cannot find branch $BRANCH to check for newer commits" >&2
+				exit 1
+			fi
+			if [[ "$HEAD_SHA" == "$(git rev-parse "$SHA^{commit}")" ]]; then
+				STALE=false
+			fi
+		fi
+		if [[ "$STALE" == "true" ]]; then
+			MESSAGE="$MESSAGE No newer commit has passed its tests."
+			if [[ "$ALLOW_REPEAT" != "true" ]]; then
+				echo "::error::$MESSAGE Fix the build, or run this by hand with allow-repeat to release it again."
+				exit 1
+			fi
+		else
+			MESSAGE="$MESSAGE It is still the head of the branch."
 		fi
 		echo "::warning::$MESSAGE"
 	fi

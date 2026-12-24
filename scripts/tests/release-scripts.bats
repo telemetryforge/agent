@@ -52,16 +52,56 @@ next_tag() {
 	[ "$status" -eq 0 ]
 }
 
-@test "an LTS commit can be released again" {
+@test "the head of an LTS branch can be released again" {
+	git branch release/26.4-lts
 	git tag v26.4.9
 	git tag v26.4.10
 	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"::warning::"* ]]
+	[[ "$output" == *"::warning::"*"still the head of the branch"* ]]
 	[[ "$output" == *" is v26.4.11" ]]
 }
 
+@test "an LTS commit is not released again when its branch has newer commits" {
+	git tag v26.4.10
+	released=$(git rev-parse HEAD)
+	git commit -q --allow-empty -m second
+	git branch release/26.4-lts
+	export BRANCH=release/26.4-lts TAG_PREFIX='v26.4*'
+	SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"::error::"*"already released as: v26.4.10"*"No newer commit has passed"* ]]
+	[[ "$output" != *" is v26.4.11"* ]]
+	ALLOW_REPEAT=true SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" is v26.4.11" ]]
+	# A newer commit that has not been released is fine
+	next_tag
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"already released"* ]]
+}
+
+@test "the remote LTS branch decides whether there are newer commits" {
+	git tag v26.4.10
+	released=$(git rev-parse HEAD)
+	git branch release/26.4-lts
+	git commit -q --allow-empty -m second
+	git update-ref refs/remotes/origin/release/26.4-lts HEAD
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"No newer commit has passed"* ]]
+}
+
+@test "an LTS commit is not released again when its branch cannot be found" {
+	git tag v26.4.10
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"cannot find branch release/26.4-lts"* ]]
+}
+
 @test "an LTS series does not take the tags of a longer one" {
+	git branch release/25.10-lts
 	git tag v25.10.31
 	git tag v25.100.1
 	git tag v25.10.32-rc1
