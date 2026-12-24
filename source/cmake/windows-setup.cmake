@@ -141,6 +141,13 @@ if(FLB_WINDOWS_DEFAULTS)
   elseif(FLB_ARCH STREQUAL "x86")
     set(FLB_FILTER_WASM         Yes)
   endif()
+
+  # Options given on the command line take precedence over the defaults above:
+  # drop the default so the cached value is used.
+  foreach(_flb_option IN LISTS FLB_EXPLICIT_OPTIONS)
+    unset(${_flb_option})
+  endforeach()
+  unset(_flb_option)
 endif()
 
 # Search bison and flex executables

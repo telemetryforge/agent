@@ -4,6 +4,9 @@
 #include <fluent-bit/flb_macros.h>
 #include <fluent-bit/flb_hash_table.h>
 
+#include <stdlib.h>
+#include <string.h>
+
 #include "flb_tests_internal.h"
 
 struct map {
@@ -475,6 +478,67 @@ void test_delete_shared_prefix()
     flb_hash_table_destroy(ht);
 }
 
+#ifdef FLB_TEST_HASH_TABLE_WRAP_MALLOC
+
+/* The test binary is linked with --wrap=malloc */
+void *__real_malloc(size_t size);
+
+static int wrap_fail_malloc = FLB_FALSE;
+
+void *__wrap_malloc(size_t size)
+{
+    if (wrap_fail_malloc) {
+        wrap_fail_malloc = FLB_FALSE;
+        return NULL;
+    }
+
+    return __real_malloc(size);
+}
+
+/* A replacement whose value copy fails must keep the previous value */
+void test_replace_value_alloc_failure()
+{
+    int ret;
+    void *out_buf;
+    size_t out_size;
+    const char *key = "key";
+    struct flb_hash_table *ht;
+
+    ht = flb_hash_table_create(FLB_HASH_TABLE_EVICT_NONE, 16, -1);
+    if (!TEST_CHECK(ht != NULL)) {
+        return;
+    }
+
+    ret = flb_hash_table_add(ht, key, strlen(key), "old_value", 9);
+    TEST_CHECK(ret >= 0);
+
+    /* the only allocation of a replacement is the copy of the new value */
+    wrap_fail_malloc = FLB_TRUE;
+    ret = flb_hash_table_add(ht, key, strlen(key), "new_value", 9);
+    wrap_fail_malloc = FLB_FALSE;
+    TEST_CHECK(ret == -1);
+
+    /* the previous value must be intact */
+    out_buf = NULL;
+    out_size = 0;
+    ret = flb_hash_table_get(ht, key, strlen(key), &out_buf, &out_size);
+    TEST_CHECK(ret >= 0);
+    if (!TEST_CHECK(out_buf != NULL && out_size == 9 &&
+                    memcmp(out_buf, "old_value", 9) == 0)) {
+        TEST_MSG("Got size=%zu", out_size);
+    }
+
+    /* a later replacement must still work and free the old value once */
+    ret = flb_hash_table_add(ht, key, strlen(key), "new_value", 9);
+    TEST_CHECK(ret >= 0);
+    ret = flb_hash_table_get(ht, key, strlen(key), &out_buf, &out_size);
+    TEST_CHECK(ret >= 0 && out_size == 9 &&
+               memcmp(out_buf, "new_value", 9) == 0);
+
+    flb_hash_table_destroy(ht);
+}
+#endif
+
 TEST_LIST = {
     { "zero_size", test_create_zero },
     { "single",    test_single },
@@ -490,5 +554,8 @@ TEST_LIST = {
     { "case_insensitive_short_key", test_case_insensitive_short_key },
     { "case_insensitive_long_key", test_case_insensitive_long_key },
     { "delete_shared_prefix", test_delete_shared_prefix },
+#ifdef FLB_TEST_HASH_TABLE_WRAP_MALLOC
+    { "replace_value_alloc_failure", test_replace_value_alloc_failure },
+#endif
     { 0 }
 };

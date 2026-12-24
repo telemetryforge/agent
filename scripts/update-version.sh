@@ -56,7 +56,8 @@ sed_wrapper -i -E "s/ARG (TELEMETRY_FORGE|FLUENTDO)_AGENT_DISTRO=.*$/ARG \1_AGEN
 # e.g. from the following we want to set the TELEMETRY_FORGE_AGENT_DISTRO to debian/trixie:
 # FROM debian:trixie-slim AS base-builder
 # A dated tag (trixie-20261201-slim) gives debian/trixie, and a numbered one (13-slim or 13.2-slim) gives debian/13 or debian/13.2.
-DEBIAN_VERSION=$(sed -n -E 's/^FROM debian:([a-z0-9.]+)(-[0-9]{8})?-slim([@ ].*)?$/\1/p' "$REPO_ROOT"/Dockerfile.debian | head -n 1)
+# Any spaces or tabs may separate the words of the FROM line.
+DEBIAN_VERSION=$(sed -n -E 's/^[[:space:]]*FROM[[:space:]]+debian:([a-z0-9.]+)(-[0-9]{8})?-slim([@[:space:]].*)?$/\1/p' "$REPO_ROOT"/Dockerfile.debian | head -n 1)
 if [ -z "$DEBIAN_VERSION" ]; then
     echo "ERROR: Could not extract Debian version from Dockerfile.debian, please check the format of the FROM line"
     exit 1

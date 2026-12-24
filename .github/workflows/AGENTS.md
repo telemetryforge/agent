@@ -135,7 +135,10 @@ If the file is renamed, this path must be updated.
   uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
   ```
 - All workflows use `step-security/harden-runner` as the first step.
-- Top-level workflows commonly use `permissions: read-all`; reusable workflows default to `contents: read` and only elevate specific job permissions when required.
+- Workflows default to `contents: read` (or `permissions: {}`) at the top level and only elevate specific job permissions when required. Do not use `permissions: read-all`.
+- The `zizmor-lint` job in `pr-lint.yaml` fails on any zizmor finding. Fix findings rather than suppress them; when a suppression is justified, use an inline `# zizmor: ignore[<audit>]` comment with the reason, or `zizmor.yml` for a whole audit or file.
+- Pass expressions such as `${{ inputs.* }}`, `${{ matrix.* }}` and step outputs to `run:` scripts through `env:` and quote them, rather than expanding them inline.
+- Set `persist-credentials: false` on `actions/checkout` unless a later step pushes with the checkout credentials.
 - Jobs that call reusable workflows must set explicit caller `permissions` required by the callee chain (including nested reusable calls) instead of relying on implicit defaults.
 - Secrets are retrieved from GCP Secret Manager at runtime. Do not hard-code secrets.
 - The `STEP_SECURITY_EGRESS_POLICY` environment variable controls network egress policy (default: `audit`).
@@ -173,7 +176,7 @@ runs-on: ${{ vars.LINUX_AMD_TEST_RUNNER || vars.LINUX_AMD_RUNNER || 'ubuntu-24.0
 
 - `.linux_targets`: full set of Linux targets used for PR builds
 - `.release.linux_targets`: reduced set used for main/release branch and tag builds
-- `.container_platforms`: container image platforms of the branch, read by `scripts/get-container-platforms.sh`. It differs per branch (25.10 has no `s390x`), and the sync from `main` leaves it alone
+- `.container_platforms`: container image platforms of the branch, read by `scripts/get-container-platforms.sh`. It is optional: without it the branch builds `amd64`, `arm64` and `s390x`. It differs per branch (25.10 has no `s390x`), and the sync from `main` leaves it alone. The `platforms` input of `call-build-containers.yaml` picks from these: a blank input builds all of them, and a request that leaves none of them, including `[]`, fails
 
 ## Version Scheme
 

@@ -49,7 +49,8 @@ find_files() {
 	rm -f "$list"
 }
 
-# Run a command on every file under a folder whose name matches a pattern, and fail when it fails.
+# Run a command on each file under a folder when the name of the file (not of a folder) matches a pattern,
+# and fail when the command fails.
 # (find -exec ... \; ignores the result of the command.)
 for_each_file() {
 	local dir=$1 pattern=$2 file

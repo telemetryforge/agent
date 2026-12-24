@@ -49,6 +49,9 @@ static int set_git_config_input_properties(struct flb_custom_git_config *ctx,
         flb_input_set_property(input, "poll_interval", interval);
     }
 
+    flb_input_set_property(input, "fetch_on_startup",
+                           ctx->fetch_on_startup ? "true" : "false");
+
     return 0;
 }
 
@@ -164,6 +167,12 @@ static struct flb_config_map config_map[] = {
      FLB_CONFIG_MAP_INT, "poll_interval", "60",
      0, FLB_TRUE, offsetof(struct flb_custom_git_config, poll_interval),
      "Polling interval in seconds to check for updates"
+    },
+    {
+     FLB_CONFIG_MAP_BOOL, "fetch_on_startup", "false",
+     0, FLB_TRUE, offsetof(struct flb_custom_git_config, fetch_on_startup),
+     "Fetch the latest config as soon as the agent starts, instead of at the first "
+     "poll. The saved config is loaded if the repository cannot be reached"
     },
     /* EOF */
     {0}

@@ -312,7 +312,7 @@ reduce runner disk usage while retaining debugging information.
 5. **workflow-file-format-pr** - Verifies workflow files are formatted
 6. **prchecker-lint** - Validates PR title format (conventional commits)
 7. **actions-pin-sha** - Checks workflow action pinning to SHAs
-8. **zizmor-lint** - Runs zizmor security linting for workflows
+8. **zizmor-lint** - Runs zizmor security linting for workflows and fails on any finding, using the pinned zizmor version and the repository `zizmor.yml` configuration
 
 **Key Features:**
 
@@ -398,7 +398,7 @@ reduce runner disk usage while retaining debugging information.
 - Automatic tag creation based on schedule
 - Different versioning for LTS (25.10.x) and mainline (vYY.M.W)
 - Finds last successful "Branch Build and Test" workflow run
-- Fails if that commit of `main` was already released, unless run by hand with `allow-repeat`. LTS branches only get a warning
+- Fails if that commit of `main` was already released, unless run by hand with `allow-repeat`. An LTS commit is always released again, to pick up dependency updates such as newer base images. It only gets a warning, which says so when the branch has newer commits, because then none of them has passed its tests
 - Fails if the tag already exists
 - Uses PAT to trigger downstream workflows
 - Dry-run support for testing (manual runs only; a dry run creates the tag locally but does not push it)
@@ -719,7 +719,8 @@ get-metadata:
 - Rocky Linux (8, 9, 10)
 - Debian (Buster, Bullseye, Bookworm, Trixie)
 - Ubuntu (20.04, 22.04, 24.04)
-- SUSE (15)
+- openSUSE Leap (16.1)
+- SLES (15.7)
 
 **Key Features:**
 

@@ -52,6 +52,41 @@ parse() {
 	[[ "$output" == *"use_full_linux_targets=true"* ]]
 }
 
+@test "a Linux target that is asked for twice is built once" {
+	parse '/build linux=centos/7,centos/7 linux=CentOS/7,ubuntu/24.04'
+	[[ "$output" == *'linux_targets_json=["centos/7","ubuntu/24.04"]'* ]]
+}
+
+@test "linux=all builds every target wherever it is in the comment" {
+	for comment in '/build linux=all,centos/7' '/build linux=centos/7,ALL' '/build linux=centos/7 linux=all' '/build linux=all linux=centos/7'; do
+		parse "$comment"
+		[[ "$output" == *'linux_targets_json=["all"]'* ]]
+		[[ "$output" == *"use_full_linux_targets=true"* ]]
+		[[ "$output" == *"should_run=true"* ]]
+	done
+}
+
+@test "an unknown keyword is reported and nothing is built" {
+	parse '/build windws container=amd64'
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"requested=true"* ]]
+	[[ "$output" == *"should_run=false"* ]]
+	[[ "$output" == *"container=false"* ]]
+	[[ "$output" == *"error=Unknown keyword: windws."* ]]
+	# Every keyword that the parser accepts is named
+	[[ "$output" == *"windows, macos, macosx and osx."* ]]
+}
+
+@test "linux= or container= without a value is reported and nothing is built" {
+	for comment in '/build linux=' '/build linux=, windows' '/build container= windows'; do
+		parse "$comment"
+		[[ "$output" == *"should_run=false"* ]]
+		[[ "$output" == *"linux_targets_json=[]"* ]]
+		[[ "$output" == *"windows=false"* ]]
+		[[ "$output" == *"needs at least one"* ]]
+	done
+}
+
 @test "comments that do not start with /build are ignored" {
 	parse 'please /build container=amd64'
 	[[ "$output" == *"requested=false"* ]]
@@ -141,6 +176,7 @@ release_body() {
 @test "the release lists the images that were built" {
 	IMAGE_BUILD_RESULT=success IMAGE_TAG=26.12.3 release_body
 	[ "$status" -eq 0 ]
+	[ "${lines[0]}" = "Telemetry Forge Agent v26.12.3 release" ]
 	[[ "$output" == *"Version: 26.12.3"* ]]
 	[[ "$output" == *"Linux: ubuntu/24.04, centos/7"* ]]
 	[[ "$output" == *"  - ghcr.io/example/ubi:26.12.3"* ]]

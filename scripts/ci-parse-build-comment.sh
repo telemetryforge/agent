@@ -13,9 +13,10 @@ set -euo pipefail
 #   should_run                true if at least one build was asked for and there is no error
 #   container, windows, macos, linux     true for each build that was asked for
 #   container_platforms_json  JSON array of container platforms
-#   linux_targets_json        JSON array of Linux targets, ["all"] for linux=all
-#   use_full_linux_targets    true for linux=all
-#   error                     a message for the comment author, empty when the comment is valid
+#   linux_targets_json        JSON array of Linux targets, each once, ["all"] when one of them is all
+#   use_full_linux_targets    true when one of the Linux targets is all
+#   error                     a message for the comment author, empty when the comment is valid.
+#                             An unknown keyword, platform or an empty linux= or container= is an error.
 
 VALID_PLATFORMS=(amd64 arm64 s390x)
 
@@ -64,6 +65,9 @@ use_full_linux_targets=false
 error=""
 platforms=()
 linux_targets=()
+# The Linux targets in lower case, to find the ones asked for twice
+linux_lower=()
+unknown=()
 
 body=${BODY:-}
 first_line=${body%%$'\n'*}
@@ -82,6 +86,7 @@ requested=true
 
 tail=${first_line:6}
 invalid=()
+errors=()
 read -r -a tokens <<<"$tail"
 for raw in ${tokens[@]+"${tokens[@]}"}; do
 	lower=${raw,,}
@@ -94,8 +99,10 @@ for raw in ${tokens[@]+"${tokens[@]}"}; do
 		;;
 	container=*)
 		IFS=',' read -r -a values <<<"${lower#container=}"
+		found=false
 		for p in ${values[@]+"${values[@]}"}; do
 			[[ -z "$p" ]] && continue
+			found=true
 			if [[ "$p" == "all" ]]; then
 				for v in "${VALID_PLATFORMS[@]}"; do
 					contains "$v" ${platforms[@]+"${platforms[@]}"} || platforms+=("$v")
@@ -106,32 +113,48 @@ for raw in ${tokens[@]+"${tokens[@]}"}; do
 				invalid+=("$p")
 			fi
 		done
+		[[ "$found" == "true" ]] || errors+=("container= needs at least one platform.")
 		;;
 	linux=*)
 		IFS=',' read -r -a values <<<"${raw#*=}"
-		targets=()
+		found=false
 		for t in ${values[@]+"${values[@]}"}; do
-			[[ -n "$t" ]] && targets+=("$t")
+			[[ -z "$t" ]] && continue
+			found=true
+			if [[ "${t,,}" == "all" ]]; then
+				# linux=all means use the full targets from build-config.json, whatever else is asked for
+				use_full_linux_targets=true
+			else
+				contains "${t,,}" ${linux_lower[@]+"${linux_lower[@]}"} || {
+					linux_targets+=("$t")
+					linux_lower+=("${t,,}")
+				}
+			fi
 		done
-		if [[ ${#targets[@]} -eq 1 && "${targets[0],,}" == "all" ]]; then
-			# linux=all means use the full targets from build-config.json
-			use_full_linux_targets=true
-			linux_targets=(all)
-		else
-			linux_targets+=(${targets[@]+"${targets[@]}"})
-			# Package tests always need ubuntu/24.04 for the integration tests
-			found=false
-			for t in ${linux_targets[@]+"${linux_targets[@]}"}; do
-				[[ "${t,,}" == "ubuntu/24.04" ]] && found=true
-			done
-			[[ "$found" == "true" ]] || linux_targets+=("ubuntu/24.04")
-		fi
+		[[ "$found" == "true" ]] || errors+=("linux= needs at least one target.")
+		;;
+	*)
+		unknown+=("$raw")
 		;;
 	esac
 done
 
+if [[ "$use_full_linux_targets" == "true" ]]; then
+	linux_targets=(all)
+elif [[ ${#linux_targets[@]} -gt 0 ]]; then
+	# Package tests always need ubuntu/24.04 for the integration tests
+	contains "ubuntu/24.04" "${linux_lower[@]}" || linux_targets+=("ubuntu/24.04")
+fi
+
+if [[ ${#unknown[@]} -gt 0 ]]; then
+	errors+=("Unknown keyword: ${unknown[*]}. Valid keywords are container=, linux=, windows, macos, macosx and osx.")
+fi
 if [[ ${#invalid[@]} -gt 0 ]]; then
-	error="Unknown container platform: ${invalid[*]}. Valid values are ${VALID_PLATFORMS[*]} and all."
+	errors+=("Unknown container platform: ${invalid[*]}. Valid values are ${VALID_PLATFORMS[*]} and all.")
+fi
+
+if [[ ${#errors[@]} -gt 0 ]]; then
+	error="${errors[*]}"
 	platforms=()
 	linux_targets=()
 	windows=false

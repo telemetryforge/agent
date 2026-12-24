@@ -43,6 +43,7 @@ jobs:
         with:
           repository: telemetryforge/agent
           ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
 
       - name: Extract the configuration from the JSON file
         id: set-meta
@@ -75,6 +76,7 @@ jobs:
           repository: telemetryforge/agent
           ref: ${{ inputs.ref || github.ref }}
           token: ${{ secrets.github-token }}
+          persist-credentials: false
 
       - name: Log in to the Container registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -84,8 +86,11 @@ jobs:
           password: ${{ secrets.github-token }}
 
       - name: Run all functional BATS tests
-        run: docker run --rm -t "${{ inputs.image }}/test:${{ inputs.image-tag }}"
+        run: docker run --rm -t "${INPUTS_IMAGE}/test:${INPUTS_IMAGE_TAG}"
         shell: bash
+        env:
+          INPUTS_IMAGE: ${{ inputs.image }}
+          INPUTS_IMAGE_TAG: ${{ inputs.image-tag }}
 
       - name: Install BATS
         uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e # 4.1.0
@@ -142,6 +147,7 @@ jobs:
           repository: telemetryforge/agent
           ref: ${{ inputs.ref || github.ref }}
           token: ${{ secrets.github-token }}
+          persist-credentials: false
 
       - name: Log in to the Container registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -159,8 +165,11 @@ jobs:
         shell: bash
 
       - name: Verify image signature
-        run: cosign verify --key ./cosign.pub ${{ inputs.image }}:${{ inputs.image-tag }}
+        run: cosign verify --key ./cosign.pub "${INPUTS_IMAGE}:${INPUTS_IMAGE_TAG}"
         shell: bash
+        env:
+          INPUTS_IMAGE: ${{ inputs.image }}
+          INPUTS_IMAGE_TAG: ${{ inputs.image-tag }}
 
   test-redhat-certification:
     name: Test UBI container will pass certification
@@ -188,8 +197,11 @@ jobs:
           source: github
 
       - name: Run tests
-        run: preflight check container ${{ inputs.image }}:${{ inputs.image-tag }}
+        run: preflight check container "${INPUTS_IMAGE}:${INPUTS_IMAGE_TAG}"
         shell: bash
+        env:
+          INPUTS_IMAGE: ${{ inputs.image }}
+          INPUTS_IMAGE_TAG: ${{ inputs.image-tag }}
 
       # https://github.com/redhat-openshift-ecosystem/openshift-preflight/issues/1235
       # https://github.com/redhat-openshift-ecosystem/openshift-preflight/issues/535
@@ -215,9 +227,12 @@ jobs:
         continue-on-error: true
         if: always()
         run: |
-          docker pull ${{ inputs.image }}:${{ inputs.image-tag }}
-          docker inspect ${{ inputs.image }}:${{ inputs.image-tag }}
+          docker pull "${INPUTS_IMAGE}:${INPUTS_IMAGE_TAG}"
+          docker inspect "${INPUTS_IMAGE}:${INPUTS_IMAGE_TAG}"
         shell: bash
+        env:
+          INPUTS_IMAGE: ${{ inputs.image }}
+          INPUTS_IMAGE_TAG: ${{ inputs.image-tag }}
 
   test-kubernetes:
     name: Run container tests for ${{ inputs.image }}:${{ inputs.image-tag }} on K8S version ${{ matrix.kind-version }}
@@ -265,5 +280,8 @@ jobs:
           # Convert the needs object to JSON to pass it in
           jobs: ${{ toJSON(needs) }}
       - name: All tests passed
-        run: echo "All tests passed for ${{ inputs.image }}:${{ inputs.image-tag }}"
+        run: echo "All tests passed for ${INPUTS_IMAGE}:${INPUTS_IMAGE_TAG}"
         shell: bash
+        env:
+          INPUTS_IMAGE: ${{ inputs.image }}
+          INPUTS_IMAGE_TAG: ${{ inputs.image-tag }}

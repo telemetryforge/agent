@@ -74,6 +74,7 @@ jobs:
           repository: telemetryforge/agent
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Ensure we apply specific version from tag
         run: ./scripts/setup-code.sh
@@ -155,17 +156,21 @@ jobs:
       - name: Export production digest
         run: |
           mkdir -p digests
-          digest="${{ steps.production.outputs.digest }}"
+          digest="${STEPS_PRODUCTION_OUTPUTS_DIGEST}"
           touch "digests/${digest#sha256:}"
         shell: bash
+        env:
+          STEPS_PRODUCTION_OUTPUTS_DIGEST: ${{ steps.production.outputs.digest }}
 
       - name: Create sanitised name for artefact
         run: |
-          sanitised_image_base=$(echo "${{ inputs.image-base }}" | tr '/:' '__')
+          sanitised_image_base=$(echo "${INPUTS_IMAGE_BASE}" | tr '/:' '__')
           echo "sanitised_image_base=${sanitised_image_base}"
           echo "sanitised_image_base=${sanitised_image_base}" >> "$GITHUB_OUTPUT"
         id: output-name
         shell: bash
+        env:
+          INPUTS_IMAGE_BASE: ${{ inputs.image-base }}
 
       - name: Upload production digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -144,6 +144,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Log in to the Container registry
         if: ${{ needs.build-image.result == 'success' }}
@@ -306,7 +307,8 @@ jobs:
 
       - name: Create release
         # This may fail for workflow_dispatch if the release already exists
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        # Kept over gh release for its append_body and asset upload handling
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.5 # zizmor: ignore[superfluous-actions]
         with:
           append_body: true
           token: ${{ steps.get-secrets-release.outputs.github-pat }}
@@ -354,7 +356,7 @@ jobs:
       id-token: write
     name: Update documentation on release
     # latest commit, updated by cron-update-docs-workflow-pin.yaml
-    uses: telemetryforge/documentation/.github/workflows/call-add-mapping-version.yaml@ddc4eeaa78f35a68db688372cf0e4084898fead5 # main
+    uses: telemetryforge/documentation/.github/workflows/call-add-mapping-version.yaml@ddc4eeaa78f35a68db688372cf0e4084898fead5 # main # zizmor: ignore[ref-version-mismatch] tracks main, updated by cron-update-docs-workflow-pin
     with:
       agent-version: ${{ needs.get-meta.outputs.version }}
       oss-version: ${{ needs.get-meta.outputs.oss-version }}

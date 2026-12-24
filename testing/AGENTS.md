@@ -140,6 +140,7 @@ FLUENT_BIT_BINARY=/opt/telemetryforge-agent/bin/fluent-bit ./run-package-integra
 - Set both `DISTRO` and `BASE_IMAGE` together for package functional target selection.
 - `BASE_IMAGE` must be a compatible `dokken/` image for the selected `DISTRO`.
 - Use this mapping rule: `BASE_IMAGE=dokken/${DISTRO//\//-}` (replace `/` with `-`).
+- SUSE has no `dokken/` images: use `BASE_IMAGE=registry.suse.com/bci/bci-base:15.7` for `DISTRO=sles/15.7` and `BASE_IMAGE=registry.opensuse.org/opensuse/leap:16.1` for `DISTRO=opensuse/16.1`, as CI does.
 - `BUILD_PACKAGE=1` triggers local package build for the selected distro before running package functional tests.
 - `TELEMETRY_FORGE_AGENT_TAG=local` in k8s flow triggers a local image build (UBI or Debian Dockerfile selected by image name).
 - `TELEMETRY_FORGE_AGENT_IMAGE` and `TELEMETRY_FORGE_AGENT_TAG` are required for container integration flow.

@@ -33,6 +33,27 @@ RUN if ! command -v git &>/dev/null; then \
         fi \
     fi
 
+# The tests need ps (for BATS timeouts) and find, which minimal images such as the SUSE ones lack
+RUN missing=""; \
+    command -v ps &>/dev/null || missing+=" ps"; \
+    command -v find &>/dev/null || missing+=" find"; \
+    if [ -n "$missing" ]; then \
+        if command -v zypper &>/dev/null; then \
+            zypper install -y procps findutils; \
+        elif command -v microdnf &>/dev/null; then \
+            microdnf install -y procps-ng findutils; \
+        elif command -v dnf &>/dev/null; then \
+            dnf install -y procps-ng findutils; \
+        elif command -v yum &>/dev/null; then \
+            yum install -y procps-ng findutils; \
+        elif command -v apt-get &>/dev/null; then \
+            apt-get update && apt-get install -y procps findutils; \
+        else \
+            echo "ERROR: unable to install$missing"; \
+            exit 1; \
+        fi \
+    fi
+
 COPY testing/ /testing/
 
 # Put packages to install here

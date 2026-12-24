@@ -9,11 +9,15 @@
 #include <fluent-bit/flb_socket.h>
 #include <fluent-bit/http_server/flb_http_server.h>
 #include <fluent-bit/http_server/flb_http_server_config_map.h>
+#include <fluent-bit/http_server/flb_hs.h>
+#include <msgpack.h>
 
+#include <inttypes.h>
 #include <string.h>
 #include <cfl/cfl_atomic.h>
 
 #include "flb_tests_internal.h"
+#include "../../src/http_server/api/v1/health.h"
 
 #define TEST_HTTP_SERVER_HOST "127.0.0.1"
 #define TEST_HTTP_SERVER_WORKERS 2
@@ -905,7 +909,79 @@ void test_http_server_session_destroy_is_reentrant_safe()
     flb_free(session);
 }
 
+/* Push one health metrics sample with the given output totals */
+static int test_health_push(struct flb_hs *hs, uint64_t errors,
+                            uint64_t retries_failed)
+{
+    int ret;
+    msgpack_sbuffer sbuf;
+    msgpack_packer pck;
+
+    msgpack_sbuffer_init(&sbuf);
+    msgpack_packer_init(&pck, &sbuf, msgpack_sbuffer_write);
+
+    msgpack_pack_map(&pck, 1);
+    msgpack_pack_str(&pck, 6);
+    msgpack_pack_str_body(&pck, "output", 6);
+    msgpack_pack_map(&pck, 1);
+    msgpack_pack_str(&pck, 7);
+    msgpack_pack_str_body(&pck, "stdout0", 7);
+    msgpack_pack_map(&pck, 2);
+    msgpack_pack_str(&pck, 6);
+    msgpack_pack_str_body(&pck, "errors", 6);
+    msgpack_pack_uint64(&pck, errors);
+    msgpack_pack_str(&pck, 14);
+    msgpack_pack_str_body(&pck, "retries_failed", 14);
+    msgpack_pack_uint64(&pck, retries_failed);
+
+    ret = flb_hs_push_health_metrics(hs, sbuf.data, sbuf.size);
+    msgpack_sbuffer_destroy(&sbuf);
+
+    return ret;
+}
+
+/* Health counters above INT_MAX must not wrap into a healthy state */
+void test_http_server_health_counters_above_int_max()
+{
+    int ret;
+    uint64_t errors = 3000000000ULL;
+    struct flb_hs hs;
+    struct flb_hs_health_state state;
+    struct mk_list *head;
+    struct mk_list *tmp;
+    struct flb_hs_hc_buf *buf;
+
+    memset(&hs, 0, sizeof(hs));
+    mk_list_init(&hs.health_metrics);
+    pthread_mutex_init(&hs.health_metrics_lock, NULL);
+    hs.health_counter.error_limit = 5;
+    hs.health_counter.retry_failure_limit = 5;
+    hs.health_counter.period_limit = 60;
+
+    ret = test_health_push(&hs, 0, 0);
+    TEST_CHECK(ret == 0);
+    ret = test_health_push(&hs, errors, errors + 1);
+    TEST_CHECK(ret == 0);
+
+    ret = flb_hs_health_state_get(&hs, &state);
+    TEST_CHECK(ret == 0);
+    if (!TEST_CHECK(state.healthy == FLB_FALSE)) {
+        TEST_MSG("%" PRIu64 " errors reported as healthy", errors);
+    }
+    TEST_CHECK(state.errors == errors);
+    TEST_CHECK(state.retries_failed == errors + 1);
+
+    mk_list_foreach_safe(head, tmp, &hs.health_metrics) {
+        buf = mk_list_entry(head, struct flb_hs_hc_buf, _head);
+        mk_list_del(&buf->_head);
+        flb_free(buf);
+    }
+    pthread_mutex_destroy(&hs.health_metrics_lock);
+}
+
 TEST_LIST = {
+    { "http_server_health_counters_above_int_max",
+      test_http_server_health_counters_above_int_max },
     { "http_server_accept_reaps_stale_sessions_with_limit",
       test_http_server_accept_reaps_stale_sessions_with_limit },
     { "http_server_managed_accept_defers_uncapped_reaping",
