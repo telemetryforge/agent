@@ -1,0 +1,66 @@
+name: PR - Upstream sync
+on:
+  # Not pull_request_target: this runs code of the PR's repository with a read-only token and no
+  # secrets, so a PR from a fork can do no harm, and gets the same check
+  pull_request:
+
+env:
+  # Set once from repo variable or override here for testing
+  STEP_SECURITY_EGRESS_POLICY: ${{ vars.STEP_SECURITY_EGRESS_POLICY || 'audit' }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # A required check: it runs for every PR and succeeds for those that are not a sync. A workflow
+  # paths or branches filter would leave the required check pending for other PRs, so the decision
+  # is made in the steps. It goes by the branch name (sync/upstream-), so it is a convention check
+  # for the automated flow.
+  upstream-sync-complete:
+    name: PR - Upstream sync complete
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Pass a PR that is not an upstream sync
+        if: ${{ !startsWith(github.head_ref, 'sync/upstream-') }}
+        run: echo "Not an upstream sync PR, as its branch does not start with sync/upstream-; nothing to verify."
+        shell: bash
+
+      # The checking script comes from the base branch, so a sync PR cannot change the script it is
+      # checked with. It can still change this workflow file itself, which review must catch.
+      - name: Check out the scripts of the base branch
+        if: ${{ startsWith(github.head_ref, 'sync/upstream-') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      # The head of the PR, not the merge commit that pull_request checks out by default: the sync
+      # commit is in the first-parent history of the head, and verify needs its parent
+      - name: Check out the history of the PR
+        if: ${{ startsWith(github.head_ref, 'sync/upstream-') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the upstream sync
+        if: ${{ startsWith(github.head_ref, 'sync/upstream-') }}
+        run: base/scripts/ci-upstream-sync.sh verify-pr --repo pr --head "$HEAD_SHA" --pr-ref "refs/pull/$PR_NUMBER/head"
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

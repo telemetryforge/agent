@@ -82,6 +82,8 @@ with the binary under test (`FLUENT_BIT_BINARY`):
 - `upgrade-5.1.5.bats`: targeted regressions for functionality touched by
   the upstream v4.2.8 to v5.1.5 sync, tagged `upgrade` in addition to
   `plugins`.
+- `downstream-features.bats`: downstream features that an upstream sync must
+  not lose, tagged `downstream` in addition to `plugins`. See below.
 
 Run them against a locally built binary:
 
@@ -90,8 +92,71 @@ FLUENT_BIT_BINARY=../../source/build/bin/fluent-bit \
 ./run-bats.sh --filter-tags plugins --recursive ./tests
 ```
 
+To run only the upgrade tests, use `--filter-tags upgrade` instead, and
+`--filter-tags downstream` for the downstream feature tests.
 These tests only need the binary and `curl`; they bind ports in the
-42000-62000 range on localhost.
+42000-62000 range on localhost. Some downstream tests are skipped when a tool
+is missing, so check the skips before taking a run as full coverage: the two
+Telemetry Forge registration tests need `timeout` (on macOS it comes with
+coreutils), and the `llm_tag` test needs `python3` for its mock model API.
+
+#### Downstream feature tests (`downstream-features.bats`)
+
+These tests pin what we add to or remove from upstream Fluent Bit, so a sync
+that silently loses one of them fails. Each test fails against a plain
+upstream binary.
+
+- Branding: `--version`, the startup banner and the engine log line name the
+  agent and not upstream Fluent Bit, and `--help` lists the `FLB_ENTERPRISE`
+  build flag.
+- Disabled plugins: every plugin that upstream enables by default and we
+  switch off is rejected with `invalid <type> plugin '<name>'`. The lists are
+  the registered plugin names, so update them when the defaults in
+  `source/cmake/plugins_options.cmake` change, together with the `-D...=Off`
+  list in `.github/workflows/call-build-windows-packages.yaml`. The private
+  Calyptia plugins cannot be probed that way, so the test checks that their
+  names are not in the binary at all. The lists hold for the Linux and macOS
+  builds. No bats job runs on Windows today, so the lists are not checked
+  there.
+- Our own plugins: the `telemetryforge` input and custom plugins send their
+  registration to a second agent instance standing in for the API, and
+  `llm_tag` retags records from the answers of a mock model API. The session
+  store and the files the tests write stay in the test's temporary directory;
+  the log of an agent started with `startFluentBit` is in `${TMPDIR:-/tmp}`.
+
+Other downstream checks are not repeated here: the exact version, Git commit
+and build metadata (`tests/functional/common/simple.bats` and
+`verify-environment.bats`), build features we disable or require
+(`tests/functional/common/verify-hardening-config.bats`), package and
+service naming (`tests/functional/linux`), the `git_config` plugins
+(`tests/functional/plugins/git_config`) and the processors
+(`processors.bats`).
+
+#### Upgrade tests (`upgrade-<version>.bats`)
+
+Every upstream sync adds tests for the areas it changes, in
+`tests/integration/plugins/upgrade-<version>.bats`, where `<version>` is the
+upstream release the sync moves to. Use [`upgrade-5.1.5.bats`](./tests/integration/plugins/upgrade-5.1.5.bats)
+as the example. The file has the tags `integration,plugins,upgrade`.
+C-level behaviour goes in the internal or runtime tests instead.
+
+- Each test names the upstream change it covers (PR, issue or commit) in a
+  comment above it, and its name starts with `upgrade:`.
+- A test for behaviour that must not change also runs against the agent from
+  before the sync, and must pass on both.
+- A test for a fix or a new feature must fail on the agent from before the
+  sync, where that can be run.
+- Tests that upstream added or changed in the same range are kept and must run
+  in our builds. Record any that cannot run, with the reason, in the commit
+  message that deals with its area (the one that removes the area's todo line,
+  if it has one) and in the PR. The sync report does not list them.
+- Downstream features (branding, disabled plugins, hardening defaults and our
+  own plugins) always need a passing test, whatever upstream changed.
+
+The sync report lists each changed area with its upstream tests and the agent
+tests that use it. An area with neither is a line in `upstream-sync-todo.txt`
+until a test is added or the reason for none is recorded. The process is in
+[AGENTS.md](../../AGENTS.md#upgrading-upstream-fluent-bit).
 
 ### Container integration tests (`run-container-integration-tests.sh`)
 
@@ -246,6 +311,7 @@ The currently supported tags are:
 - `integration`
 - `plugins` (per-plugin regression tests; see the plugins section above)
 - `upgrade` (targeted upstream-upgrade regression tests)
+- `downstream` (downstream features an upstream sync must keep; see the plugins section above)
 - `vagrant` (opt-in VM-based end-to-end tests; see the Windows Vagrant section above)
 
 Please ensure to correctly tag either the whole file or specific tests as required, e.g.

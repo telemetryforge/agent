@@ -48,127 +48,6 @@ stub() {
 	[ "$status" -eq 0 ]
 }
 
-# Create an upstream repository whose tag v1 matches source/ of REPO, then commit each
-# "message|command" argument on top of it in the upstream repository and tag the result v2
-upstream_commits() {
-	UPSTREAM=$BATS_TEST_TMPDIR/upstream
-	new_repo "$UPSTREAM"
-	seq 1 30 >"$UPSTREAM/code.c"
-	echo upstream-only >"$UPSTREAM/other.c"
-	git -C "$UPSTREAM" add .
-	git -C "$UPSTREAM" commit -q -m base
-	git -C "$UPSTREAM" tag v1
-	mkdir -p source
-	cp "$UPSTREAM/code.c" source/
-	git add source
-	git commit -q -m source
-	git remote add upstream "$UPSTREAM"
-
-	local change
-	for change in "$@"; do
-		(cd "$UPSTREAM" && eval "${change#*|}" && git commit -q -a -m "${change%%|*}")
-	done
-	git -C "$UPSTREAM" tag v2
-}
-
-sync_patches() {
-	SYNC_PATCH_DIR="$BATS_TEST_TMPDIR/patches" REPO_ROOT="$REPO" run "$SCRIPTS/sync-upstream-patches.sh" \
-		--from v1 --to v2 --no-interactive --single-commit --no-colours
-	echo "$output"
-}
-
-@test "sync-upstream-patches keeps the changes of earlier patches when a patch fails" {
-	upstream_commits \
-		"change first line|sed -i 1s/.*/one/ code.c" \
-		"change other file|echo changed >other.c"
-	sync_patches
-	[ "$status" -eq 0 ]
-	[ "$(head -n 1 source/code.c)" = one ]
-	[ "$(wc -l <"$BATS_TEST_TMPDIR/patches/applied.log")" -eq 1 ]
-	grep -q 'change other file' "$BATS_TEST_TMPDIR/patches/failed.log"
-	[ ! -e source/other.c ]
-}
-
-@test "sync-upstream-patches applies a patch that only changes the mode of a file" {
-	upstream_commits "make code.c executable|chmod +x code.c"
-	sync_patches
-	[ "$status" -eq 0 ]
-	[ -x source/code.c ]
-	[ "$(wc -l <"$BATS_TEST_TMPDIR/patches/applied.log")" -eq 1 ]
-	[ ! -s "$BATS_TEST_TMPDIR/patches/failed.log" ]
-}
-
-@test "sync-upstream-patches works with a relative patch folder" {
-	upstream_commits "change first line|sed -i 1s/.*/one/ code.c"
-	SYNC_PATCH_DIR=patches REPO_ROOT="$REPO" run "$SCRIPTS/sync-upstream-patches.sh" \
-		--from v1 --to v2 --no-interactive --single-commit --no-colours
-	echo "$output"
-	[ "$status" -eq 0 ]
-	[ "$(head -n 1 source/code.c)" = one ]
-	[ "$(wc -l <patches/applied.log)" -eq 1 ]
-}
-
-@test "sync-upstream-patches applies a patch to a file that an earlier patch changed" {
-	upstream_commits \
-		"change first line|sed -i 1s/.*/one/ code.c" \
-		"change last line|sed -i 30s/.*/thirty/ code.c"
-	sync_patches
-	[ "$status" -eq 0 ]
-	[ "$(head -n 1 source/code.c)" = one ]
-	[ "$(tail -n 1 source/code.c)" = thirty ]
-	# Applied by patch, and not taken for a failure that git apply then appears to fix
-	[ "$(grep -c 'via patch -p1$' <<<"$output")" -eq 2 ]
-	[ "$(wc -l <"$BATS_TEST_TMPDIR/patches/applied.log")" -eq 2 ]
-	[ ! -s "$BATS_TEST_TMPDIR/patches/failed.log" ]
-}
-
-# Run create-sync-pr.sh with origin reported as the given URL
-create_sync_pr() {
-	local origin=$BATS_TEST_TMPDIR/origin.git
-	git init -q --bare "$origin"
-	git remote add origin "$origin"
-	git push -q origin main
-	git checkout -q -b sync/fluent-bit-v2
-	git commit -q --allow-empty -m "[upstream] fix: something" \
-		-m "Upstream-Ref: https://github.com/fluent/fluent-bit/commit/abc123"
-
-	stub git "if [[ \"\$*\" == 'remote get-url origin' ]]; then printf '%s\\n' \"\$ORIGIN_URL\"; else exec $(command -v git) \"\$@\"; fi"
-	# gh knows github.com and ghe.example.com, but not an SSH host alias
-	stub gh 'if [[ "$1 $2" == "pr create" ]]; then printf "%s\n" "$@" >"$GH_ARGS"; echo https://example.invalid/pull/1; elif [[ "$1 $2" == "auth status" ]]; then [[ "${4:-}" != github-work ]]; fi'
-	ORIGIN_URL="$1" GH_ARGS="$BATS_TEST_TMPDIR/gh-args" PATH="$STUBS:$PATH" REPO_ROOT="$REPO" \
-		run "$SCRIPTS/create-sync-pr.sh" --from v1 --to v2
-	echo "$output"
-}
-
-@test "create-sync-pr keeps the host of the remote" {
-	create_sync_pr git@ghe.example.com:org/agent.git
-	[ "$status" -eq 0 ]
-	grep -qx ghe.example.com/org/agent "$BATS_TEST_TMPDIR/gh-args"
-}
-
-@test "create-sync-pr leaves out an SSH host alias that gh does not know" {
-	create_sync_pr git@github-work:org/agent.git
-	[ "$status" -eq 0 ]
-	grep -qx org/agent "$BATS_TEST_TMPDIR/gh-args"
-}
-
-@test "create-sync-pr reads https and ssh remote URLs" {
-	# shellcheck disable=SC1090 # only the function is taken from the script
-	source <(sed -n '/^repo_from_url() {/,/^}/p' "$SCRIPTS/create-sync-pr.sh")
-	[ "$(repo_from_url https://github.com/telemetryforge/agent.git)" = github.com/telemetryforge/agent ]
-	[ "$(repo_from_url https://github.com/telemetryforge/agent)" = github.com/telemetryforge/agent ]
-	[ "$(repo_from_url ssh://git@ghe.example.com:2222/org/agent.git)" = ghe.example.com/org/agent ]
-	[ "$(repo_from_url git@github.com:telemetryforge/agent.git)" = github.com/telemetryforge/agent ]
-}
-
-@test "create-sync-pr does not run the remote URL as code" {
-	# shellcheck disable=SC2016
-	create_sync_pr 'https://example.com/org/agent$(touch pwned)'
-	[ "$status" -eq 0 ]
-	[ ! -e pwned ]
-	grep -qxF 'example.com/org/agent$(touch pwned)' "$BATS_TEST_TMPDIR/gh-args"
-}
-
 @test "update-docs-workflow-pin updates the workflow and leaves .pinact.yaml alone" {
 	mkdir -p scripts .github/workflows
 	cp "$SCRIPTS/update-docs-workflow-pin.sh" "$SCRIPTS/common.sh" scripts/
@@ -304,7 +183,8 @@ run_k8s_tests_with_docker() {
 }
 
 @test "grep -q does not read from a pipe under pipefail" {
-	run grep -nE '\|[[:space:]]*grep[[:space:]]+-[a-zA-Z]*q' "$SCRIPTS/sync-upstream-patches.sh" "$SCRIPTS/create-sync-pr.sh" \
+	run grep -nE '\|[[:space:]]*grep[[:space:]]+-[a-zA-Z]*q' "$SCRIPTS/sync-upstream.sh" \
+		"$SCRIPTS/publish-upstream-sync.sh" "$SCRIPTS/upstream-series-issue.sh" \
 		"$ROOT/testing/bats/helpers/test-helpers.bash"
 	echo "$output"
 	[ "$status" -eq 1 ]
