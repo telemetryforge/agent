@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# Tests for scripts/upstream_sync.py. They need git, python3 and jq, and use local repositories only.
+# Tests for scripts/upstream_sync.py. They need git, python3, jq and ssh-keygen (OpenSSH client), and use
+# local repositories only.
 
 bats_require_minimum_version 1.5.0
 
@@ -899,6 +900,19 @@ run_verify() {
 	[ "$status" -eq 1 ]
 	[[ "$stderr" == *"ERROR: "*"source/README.md"* ]]
 	[ "$(grep -c 'source/README.md' <<<"$stderr")" -eq 1 ]
+}
+
+@test "verify: fails when an upstream mode change of an unmodified file is put back" {
+	merge_fixture
+	chmod +x "$UPSTREAM/README.md"
+	upstream_release v1.0.1
+	sync_branch
+	[ "$(git -C "$DOWN" ls-tree HEAD source/README.md | cut -c1-6)" = 100755 ]
+	chmod -x "$DOWN/source/README.md"
+	commit_down "revert mode"
+	run_verify
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR: "*"source/README.md"* ]]
 }
 
 @test "verify: fails when a file deleted upstream is back" {

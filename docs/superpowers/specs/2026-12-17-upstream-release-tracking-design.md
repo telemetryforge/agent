@@ -64,7 +64,7 @@ The newest upstream release is v5.2.2. A trial merge of it into `main` gave 27 c
 
 ### Tracking file
 
-`upstream-tracking.json` in the repository root, read from `main` for all branches:
+`upstream-tracking.json` in the repository root, read from `main` for all branches. The workflow reads it from the ref it runs on: that is `main` for a scheduled run, and a manual run started from another ref uses that ref's file and scripts, which is how a change to them is tried out:
 
 ```json
 {
@@ -135,6 +135,8 @@ It repeats the merge and warns, without failing, when:
 
 - a file that merged cleanly differs from the merge result, because a later commit may have dropped an upstream or downstream change;
 - a conflicted file is identical to our version before the sync, because the upstream change may have been dropped.
+
+`verify` cannot judge a manual resolution: a conflicted file without markers that differs from our old version passes, even if the resolution dropped part of upstream's change. That is left to the reviews, which get the list of conflicts and the upstream diff of each conflicted file.
 
 ### Testing the upstream changes
 

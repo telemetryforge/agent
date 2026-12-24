@@ -103,12 +103,15 @@ fi
 OUTPUT=$(absolute "$OUTPUT")
 
 # Remove what this run created when it fails. The branch and the worktree directory did not
-# exist when it started, so they can only be ours.
+# exist when it started, but another run may have created them since: they are only ours when
+# the branch is at the commit of this run.
 ADDING=false
+COMMIT=""
 cleanup() {
 	local status=$?
 	if [ "$status" -ne 0 ]; then
-		if [ "$ADDING" = true ]; then
+		if [ "$ADDING" = true ] &&
+			[ "$(git -C "$REPO_ROOT" rev-parse -q --verify "refs/heads/$SYNC_BRANCH" 2>/dev/null)" = "$COMMIT" ]; then
 			git -C "$REPO_ROOT" worktree remove --force "$WORKTREE" >/dev/null 2>&1 || true
 			rm -rf "$WORKTREE"
 			git -C "$REPO_ROOT" worktree prune >/dev/null 2>&1 || true
@@ -138,7 +141,8 @@ echo
 if verified=$(upstream_sync verify --repo "$WORKTREE" 2>&1); then
 	echo "The sync is complete: no conflicts and no untested areas."
 	left=false
-elif [ -e "$WORKTREE/upstream-sync-todo.txt" ]; then
+elif [ -e "$WORKTREE/upstream-sync-todo.txt" ] && grep -qF 'upstream-sync-todo.txt still exists' <<<"$verified"; then
+	# verify got as far as comparing the trees: the errors are the work that is left
 	left=true
 	echo "Work left (from verify):"
 	while IFS= read -r line; do echo "  $line"; done <<<"$verified"

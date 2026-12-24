@@ -839,7 +839,10 @@ def verify_trees(tmp, merged, base, theirs, ours, head, head_root, to_tag, excus
         if old == new:
             continue
         # The base branch cannot bring back the old upstream content, so this is never excused
-        if unmodified(path) and new[1] != base[path][1] and now and now[1] == base[path][1]:
+        # (nor the old mode, when upstream changed the mode alone of an entry that was as upstream's)
+        if unmodified(path) and now and (
+                (new[1] != base[path][1] and now[1] == base[path][1]) or
+                (old == base[path] and new != base[path] and now == base[path])):
             errors.append(f"{path_text(path)} still has its {merged['from']} content; "
                           f"upstream changed it in {to_tag}")
         elif path in excused:
@@ -1440,8 +1443,8 @@ def modified_upstream_paths(base, theirs, ours):
     """Paths that upstream changed between the tags and that we had changed before the sync."""
     paths = []
     for path in sorted(set(base) | set(theirs)):
-        if base.get(path, (None, None))[1] != theirs.get(path, (None, None))[1] and \
-                ours.get(path, (None, None))[1] != base.get(path, (None, None))[1]:
+        # Whole entries, so that a change of the mode alone counts
+        if base.get(path) != theirs.get(path) and ours.get(path) != base.get(path):
             paths.append(path)
     return paths
 

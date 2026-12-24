@@ -336,6 +336,41 @@ refs() {
 	[ -z "$(ls -A "$TMPDIR")" ]
 }
 
+@test "leaves a branch that another run created while this one was merging" {
+	sync_fixture
+	upstream_clean_release
+	# A git that creates the sync branch, as a second run would, just before the worktree is added
+	mkdir "$BATS_TEST_TMPDIR/bin"
+	cat >"$BATS_TEST_TMPDIR/bin/git" <<-SH
+		#!/bin/bash
+		case " \$* " in
+		*" worktree add "*) "$REAL_GIT" -C "$DOWN" branch "$BRANCH" origin/main ;;
+		esac
+		exec "$REAL_GIT" "\$@"
+	SH
+	chmod +x "$BATS_TEST_TMPDIR/bin/git"
+	PATH="$BATS_TEST_TMPDIR/bin:$PATH" run_sync
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"ERROR:"* ]]
+	[ "$(git -C "$DOWN" rev-parse "refs/heads/$BRANCH")" = "$(git -C "$DOWN" rev-parse origin/main)" ]
+}
+
+@test "a verify that fails for another reason is an error even with a todo file" {
+	sync_fixture
+	upstream_conflict_release
+	mkdir "$BATS_TEST_TMPDIR/bin"
+	printf '#!/bin/bash\ncase " $* " in *" verify "*) echo "ERROR: cannot fetch the tags" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
+		"$(command -v python3)" >"$BATS_TEST_TMPDIR/bin/python3"
+	chmod +x "$BATS_TEST_TMPDIR/bin/python3"
+	PATH="$BATS_TEST_TMPDIR/bin:$PATH" run_sync
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"cannot fetch the tags"* ]]
+	[[ "$stderr" == *"other than the todo file"* ]]
+	[[ "$output" != *"Next:"* ]]
+	# the sync itself is kept
+	[ -e "$WT/upstream-sync-todo.txt" ]
+}
+
 @test "fails with an error when the output of check cannot be read" {
 	sync_fixture
 	upstream_clean_release
@@ -702,6 +737,22 @@ diff_files() {
 	grep -q '^Binary files a/bin/data.bin and b/bin/data.bin differ$' "$BATS_TEST_TMPDIR/d/upstream.diff"
 	# every file once
 	[ "$(sed -n 's/^diff --git a\/\(.*\) b\/.*$/\1/p' "$BATS_TEST_TMPDIR/d/upstream.diff" | sort | uniq -d | wc -l)" -eq 0 ]
+}
+
+@test "diff: has a file whose mode alone upstream changed" {
+	sync_fixture
+	sed -i.bak 's/^5$/ours/' "$ORIGIN/source/src/core.c"
+	rm "$ORIGIN/source/src/core.c.bak"
+	commit_ours "ours"
+	chmod +x "$UPSTREAM/src/core.c"
+	upstream_release v1.0.1
+	run_sync
+	[ "$status" -eq 0 ]
+	local got
+	got=$(diff_files)
+	echo "$got"
+	[ "$got" = src/core.c ]
+	grep -q '^new mode 100755$' "$BATS_TEST_TMPDIR/d/upstream.diff"
 }
 
 @test "diff: a bad chunk size is an error of diff only" {
@@ -2097,12 +2148,26 @@ good_check() {
 		.[0].newer_series = "v1.1.0"
 		.[0].series_change = "false"
 		. + [1]
+		. + [.[0]]
 	CASES
 	echo 'not json' >"$BATS_TEST_TMPDIR/bad.json"
 	run_ci validate-check --check "$BATS_TEST_TMPDIR/bad.json"
 	[ "$status" -eq 1 ]
 	run_ci validate-check --check "$BATS_TEST_TMPDIR/missing.json"
 	[ "$status" -eq 1 ]
+}
+
+@test "ci validate-check: rejects a result that leaves out a tracked branch" {
+	sync_fixture
+	good_check
+	jq '.branches["release/1.0-lts"] = .branches.main' "$DOWN/upstream-tracking.json" >"$BATS_TEST_TMPDIR/tracking.json"
+	cp "$BATS_TEST_TMPDIR/tracking.json" "$DOWN/upstream-tracking.json"
+	run_ci validate-check --check "$BATS_TEST_TMPDIR/check.json"
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == "ERROR:"*"release/1.0-lts"* ]]
+	jq -c '. + [.[0] | .branch = "release/1.0-lts"]' "$BATS_TEST_TMPDIR/check.json" >"$BATS_TEST_TMPDIR/both.json"
+	run_ci validate-check --check "$BATS_TEST_TMPDIR/both.json"
+	[ "$status" -eq 0 ]
 }
 
 @test "ci merge: a broken entry of another branch does not stop the sync of this branch" {

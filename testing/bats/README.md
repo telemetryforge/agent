@@ -95,8 +95,10 @@ FLUENT_BIT_BINARY=../../source/build/bin/fluent-bit \
 To run only the upgrade tests, use `--filter-tags upgrade` instead, and
 `--filter-tags downstream` for the downstream feature tests.
 These tests only need the binary and `curl`; they bind ports in the
-42000-62000 range on localhost. The `llm_tag` downstream test also needs
-`python3` for its mock model API and is skipped without it.
+42000-62000 range on localhost. Some downstream tests are skipped when a tool
+is missing, so check the skips before taking a run as full coverage: the two
+Telemetry Forge registration tests need `timeout` (on macOS it comes with
+coreutils), and the `llm_tag` test needs `python3` for its mock model API.
 
 #### Downstream feature tests (`downstream-features.bats`)
 
@@ -114,13 +116,13 @@ upstream binary.
   list in `.github/workflows/call-build-windows-packages.yaml`. The private
   Calyptia plugins cannot be probed that way, so the test checks that their
   names are not in the binary at all. The lists hold for the Linux and macOS
-  builds. The Windows build currently ships `geoip2` against our intent,
-  because `source/cmake/windows-setup.cmake` turns it back on, and no bats job
-  runs on Windows today.
+  builds. No bats job runs on Windows today, so the lists are not checked
+  there.
 - Our own plugins: the `telemetryforge` input and custom plugins send their
   registration to a second agent instance standing in for the API, and
   `llm_tag` retags records from the answers of a mock model API. The session
-  store and all other files stay in the test's temporary directory.
+  store and the files the tests write stay in the test's temporary directory;
+  the log of an agent started with `startFluentBit` is in `${TMPDIR:-/tmp}`.
 
 Other downstream checks are not repeated here: the exact version, Git commit
 and build metadata (`tests/functional/common/simple.bats` and

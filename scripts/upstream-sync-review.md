@@ -15,6 +15,8 @@ Start your answer with one line of exactly this form, before anything else:
 
 Inputs read: <comma-separated file names>
 
+Read every input file that exists before you assess the sync. Always read verify.txt, and upstream-sync-todo.txt when it exists: they record the work that is still open, and a review that has not read them cannot say what is left before the sync is merged.
+
 List the input files you actually read, for example "Inputs read: upstream.diff, report.md, verify.txt". If you cannot find upstream.diff, write "Inputs read: none" as the whole answer and stop.
 
 upstream.diff may be large, more than one Read call returns, and for a move to a new series much larger. Use Grep to list the files in it (lines that start with "diff --git"), then read it in parts with Read, using offsets and limits, until you have covered it. Do not review only the start of it. At the end of your answer, say which files of the diff you did not get to, or that you covered all of them.

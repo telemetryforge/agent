@@ -531,6 +531,13 @@ for i, e in enumerate(data):
         fail(f"entry {i} has newer_series that are not a list of vX.Y.Z")
     if not isinstance(e["series_change"], bool):
         fail(f"entry {i} has a series_change that is not true or false")
+# Every tracked branch once, so that the issue cannot leave a branch out unnoticed
+names = [e["branch"] for e in data]
+if len(names) != len(set(names)):
+    fail("a branch has more than one entry")
+missing = sorted(tracked - set(names))
+if missing:
+    fail("no entry for the tracked " + ", ".join(missing))
 ' "$FILE" "$REPO_ROOT/upstream-tracking.json" || exit 1
 }
 

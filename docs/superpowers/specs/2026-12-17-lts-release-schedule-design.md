@@ -34,7 +34,7 @@ Every LTS branch gets a published release at least once a month without anyone h
 
 ## Approaches considered
 
-1. **Check whether a release is due, with more than one trigger (proposed).** The workflow decides from published releases, not from the date it was started. It can be triggered many times without releasing twice, so no single trigger has to be reliable.
+1. **Check whether a release is due, with more than one trigger (proposed).** The workflow decides from published releases, not from the date it was started. It can be triggered many times without releasing twice, so no single trigger has to be reliable. Two triggers close together must not both release: the check and the tag creation of a branch run in one concurrency group per branch, without cancelling, so the second run sees the first run's tag or its running build and waits.
 2. **External scheduler that tags directly.** Reliable timing, but it moves release logic and write access out of this repository, and a failed build still goes unnoticed.
 3. **Only change the GitHub cron lines.** The smallest change, but it depends on the trigger that we cannot rely on.
 
@@ -46,10 +46,10 @@ Decided on 17 Dec 2026: loosen the gate, but do not remove it. Without any gate,
 
 `build-config.json` gets a list of essential targets:
 
-- container images: `linux/amd64` and `linux/arm64`;
+- container images: `amd64` and `arm64`, named as in the build matrix;
 - packages: `almalinux/8`, `almalinux/9`, `almalinux/10`, `debian/bookworm`, `debian/trixie`, `ubuntu/22.04` and `ubuntu/24.04`.
 
-The container tests and the package tests of essential targets must pass too. Everything else is optional: s390x images, the other packages, Windows and macOS.
+The container tests and the package tests of essential targets must pass too. Today `All tests complete` does not include `test-packages`, so the gate has to be changed to include the package tests of essential targets and to fail when one of them fails. The container tests are not run per platform: they run on the runner's platform, so `arm64` is essential for the build only until they are. Everything else is optional: s390x images, the other packages, Windows and macOS.
 
 - A failed optional target shows as failed but does not fail the build, skip the tests of other targets or stop the release. The image manifest is made from the platforms that were built.
 - This applies to branch builds and releases, including those of `main`. Pull requests still need every job to pass.

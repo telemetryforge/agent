@@ -16,7 +16,7 @@
 - A release is due from the first Saturday of the month (UTC).
 - `dry-run` is on by default for every manual run.
 - The weekly schedule of `main` does not change. The essential targets apply to it too.
-- Essential images: `linux/amd64`, `linux/arm64`. Essential packages: `almalinux/8`, `almalinux/9`, `almalinux/10`, `debian/bookworm`, `debian/trixie`, `ubuntu/22.04`, `ubuntu/24.04`. Everything else is optional, including Windows and macOS.
+- Essential images: `amd64`, `arm64`, named as in the build matrix and `container_platforms` of `build-config.json`. Essential packages: `almalinux/8`, `almalinux/9`, `almalinux/10`, `debian/bookworm`, `debian/trixie`, `ubuntu/22.04`, `ubuntu/24.04`. Everything else is optional, including Windows and macOS.
 - Signing, the nightly build check and the commit check always stop a release when they fail.
 - The LTS branches are the entries of `upstream-tracking.json` other than `main`. If that file is not merged yet, create it as Task 1 of the [sync plan](2026-12-17-upstream-release-tracking.md) describes.
 - The workflow, text and commit rules are those of the sync plan.
@@ -89,7 +89,7 @@ Each matrix job sets job-level `continue-on-error` when its target is not in the
 
 | Condition | Action |
 |---|---|
-| A `cron-auto-release.yaml` run is queued or running, or a `release-build.yaml` run for a tag of the series | `wait` |
+| A `cron-auto-release.yaml` run is queued or running, or a `release-build.yaml` run for a tag of the series is queued or running | `wait` |
 | Released this month and no job of that tag's run failed | `none` |
 | Released this month and a job of that tag's run failed, including an optional one | `report` |
 | Before the first Saturday | `none` |

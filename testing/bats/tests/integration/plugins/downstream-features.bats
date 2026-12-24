@@ -51,10 +51,8 @@ teardown() {
 # Plugins that upstream enables by default in cmake/plugins_options.cmake
 # (or CMakeLists.txt for custom calyptia) and that we switch off. Names are
 # the registered plugin names, not the directories. The lists hold for the
-# Linux and macOS builds. The Windows build currently ships geoip2 against
-# our intent: cmake/windows-setup.cmake sets FLB_FILTER_GEOIP2 on, which
-# overrides the -DFLB_FILTER_GEOIP2=Off of the Windows package workflow. No
-# bats job runs on Windows today. Keep these lists and the -D...=Off list in
+# Linux and macOS builds. No bats job runs on Windows today, so they are not
+# checked there. Keep these lists and the -D...=Off list in
 # .github/workflows/call-build-windows-packages.yaml in step.
 DISABLED_INPUTS=(
     docker docker_events exec_wasi mqtt netif nginx_metrics serial thermal
