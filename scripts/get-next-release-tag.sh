@@ -73,6 +73,8 @@ if [[ "$SHA" != "none" ]]; then
 				MESSAGE="$MESSAGE Cannot find branch $BRANCH to check for newer commits."
 			elif [[ "$HEAD_SHA" == "$(git rev-parse "$SHA^{commit}")" ]]; then
 				MESSAGE="$MESSAGE It is still the head of the branch."
+			elif ! git merge-base --is-ancestor "$SHA" "$HEAD_SHA"; then
+				MESSAGE="$MESSAGE It is not in the history of $BRANCH any more."
 			else
 				MESSAGE="$MESSAGE $BRANCH has newer commits and none of them has passed its tests: fix the build of $BRANCH."
 			fi

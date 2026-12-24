@@ -93,6 +93,20 @@ next_tag() {
 	[[ "$output" == *"::warning::"*"has newer commits and none of them has passed its tests"* ]]
 }
 
+@test "an LTS commit that is no longer on its branch is not said to have newer commits" {
+	git tag v26.4.10
+	released=$(git rev-parse HEAD)
+	git checkout -q --orphan rewritten
+	git commit -q --allow-empty -m unrelated
+	git branch release/26.4-lts
+	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"*"It is not in the history of release/26.4-lts any more"* ]]
+	[[ "$output" != *"has newer commits"* ]]
+	[[ "$output" == *" is v26.4.11" ]]
+}
+
 @test "an LTS commit is released again when its branch cannot be found" {
 	git tag v26.4.10
 	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
