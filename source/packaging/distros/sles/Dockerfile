@@ -50,16 +50,17 @@ ENV TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=$TELEMETRY_FORGE_AGENT_PACKAGE_TYPE
 ARG FLB_NIGHTLY_BUILD
 ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
-# The commit being built, the Git history is not available here
-ARG FLB_GIT_HASH
-ENV FLB_GIT_HASH=$FLB_GIT_HASH
-
 # Docker context must be the base of the repo
 WORKDIR /source/fluent-bit/
 # Link libgit2 and libssh2 statically, as for the other RPM targets
 COPY packaging/build-static-git2.sh ./packaging/build-static-git2.sh
 RUN /bin/bash packaging/build-static-git2.sh
 ENV PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
+
+# The commit being built, the Git history is not available here. Declared
+# after the dependency build so that a new commit does not rebuild it.
+ARG FLB_GIT_HASH
+ENV FLB_GIT_HASH=$FLB_GIT_HASH
 
 COPY . ./
 
