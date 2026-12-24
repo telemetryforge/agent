@@ -1,5 +1,8 @@
 # Helpers shared by the bats tests of the upstream sync: a fake upstream, a downstream
 # clone with its origin, and a local release API. Load with: load sync-helpers
+#
+# The tests that load this file use the variables it sets (SERVER_PID, OUT and others).
+# shellcheck shell=bash disable=SC2034
 
 # Create a git repository that commits without signing or hooks
 new_repo() {
@@ -12,6 +15,7 @@ new_repo() {
 }
 
 # Create a local upstream repository with the given tags, and a published release for each vX.Y.Z tag
+# shellcheck disable=SC2120 # the tags are optional
 new_upstream() {
 	new_repo "$UPSTREAM"
 	git -C "$UPSTREAM" commit -q --allow-empty -m first
@@ -84,12 +88,14 @@ srv.serve_forever()
 PY
 	python3 "$BATS_TEST_TMPDIR/server.py" "$1" "$BATS_TEST_TMPDIR/auth.log" "$BATS_TEST_TMPDIR/port" &
 	SERVER_PID=$!
-	local i
-	for i in $(seq 1 50); do
+	local _
+	for _ in $(seq 1 50); do
 		[ -s "$BATS_TEST_TMPDIR/port" ] && break
 		sleep 0.1
 	done
-	export UPSTREAM_API=http://127.0.0.1:$(cat "$BATS_TEST_TMPDIR/port")
+	local port
+	port=$(cat "$BATS_TEST_TMPDIR/port")
+	export UPSTREAM_API=http://127.0.0.1:$port
 }
 
 # Commit the upstream working tree and tag it as a published release
@@ -110,6 +116,7 @@ commit_ours() {
 # Upstream builds in_tail, in_forward, out_forward and out_http, and not out_off, in_x, in_y or in_tail_db.
 # Our agent test covers src/core.c.
 merge_fixture() {
+	# shellcheck disable=SC2119 # no tags: the fixture makes its own release
 	new_upstream
 	mkdir -p "$UPSTREAM/src" "$UPSTREAM/plugins/in_x" "$UPSTREAM/plugins/in_tail" "$UPSTREAM/plugins/out_off" \
 		"$UPSTREAM/plugins/in_forward" "$UPSTREAM/plugins/out_forward" "$UPSTREAM/plugins/out_http" \
