@@ -20,6 +20,8 @@ FLB_OUT_DIR=${FLB_OUT_DIR:-agent}
 FLB_NIGHTLY_BUILD=${FLB_NIGHTLY_BUILD:-}
 DOCKER=${FLB_DOCKER_CLI:-docker}
 CACHE_ID=${CACHE_ID:-main}
+# The commit to report, the build only has the source directory so cannot find it
+FLB_GIT_HASH=${FLB_GIT_HASH:-$(git -C "$SCRIPT_DIR" -c log.showSignature=false log -1 --format=%H 2>/dev/null || true)}
 
 # Use this to pass special arguments to docker build
 FLB_ARG=${FLB_ARG:-}
@@ -86,6 +88,7 @@ TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=${TELEMETRY_FORGE_AGENT_PACKAGE_TYPE:-PACKAGE
 
 echo "IMAGE_CONTEXT_DIR            => $IMAGE_CONTEXT_DIR"
 echo "FLB_NIGHTLY_BUILD            => $FLB_NIGHTLY_BUILD"
+echo "FLB_GIT_HASH                 => $FLB_GIT_HASH"
 echo "TELEMETRY_FORGE_AGENT_DISTRO        => $TELEMETRY_FORGE_AGENT_DISTRO"
 echo "TELEMETRY_FORGE_AGENT_PACKAGE_TYPE  => $TELEMETRY_FORGE_AGENT_PACKAGE_TYPE"
 
@@ -99,6 +102,7 @@ fi
 # shellcheck disable=SC2086
 if ! ${DOCKER} build \
     --build-arg FLB_NIGHTLY_BUILD="$FLB_NIGHTLY_BUILD" \
+    --build-arg FLB_GIT_HASH="$FLB_GIT_HASH" \
     --build-arg CACHE_ID="$CACHE_ID" \
     --build-arg TELEMETRY_FORGE_AGENT_DISTRO="$TELEMETRY_FORGE_AGENT_DISTRO" \
     --build-arg TELEMETRY_FORGE_AGENT_PACKAGE_TYPE="$TELEMETRY_FORGE_AGENT_PACKAGE_TYPE" \

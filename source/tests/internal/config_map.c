@@ -277,6 +277,93 @@ void test_override_defaults()
     flb_config_exit(config);
 }
 
+/* An empty YAML list is the same as not setting the option */
+void test_empty_list()
+{
+    int ret;
+    struct context ctx;
+    struct mk_list *map;
+    struct mk_list prop;
+    struct cfl_array *array;
+    struct cfl_variant *variant;
+    struct flb_config *config;
+
+    config = flb_config_init();
+    TEST_ASSERT(config != NULL);
+
+    memset(&ctx, '\0', sizeof(struct context));
+    array = cfl_array_create(0);
+    TEST_ASSERT(array != NULL);
+    variant = cfl_variant_create_from_array(array);
+    TEST_ASSERT(variant != NULL);
+
+    flb_kv_init(&prop);
+    flb_kv_item_create_variant(&prop, "test_clist", variant);
+
+    map = flb_config_map_create(config, config_map);
+    TEST_ASSERT(map != NULL);
+
+    ret = flb_config_map_set(config, &prop, map, &ctx);
+    TEST_CHECK(ret == 0);
+    if (TEST_CHECK(ctx.list1 != NULL)) {
+        TEST_CHECK(mk_list_size(ctx.list1) > 0);
+    }
+
+    flb_kv_release(&prop);
+    flb_config_map_destroy(map);
+    cfl_variant_destroy(variant);
+    flb_config_exit(config);
+}
+
+/* Options that take a list or a map refuse a plain value stored as a variant */
+void test_variant_type()
+{
+    int ret;
+    struct mk_list *map;
+    struct mk_list prop;
+    struct cfl_variant *variant;
+    struct flb_config *config;
+    struct {
+        struct cfl_variant *settings;
+    } ctx = {0};
+    struct flb_config_map variant_map[] = {
+        {
+         FLB_CONFIG_MAP_VARIANT, "settings", NULL,
+         0, FLB_TRUE, 0,
+         NULL
+        },
+        {0}
+    };
+
+    config = flb_config_init();
+    TEST_ASSERT(config != NULL);
+    map = flb_config_map_create(config, variant_map);
+    TEST_ASSERT(map != NULL);
+
+    variant = cfl_variant_create_from_string("text");
+    TEST_ASSERT(variant != NULL);
+    flb_kv_init(&prop);
+    flb_kv_item_create_variant(&prop, "settings", variant);
+    ret = flb_config_map_set(config, &prop, map, &ctx);
+    TEST_CHECK(ret == -1);
+    TEST_CHECK(ctx.settings == NULL);
+    flb_kv_release(&prop);
+    cfl_variant_destroy(variant);
+
+    variant = cfl_variant_create_from_array(cfl_array_create(0));
+    TEST_ASSERT(variant != NULL);
+    flb_kv_init(&prop);
+    flb_kv_item_create_variant(&prop, "settings", variant);
+    ret = flb_config_map_set(config, &prop, map, &ctx);
+    TEST_CHECK(ret == 0);
+    TEST_CHECK(ctx.settings == variant);
+    flb_kv_release(&prop);
+    cfl_variant_destroy(variant);
+
+    flb_config_map_destroy(map);
+    flb_config_exit(config);
+}
+
 /* Check that single property raise an error if are set multiple times (dups) */
 void test_no_multiple()
 {
@@ -422,6 +509,8 @@ TEST_LIST = {
     { "helper"            , test_helper},
     { "create"            , test_create},
     { "override_defaults" , test_override_defaults},
+    { "empty_list"        , test_empty_list},
+    { "variant_type"      , test_variant_type},
     { "no_multiple"       , test_no_multiple},
     { "multiple"          , test_multiple},
     { "special_properties", test_special_properties},

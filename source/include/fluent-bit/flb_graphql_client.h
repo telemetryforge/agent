@@ -154,7 +154,11 @@ struct flb_graphql_agent_paginator {
 
 /* Function prototypes */
 
-/* Initialize GraphQL client */
+/*
+ * Initialize GraphQL client. An https:// endpoint needs a TLS context: the call
+ * fails without one. The caller keeps ownership of the context, which must
+ * outlive the client.
+ */
 struct flb_graphql_client *flb_graphql_client_create(const char *endpoint,
                                                      const char *auth_token,
                                                      const char *proxy,
@@ -188,6 +192,7 @@ int flb_graphql_create_agent(struct flb_graphql_client *client,
 /* Mutation: Update agent */
 int flb_graphql_update_agent(struct flb_graphql_client *client,
                              const char *agent_id,
+                             const char *version,
                              const char *config,
                              const char *distro,
                              const char *package_type,

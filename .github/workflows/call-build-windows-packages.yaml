@@ -61,6 +61,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
+          persist-credentials: false
 
       - name: Ensure we apply specific version from tag
         run: ./scripts/setup-code.sh
@@ -101,7 +102,7 @@ jobs:
       - name: Get Date
         id: get-date
         run: |
-          echo "date=$(/bin/date -u "+%Y%m%d")" >> $GITHUB_OUTPUT
+          echo "date=$(/bin/date -u "+%Y%m%d")" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Ensure we have the build directory
@@ -217,7 +218,8 @@ jobs:
         working-directory: source/build
 
       - name: Test Windows event log input
-        if: ${{ inputs.run-tests }}
+        # LTS branches use this workflow but do not have this test
+        if: ${{ inputs.run-tests && hashFiles('source/tests/runtime/in_winevtlog.c') != '' }}
         run: |
           cmake -DFLB_TESTS_RUNTIME=On .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -52,6 +52,9 @@ response would have</SecretAccessKey>"
  */
 int g_request_count;
 
+/* When set, the mock STS responses fail to allocate their payload */
+static int g_fail_payload_alloc;
+
 static char *build_eks_response_with_ttl_calloc(time_t ttl_secs, size_t *out_len)
 {
     time_t exp = time(NULL) + ttl_secs;
@@ -88,6 +91,9 @@ static char *build_eks_response_with_ttl_calloc(time_t ttl_secs, size_t *out_len
         "</AssumeRoleWithWebIdentityResponse>";
 
     need = (size_t)snprintf(NULL, 0, tmpl, expbuf) + 1;
+    if (g_fail_payload_alloc) {
+        return NULL;
+    }
     buf = flb_calloc(1, need);
     if (!buf) {
         flb_errno();
@@ -135,6 +141,9 @@ static char *build_sts_response_with_ttl_calloc(time_t ttl_secs, size_t *out_len
         </AssumeRoleResponse>";
 
     need = (size_t)snprintf(NULL, 0, tmpl, expbuf) + 1;
+    if (g_fail_payload_alloc) {
+        return NULL;
+    }
     buf = flb_calloc(1, need);
     if (!buf) {
         flb_errno();
@@ -211,8 +220,9 @@ struct flb_http_client *request_eks_test1(struct flb_aws_client *aws_client,
     }
     mk_list_init(&c->headers);
     payload = build_eks_response_with_ttl_calloc(3600, &payload_len);
-    TEST_CHECK(payload != NULL);
+    TEST_CHECK(payload != NULL || g_fail_payload_alloc);
     if (!payload) {
+        flb_free(c);
         return NULL;
     }
 
@@ -248,8 +258,9 @@ struct flb_http_client *request_eks_flb_sts_session_name(struct flb_aws_client
     }
     mk_list_init(&c->headers);
     payload = build_eks_response_with_ttl_calloc(3600, &payload_len);
-    TEST_CHECK(payload != NULL);
+    TEST_CHECK(payload != NULL || g_fail_payload_alloc);
     if (!payload) {
+        flb_free(c);
         return NULL;
     }
 
@@ -310,8 +321,9 @@ struct flb_http_client *request_sts_test1(struct flb_aws_client *aws_client,
     }
     mk_list_init(&c->headers);
     payload = build_sts_response_with_ttl_calloc(3600, &payload_len);
-    TEST_CHECK(payload != NULL);
+    TEST_CHECK(payload != NULL || g_fail_payload_alloc);
     if (!payload) {
+        flb_free(c);
         return NULL;
     }
 
@@ -479,10 +491,17 @@ static void test_process_sts_response()
     payload = build_eks_response_with_ttl_calloc(3600, &payload_len);
     TEST_CHECK(payload != NULL);
     if (!payload) {
+        flb_config_exit(config);
         return;
     }
 
     creds = flb_parse_sts_resp(payload, &expiration);
+    TEST_CHECK(creds != NULL);
+    if (!creds) {
+        flb_free(payload);
+        flb_config_exit(config);
+        return;
+    }
 
     TEST_CHECK(strcmp(EKS_ACCESS_KEY, creds->access_key_id) == 0);
     TEST_CHECK(strcmp(EKS_SECRET_KEY, creds->secret_access_key) == 0);
@@ -530,11 +549,19 @@ static void test_eks_provider() {
     provider = flb_eks_provider_create(config, NULL, "us-west-2",
                                 "https://sts.us-west-2.amazonaws.com",
                                 NULL, generator_in_test());
+    TEST_CHECK(provider != NULL);
+    if (!provider) {
+        unsetenv_eks();
+        flb_config_exit(config);
+        return;
+    }
 
     /* repeated calls to get credentials should return the same set */
     creds = provider->provider_vtable->get_credentials(provider);
     if (!creds) {
         flb_errno();
+        flb_aws_provider_destroy(provider);
+        unsetenv_eks();
         flb_config_exit(config);
         return;
     }
@@ -547,6 +574,8 @@ static void test_eks_provider() {
     creds = provider->provider_vtable->get_credentials(provider);
     if (!creds) {
         flb_errno();
+        flb_aws_provider_destroy(provider);
+        unsetenv_eks();
         flb_config_exit(config);
         return;
     }
@@ -605,11 +634,19 @@ static void test_eks_provider_random_session_name() {
     provider = flb_eks_provider_create(config, NULL, "us-west-2",
                                 "https://sts.us-west-2.amazonaws.com",
                                 NULL, generator_in_test());
+    TEST_CHECK(provider != NULL);
+    if (!provider) {
+        unsetenv_eks();
+        flb_config_exit(config);
+        return;
+    }
 
     /* repeated calls to get credentials should return the same set */
     creds = provider->provider_vtable->get_credentials(provider);
     if (!creds) {
         flb_errno();
+        flb_aws_provider_destroy(provider);
+        unsetenv_eks();
         flb_config_exit(config);
         return;
     }
@@ -622,6 +659,8 @@ static void test_eks_provider_random_session_name() {
     creds = provider->provider_vtable->get_credentials(provider);
     if (!creds) {
         flb_errno();
+        flb_aws_provider_destroy(provider);
+        unsetenv_eks();
         flb_config_exit(config);
         return;
     }
@@ -680,6 +719,12 @@ static void test_eks_provider_unexpected_api_response() {
     provider = flb_eks_provider_create(config, NULL, "us-west-2",
                                 "https://sts.us-west-2.amazonaws.com",
                                 NULL, generator_in_test());
+    TEST_CHECK(provider != NULL);
+    if (!provider) {
+        unsetenv_eks();
+        flb_config_exit(config);
+        return;
+    }
 
     /* API will return an error - creds will be NULL */
     creds = provider->provider_vtable->get_credentials(provider);
@@ -736,6 +781,12 @@ static void test_eks_provider_api_error() {
     provider = flb_eks_provider_create(config, NULL, "us-west-2",
                                 "https://sts.us-west-2.amazonaws.com",
                                 NULL, generator_in_test());
+    TEST_CHECK(provider != NULL);
+    if (!provider) {
+        unsetenv_eks();
+        flb_config_exit(config);
+        return;
+    }
 
     /* API will return an error - creds will be NULL */
     creds = provider->provider_vtable->get_credentials(provider);
@@ -810,6 +861,7 @@ static void test_sts_provider() {
                                         NULL, generator_in_test());
     if (!provider) {
         flb_errno();
+        flb_aws_provider_destroy(base_provider);
         flb_config_exit(config);
         return;
     }
@@ -818,6 +870,8 @@ static void test_sts_provider() {
     creds = provider->provider_vtable->get_credentials(provider);
     if (!creds) {
         flb_errno();
+        flb_aws_provider_destroy(base_provider);
+        flb_aws_provider_destroy(provider);
         flb_config_exit(config);
         return;
     }
@@ -830,6 +884,8 @@ static void test_sts_provider() {
     creds = provider->provider_vtable->get_credentials(provider);
     if (!creds) {
         flb_errno();
+        flb_aws_provider_destroy(base_provider);
+        flb_aws_provider_destroy(provider);
         flb_config_exit(config);
         return;
     }
@@ -906,6 +962,7 @@ static void test_sts_provider_api_error() {
                                 generator_in_test());
     if (!provider) {
         flb_errno();
+        flb_aws_provider_destroy(base_provider);
         flb_config_exit(config);
         return;
     }
@@ -986,6 +1043,7 @@ static void test_sts_provider_unexpected_api_response() {
                                        generator_in_test());
     if (!provider) {
         flb_errno();
+        flb_aws_provider_destroy(base_provider);
         flb_config_exit(config);
         return;
     }
@@ -1013,6 +1071,128 @@ static void test_sts_provider_unexpected_api_response() {
     flb_config_exit(config);
 }
 
+/*
+ * The mock request fails to allocate its response payload: the provider
+ * gets no credentials and the mock must not leak its HTTP client.
+ */
+static void test_eks_provider_payload_alloc_failure() {
+    struct flb_config *config;
+    struct flb_aws_provider *provider;
+    struct flb_aws_credentials *creds;
+    int ret;
+
+    g_request_count = 0;
+
+    config = flb_config_init();
+
+    if (config == NULL) {
+        return;
+    }
+
+    unsetenv_eks();
+    ret = setenv(ROLE_ARN_ENV_VAR, "arn:aws:iam::123456789012:role/test1", 1);
+    if (ret < 0) {
+        flb_errno();
+        flb_config_exit(config);
+        return;
+    }
+    ret = setenv(SESSION_NAME_ENV_VAR, "session_name", 1);
+    if (ret < 0) {
+        flb_errno();
+        unsetenv_eks();
+        flb_config_exit(config);
+        return;
+    }
+    ret = setenv(TOKEN_FILE_ENV_VAR, WEB_TOKEN_FILE, 1);
+    if (ret < 0) {
+        flb_errno();
+        unsetenv_eks();
+        flb_config_exit(config);
+        return;
+    }
+
+    provider = flb_eks_provider_create(config, NULL, "us-west-2",
+                                "https://sts.us-west-2.amazonaws.com",
+                                NULL, generator_in_test());
+    TEST_CHECK(provider != NULL);
+    if (!provider) {
+        unsetenv_eks();
+        flb_config_exit(config);
+        return;
+    }
+
+    g_fail_payload_alloc = FLB_TRUE;
+    creds = provider->provider_vtable->get_credentials(provider);
+    TEST_CHECK(creds == NULL);
+    flb_aws_credentials_destroy(creds);
+    g_fail_payload_alloc = FLB_FALSE;
+
+    TEST_CHECK(g_request_count == 1);
+
+    flb_aws_provider_destroy(provider);
+    unsetenv_eks();
+    flb_config_exit(config);
+}
+
+static void test_sts_provider_payload_alloc_failure() {
+    struct flb_config *config;
+    struct flb_aws_provider *provider;
+    struct flb_aws_provider *base_provider;
+    struct flb_aws_credentials *creds;
+    int ret;
+
+    g_request_count = 0;
+
+    config = flb_config_init();
+
+    if (config == NULL) {
+        return;
+    }
+
+    ret = setenv(AWS_ACCESS_KEY_ID, "base_akid", 1);
+    if (ret < 0) {
+        flb_errno();
+        flb_config_exit(config);
+        return;
+    }
+    ret = setenv(AWS_SECRET_ACCESS_KEY, "base_skid", 1);
+    if (ret < 0) {
+        flb_errno();
+        flb_config_exit(config);
+        return;
+    }
+
+    base_provider = flb_aws_env_provider_create();
+    if (!base_provider) {
+        flb_errno();
+        flb_config_exit(config);
+        return;
+    }
+
+    provider = flb_sts_provider_create(config, NULL, base_provider, "external_id",
+                                       "arn:aws:iam::123456789012:role/test1",
+                                       "session_name", "cn-north-1",
+                                       "https://sts.us-west-2.amazonaws.com",
+                                       NULL, generator_in_test());
+    if (!provider) {
+        flb_errno();
+        flb_aws_provider_destroy(base_provider);
+        flb_config_exit(config);
+        return;
+    }
+
+    g_fail_payload_alloc = FLB_TRUE;
+    creds = provider->provider_vtable->get_credentials(provider);
+    TEST_CHECK(creds == NULL);
+    flb_aws_credentials_destroy(creds);
+    g_fail_payload_alloc = FLB_FALSE;
+
+    TEST_CHECK(g_request_count == 1);
+
+    flb_aws_provider_destroy(base_provider);
+    flb_aws_provider_destroy(provider);
+    flb_config_exit(config);
+}
 
 TEST_LIST = {
     { "test_flb_sts_session_name" , test_flb_sts_session_name},
@@ -1028,5 +1208,9 @@ TEST_LIST = {
     { "sts_credential_provider_api_error" , test_sts_provider_api_error},
     { "sts_credential_provider_unexpected_api_response" ,
     test_sts_provider_unexpected_api_response},
+    { "eks_credential_provider_payload_alloc_failure" ,
+      test_eks_provider_payload_alloc_failure},
+    { "sts_credential_provider_payload_alloc_failure" ,
+      test_sts_provider_payload_alloc_failure},
     { 0 }
 };

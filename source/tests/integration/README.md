@@ -307,6 +307,21 @@ Covers:
 - invalid method rejection
 - JWT/OAuth2 protected input behavior
 
+### `telemetryforge`
+
+Path: [`scenarios/telemetryforge`](scenarios/telemetryforge)
+
+Entry point: [`scenarios/telemetryforge/tests/test_telemetryforge_connection_001.py`](scenarios/telemetryforge/tests/test_telemetryforge_connection_001.py)
+
+Covers:
+
+- `https://` `api_url` values use TLS, with certificate and host name verification
+- `tls.min_version`, `tls.max_version` and `tls.ciphers` reach the Fleet Manager connection; unknown versions and empty ranges are refused
+- `proxy` use: CONNECT tunnel for `https://`, absolute-form requests for `http://`
+- agent version sent when restarting with a saved session
+
+Needs the `openssl` command to issue its test certificates.
+
 ### `in_elasticsearch`
 
 Path: [`scenarios/in_elasticsearch`](scenarios/in_elasticsearch)

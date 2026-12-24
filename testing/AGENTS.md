@@ -52,7 +52,7 @@ Kubernetes integration (`run-k8s-integration-tests.sh`):
 - `kubectl`
 - `helm`
 - `kind`
-- container runtime
+- container runtime (with Docker, version 28 or later: the script loads the image into kind with `docker save --platform`)
 
 Package functional (`run-package-functional-tests.sh`):
 

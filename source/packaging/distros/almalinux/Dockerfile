@@ -149,6 +149,9 @@ COPY packaging/build-static-git2.sh ./packaging/build-static-git2.sh
 RUN /bin/bash packaging/build-static-git2.sh
 ENV PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
 
+# The commit being built, the Git history is not available here
+ARG FLB_GIT_HASH
+ENV FLB_GIT_HASH=$FLB_GIT_HASH
 COPY . ./
 
 WORKDIR /source/fluent-bit/build/
@@ -158,6 +161,7 @@ ARG CMAKE_INSTALL_SYSCONFDIR=/etc/
 RUN cmake -DCMAKE_INSTALL_PREFIX="$CMAKE_INSTALL_PREFIX" \
     -DCMAKE_INSTALL_SYSCONFDIR="$CMAKE_INSTALL_SYSCONFDIR" \
     -DFLB_NIGHTLY_BUILD="$FLB_NIGHTLY_BUILD" \
+    -DFLB_GIT_HASH="$FLB_GIT_HASH" \
     -DFLB_JEMALLOC_OPTIONS="$FLB_JEMALLOC_OPTIONS" \
     -DLIBSSH2_USE_STATIC_LIBS=On \
     -DTELEMETRY_FORGE_AGENT_DISTRO="$TELEMETRY_FORGE_AGENT_DISTRO" \

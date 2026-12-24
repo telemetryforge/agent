@@ -46,6 +46,11 @@
     "sles/15.7",
     "sles/15.7.arm64v8"
   ],
+  "container_platforms": [
+    "amd64",
+    "arm64",
+    "s390x"
+  ],
   "release": {
     "linux_targets": [
       "almalinux/8",

@@ -1,9 +1,28 @@
 # Repository Guidelines
 
+## Skills
+
+- Task-specific guidance lives in [skills/](skills/README.md). Before changing
+  code, read [skills/fluent-bit/SKILL.md](skills/fluent-bit/SKILL.md) and
+  follow its reading order for the task: testing, patch and review workflow,
+  pipeline architecture and subsystem patterns.
+- Shell commands and source paths in the skill are relative to this directory
+  (`source/`); its companion documents, such as `testing.md`, are next to
+  `SKILL.md`. Use the configure commands in this file, which add the Telemetry
+  Forge Agent options. The skill's
+  `.github/workflows/call-windows-unit-tests.yaml` does not exist in this
+  repository; Windows builds and tests follow the
+  [repository root AGENTS.md](../AGENTS.md).
+- This file and the root [AGENTS.md](../AGENTS.md) state the repository rules.
+  When a skill and either file disagree, the `AGENTS.md` wins.
+
 ## Preferred Commands
-- Configure: `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`
-- Configure on Windows:
-  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`
+- Configure: `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
+- Configure on Windows: in the VM from [dev/windows](../dev/windows/README.md), use the vcpkg
+  packages and the `cmake` options of the configure step in
+  `.github/workflows/call-build-windows-packages.yaml` (`x64-windows-static`), adding
+  `-DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`. A plain configure fails without the libgit2 and
+  OpenSSL paths it sets.
 - Build: `cmake --build build -j8`
 - Test: `ctest --test-dir build --output-on-failure`
 - Prefer targeted tests with `ctest --test-dir build -R <name> --output-on-failure`
@@ -50,7 +69,7 @@ Keep changes scoped: plugin logic in its plugin directory, shared behavior in `s
   asks for that structure.
 
 ## Build, Test, and Development Commands
-- `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`:
+- `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`:
   configure runtime and internal tests, including on Windows.
 - `cmake --build build -j8`: compile Fluent Bit and tests.
 - `ctest --test-dir build --output-on-failure`: run enabled tests.
@@ -86,10 +105,10 @@ Keep changes scoped: plugin logic in its plugin directory, shared behavior in `s
 - Prefer focused `ctest -R ...` runs or specific test binaries when the touched area is known.
 - Windows supports `tests/runtime`, `flb-rt-*` targets, and runtime CTest
   matches. Configure with `-DFLB_TESTS_RUNTIME=On` and run applicable focused
-  runtime coverage. In `.github/workflows/call-windows-unit-tests.yaml`, keep
-  runtime execution disabled for x86 and ARM64 unless the workflow scope
-  explicitly changes; that exclusion controls GitHub Actions running time only.
-  It does not apply to local agents or AI cloud builds.
+  runtime coverage. Upstream's Windows unit-test workflow disables runtime
+  tests for x86 and ARM64 to control GitHub Actions running time; this
+  repository does not have that workflow. That CI-only restriction does not
+  apply to local agents or AI cloud builds.
 - Use `tests/integration` when validating end-to-end plugin behavior, network
   protocols, downstream request generation, or local fake-server interactions
   that are awkward to cover in `ctest` binaries alone.
@@ -105,7 +124,7 @@ Keep changes scoped: plugin logic in its plugin directory, shared behavior in `s
     behavior: Valgrind on Linux or Leaks on macOS.
 - The default expectation for component verification is:
   `./tests/integration/setup-venv.sh`
-  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On`
+  `cmake -S . -B build -DFLB_TESTS_RUNTIME=On -DFLB_TESTS_INTERNAL=On -DTELEMETRY_FORGE_AGENT_DISTRO=ubuntu/latest -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE`
   `cmake --build build -j8`
   `tests/integration/.venv/bin/python -m pytest <focused-scenario> -q`
   On Linux, run the memory-safety pass with:

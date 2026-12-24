@@ -1228,10 +1228,19 @@ struct flb_oauth2 *flb_oauth2_create_from_config(struct flb_config *config,
         return NULL;
     }
 
+    /* flb_oauth2_destroy() releases the lock: initialize it first */
+    ret = flb_lock_init(&ctx->lock);
+    if (ret != 0) {
+        flb_error("[oauth2] could not initialize the context lock");
+        flb_free(ctx);
+        return NULL;
+    }
+
     oauth2_apply_defaults(&ctx->cfg);
 
     ret = oauth2_clone_config(&ctx->cfg, cfg);
     if (ret != 0) {
+        flb_lock_destroy(&ctx->lock);
         flb_free(ctx);
         return NULL;
     }
@@ -1270,12 +1279,6 @@ struct flb_oauth2 *flb_oauth2_create_from_config(struct flb_config *config,
     ctx->refresh_skew = ctx->cfg.refresh_skew;
     if (ctx->refresh_skew <= 0) {
         ctx->refresh_skew = FLB_OAUTH2_DEFAULT_SKEW_SECS;
-    }
-
-    ret = flb_lock_init(&ctx->lock);
-    if (ret != 0) {
-        flb_oauth2_destroy(ctx);
-        return NULL;
     }
 
     ret = oauth2_setup_upstream(ctx, config, ctx->auth_url);

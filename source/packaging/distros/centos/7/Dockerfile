@@ -97,14 +97,19 @@ ARG TELEMETRY_FORGE_AGENT_PACKAGE_TYPE
 ENV TELEMETRY_FORGE_AGENT_PACKAGE_TYPE=$TELEMETRY_FORGE_AGENT_PACKAGE_TYPE
 
 # We need a more recent OpenSSL as well so build from source
+# The checksum is checked with sha256sum rather than ADD --checksum, which the legacy builder does not support
+ARG OPENSSL_SHA256=c53a47e5e441c930c3928cf7bf6fb00e5d129b630e0aa873b08258656e7345ec
 ADD https://github.com/openssl/openssl/releases/download/openssl-3.5.2/openssl-3.5.2.tar.gz /openssl/
-RUN tar -xzvf /openssl/openssl-3.5.2.tar.gz -C /openssl
+RUN echo "${OPENSSL_SHA256}  /openssl/openssl-3.5.2.tar.gz" | sha256sum -c - && \
+    tar -xzvf /openssl/openssl-3.5.2.tar.gz -C /openssl
 WORKDIR /openssl/openssl-3.5.2
 RUN ./Configure && make -j "$(getconf _NPROCESSORS_ONLN)" && make install
 
 # CentOS 7's libcurl predates the URL API required by librdkafka.
-ADD --checksum=sha256:8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5 https://curl.se/download/curl-8.23.0.tar.xz /curl/
-RUN mkdir -p /curl/src && tar -xJf /curl/curl-8.23.0.tar.xz -C /curl/src --strip-components=1 && \
+ARG CURL_SHA256=8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5
+ADD https://curl.se/download/curl-8.23.0.tar.xz /curl/
+RUN echo "${CURL_SHA256}  /curl/curl-8.23.0.tar.xz" | sha256sum -c - && \
+    mkdir -p /curl/src && tar -xJf /curl/curl-8.23.0.tar.xz -C /curl/src --strip-components=1 && \
     cmake -S /curl/src -B /curl/build \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/curl \
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -118,8 +123,11 @@ RUN mkdir -p /curl/src && tar -xJf /curl/curl-8.23.0.tar.xz -C /curl/src --strip
 
 # Build libssh2 from source as static library with -fPIC (required for libgit2)
 ARG LIBSSH2_VER=1.11.1
+# SHA-256 of the release tarball, update it together with LIBSSH2_VER
+ARG LIBSSH2_SHA256=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7
 WORKDIR /tmp
-RUN curl -LO https://www.libssh2.org/download/libssh2-${LIBSSH2_VER}.tar.gz && \
+RUN curl -fLO https://www.libssh2.org/download/libssh2-${LIBSSH2_VER}.tar.gz && \
+    echo "${LIBSSH2_SHA256}  libssh2-${LIBSSH2_VER}.tar.gz" | sha256sum -c - && \
     tar xf libssh2-${LIBSSH2_VER}.tar.gz
 WORKDIR /tmp/libssh2-${LIBSSH2_VER}
 RUN CFLAGS="-fPIC" \
@@ -150,6 +158,10 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
 ARG FLB_NIGHTLY_BUILD
 ENV FLB_NIGHTLY_BUILD=$FLB_NIGHTLY_BUILD
 
+# The commit being built, the Git history is not available here
+ARG FLB_GIT_HASH
+ENV FLB_GIT_HASH=$FLB_GIT_HASH
+
 # Docker context must be the base of the repo
 WORKDIR /tmp/fluent-bit/
 COPY . ./
@@ -163,6 +175,7 @@ RUN PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:$PKG_CON
     cmake -DCMAKE_INSTALL_PREFIX="$CMAKE_INSTALL_PREFIX" \
     -DCMAKE_INSTALL_SYSCONFDIR="$CMAKE_INSTALL_SYSCONFDIR" \
     -DFLB_NIGHTLY_BUILD="$FLB_NIGHTLY_BUILD" \
+    -DFLB_GIT_HASH="$FLB_GIT_HASH" \
     -DFLB_JEMALLOC_OPTIONS="$FLB_JEMALLOC_OPTIONS" \
     -DOPENSSL_ROOT_DIR=/openssl/openssl-3.5.2 \
     -DOPENSSL_USE_STATIC_LIBS=On \

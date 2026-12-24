@@ -777,6 +777,10 @@ static void flb_test_multiline_partial_message_flush_pending_on_shutdown()
                          NULL);
     TEST_CHECK(ret == 0);
 
+    /* The first second of the grace period ends early, at a whole second */
+    ret = flb_service_set(ctx->flb, "Grace", "2", NULL);
+    TEST_CHECK(ret == 0);
+
     ret = flb_start(ctx->flb);
     TEST_CHECK(ret == 0);
 

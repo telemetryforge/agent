@@ -13,7 +13,8 @@ env:
 # Default to least permissions and then we can add as needed for each job.
 # This is a secure by default approach and also makes it easier to reason
 # about permissions for each job since they are not implicit from the workflow
-permissions: read-all
+permissions:
+  contents: read
 
 # Cancel any running jobs for PRs on a new commit
 concurrency:
@@ -102,6 +103,8 @@ jobs:
     name: PR - Package tests complete
     if: always()
     needs:
+      # Not in allowed-skips: when it fails every other job is skipped
+      - get-meta
       - build-linux
       - build-windows
       - build-macos

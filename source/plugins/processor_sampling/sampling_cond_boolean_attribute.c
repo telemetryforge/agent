@@ -45,20 +45,17 @@ struct sampling_condition *cond_boolean_attr_create(struct sampling *ctx,
     if (var) {
         if (var->type != CFL_VARIANT_STRING) {
             flb_plg_error(ctx->ins, "key must be a string");
-            flb_free(cond);
-            return NULL;
+            goto error;
         }
         cond->key = cfl_sds_create_len(var->data.as_string,
                                        cfl_sds_len(var->data.as_string));
         if (!cond->key) {
-            flb_free(cond);
-            return NULL;
+            goto error;
         }
     }
     else {
         flb_plg_error(ctx->ins, "missing 'key' in condition");
-        flb_free(cond);
-        return NULL;
+        goto error;
     }
 
     /* match_type */
@@ -66,8 +63,7 @@ struct sampling_condition *cond_boolean_attr_create(struct sampling *ctx,
     if (var) {
         if (var->type != CFL_VARIANT_STRING) {
             flb_plg_error(ctx->ins, "match_type must be a string");
-            flb_free(cond);
-            return NULL;
+            goto error;
         }
 
         if (strcasecmp(var->data.as_string, "strict") == 0) {
@@ -78,8 +74,7 @@ struct sampling_condition *cond_boolean_attr_create(struct sampling *ctx,
         }
         else {
             flb_plg_error(ctx->ins, "invalid match_type '%s'", var->data.as_string);
-            flb_free(cond);
-            return NULL;
+            goto error;
         }
     }
 
@@ -88,22 +83,19 @@ struct sampling_condition *cond_boolean_attr_create(struct sampling *ctx,
     if (var) {
         if (var->type != CFL_VARIANT_BOOL) {
             flb_plg_error(ctx->ins, "values must be an array");
-            flb_free(cond);
-            return NULL;
+            goto error;
         }
         cond->boolean_value = var->data.as_bool;
     }
-    else {
+    else if (cond->match_type != MATCH_TYPE_EXISTS) {
         flb_plg_error(ctx->ins, "missing boolean 'value' in condition");
-        flb_free(cond);
-        return NULL;
+        goto error;
     }
 
     sampling_condition = flb_calloc(1, sizeof(struct sampling_condition));
     if (!sampling_condition) {
         flb_errno();
-        flb_free(cond);
-        return NULL;
+        goto error;
     }
 
     sampling_condition->type = SAMPLING_COND_BOOLEAN_ATTRIBUTE;
@@ -112,6 +104,12 @@ struct sampling_condition *cond_boolean_attr_create(struct sampling *ctx,
 
     return sampling_condition;
 
+error:
+    if (cond->key) {
+        cfl_sds_destroy(cond->key);
+    }
+    flb_free(cond);
+    return NULL;
 }
 
 void cond_boolean_attr_destroy(struct sampling_condition *sampling_condition)

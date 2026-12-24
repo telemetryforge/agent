@@ -144,7 +144,7 @@ make
 
 - [Container builds](./.github/workflows/call-build-containers.yaml)
 - [Linux builds](./.github/workflows/call-build-linux-packages.yaml)
-- [Windows builds](./.github/workflows/call-build-windows-packages.yaml)
+- [Windows builds](./.github/workflows/call-build-windows-packages.yaml), or use the [Windows development VM](./dev/windows/README.md)
 
 ---
 

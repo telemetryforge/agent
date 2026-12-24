@@ -57,6 +57,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -64,15 +65,15 @@ jobs:
           # We ignore errors here as some packages may already be installed
           brew install bison flex gnu-sed libyaml openssl pkgconfig libgit2 cyrus-sasl rocksdb libtool || true
           # Remove dynamic linkage for libyaml
-          rm -fv $(brew --prefix libyaml)/lib/*.dylib
+          rm -fv "$(brew --prefix libyaml)"/lib/*.dylib
           # Remove dynamic linkage for zstd added by curl install
-          rm -fv $(brew --prefix zstd)/lib/*.dylib
+          rm -fv "$(brew --prefix zstd)"/lib/*.dylib
           # Remove dynamic linkage for openssl
-          rm -fv $(brew --prefix openssl)/lib/*.dylib
+          rm -fv "$(brew --prefix openssl)"/lib/*.dylib
           # Keep libgit2 dylib (Homebrew doesn't provide static libs)
           # rm -fv $(brew --prefix libgit2)/lib/*.dylib
           # Remove dynamic linkage for cyrus-sasl
-          rm -fv $(brew --prefix cyrus-sasl)/lib/*.dylib
+          rm -fv "$(brew --prefix cyrus-sasl)"/lib/*.dylib
 
       - name: Install cmake
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2.2.0
@@ -98,24 +99,34 @@ jobs:
       - name: Build hardened Fluent Bit packages
         run: |
           export LIBRARY_PATH="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib:$LIBRARY_PATH"
-          export PKG_CONFIG_PATH="$(brew --prefix cyrus-sasl)/lib/pkgconfig:$PKG_CONFIG_PATH"
+          PKG_CONFIG_PATH="$(brew --prefix cyrus-sasl)/lib/pkgconfig:$PKG_CONFIG_PATH"
+          export PKG_CONFIG_PATH
 
           cmake \
             -DOPENSSL_USE_STATIC_LIBS=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DCPACK_GENERATOR=productbuild \
-            -DTELEMETRY_FORGE_AGENT_DISTRO=${{ matrix.config.runner }} \
+            -DTELEMETRY_FORGE_AGENT_DISTRO="$AGENT_DISTRO" \
             -DTELEMETRY_FORGE_AGENT_PACKAGE_TYPE=PACKAGE \
-            -DFLB_NIGHTLY_BUILD=${{ inputs.nightly-build-info }} ../
+            -DFLUENTDO_AGENT_DISTRO="$AGENT_DISTRO" \
+            -DFLUENTDO_AGENT_PACKAGE_TYPE=PACKAGE \
+            -DFLB_NIGHTLY_BUILD="$NIGHTLY_BUILD_INFO" ../
 
           cmake --build .
           cpack -G productbuild
         working-directory: source/build
+        env:
+          AGENT_DISTRO: ${{ matrix.config.runner }}
+          NIGHTLY_BUILD_INFO: ${{ inputs.nightly-build-info }}
 
       - name: Check linkage of the built agents
         continue-on-error: true
         run: |
-          DYLD_PRINT_LIBRARIES=1 DYLD_PRINT_LIBRARIES_POST_LAUNCH=1 DYLD_PRINT_RPATHS=1 bin/*-agent --dry-run
+          status=0
+          for agent in bin/*-agent; do
+            DYLD_PRINT_LIBRARIES=1 DYLD_PRINT_LIBRARIES_POST_LAUNCH=1 DYLD_PRINT_RPATHS=1 "$agent" --dry-run || status=$?
+          done
+          exit "$status"
         working-directory: source/build
 
       - name: Upload build packages

@@ -120,22 +120,35 @@ Examples:
 EOF
 }
 
+# Stop with a usage error when an option has no value
+require_value() {
+    if [[ $# -lt 2 || -z "$2" ]]; then
+        log_error "Option $1 needs a value"
+        usage >&2
+        exit 1
+    fi
+}
+
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
     case $1 in
         --repo)
+            require_value "$@"
             GITHUB_REPO="$2"
             shift 2
             ;;
         --bucket)
+            require_value "$@"
             GCS_BUCKET="$2"
             shift 2
             ;;
         --max-releases)
+            require_value "$@"
             MAX_RELEASES="$2"
             shift 2
             ;;
         --temp-dir)
+            require_value "$@"
             TEMP_DIR="$2"
             shift 2
             ;;
@@ -205,7 +218,11 @@ check_requirements() {
 
     # Check gcloud authentication
     log "Checking gcloud authentication..."
-    if ! gcloud auth list --filter=status:ACTIVE --format="value(account)" 2>/dev/null | grep -q .; then
+    # Read all of the output: grep -q or head would stop early, and with pipefail the
+    # SIGPIPE of gcloud would look like a failure
+    local active_accounts
+    active_accounts=$(gcloud auth list --filter=status:ACTIVE --format="value(account)" 2>/dev/null || true)
+    if [ -z "$active_accounts" ]; then
         log_warning "No active gcloud authentication found"
         log "Running: gcloud auth login --update-adc"
         if ! gcloud auth login --update-adc; then
@@ -215,9 +232,7 @@ check_requirements() {
         fi
         log_success "Successfully authenticated with gcloud"
     else
-        local active_account
-        active_account=$(gcloud auth list --filter=status:ACTIVE --format="value(account)" 2>/dev/null | head -n1)
-        log_success "Already authenticated as: $active_account"
+        log_success "Already authenticated as: ${active_accounts%%$'\n'*}"
     fi
 
     # Verify gsutil can access the bucket
@@ -263,20 +278,47 @@ get_github_releases() {
     echo "$releases_json"
 }
 
-# Check if version directory exists in bucket
+# Check if a version is complete in the bucket: it needs package folders and the files
+# that the release also has as assets (the JSON files and the container archive).
+# An upload that stopped part way usually misses some of them.
 check_version_in_bucket() {
     local version="$1"
+    local tag_name="$2"
+    local output_url="gs://${GCS_BUCKET}/${version}/output/"
 
-    log_debug "Checking if version $version exists in bucket gs://${GCS_BUCKET}/${version}/"
+    log_debug "Checking if version $version is complete in bucket $output_url"
 
-    # Try to list the directory, if it exists gsutil will return 0
-    if gsutil -q ls "gs://${GCS_BUCKET}/${version}/" &>/dev/null; then
-        log_debug "Version $version found in bucket"
-        return 0
-    else
+    local listing
+    if ! listing=$(gsutil ls "$output_url" 2>/dev/null) || [ -z "$listing" ]; then
         log_debug "Version $version NOT found in bucket"
         return 1
     fi
+
+    if ! grep -q "^${output_url}package-[^/]*/$" <<< "$listing"; then
+        log_warning "Version $version has no package folders in the bucket"
+        return 1
+    fi
+
+    local assets
+    if ! assets=$(gh release view "$tag_name" --repo "$GITHUB_REPO" --json assets --jq '.assets[].name'); then
+        log_warning "Cannot list the assets of release $tag_name"
+        return 1
+    fi
+
+    local asset
+    while IFS= read -r asset; do
+        case "$asset" in
+            *.json|*-container.tar.gz)
+                if ! grep -qxF "${output_url}${asset}" <<< "$listing"; then
+                    log_warning "Version $version is missing $asset in the bucket"
+                    return 1
+                fi
+                ;;
+        esac
+    done <<< "$assets"
+
+    log_debug "Version $version found in bucket"
+    return 0
 }
 
 # Download deliverables.tar.gz from a release
@@ -322,23 +364,32 @@ download_and_upload_container() {
     local found_container=""
     local container_path=""
 
+    local assets
+    if ! assets=$(gh release view "$tag_name" --repo "$GITHUB_REPO" --json assets --jq '.assets[].name'); then
+        log_error "Cannot list the assets of release $tag_name"
+        return 1
+    fi
+
     for container_name in "${container_names[@]}"; do
-        log_debug "Trying to download $container_name..."
+        # Only a release without a container archive may skip it, a failed download is an error
+        grep -qxF "$container_name" <<< "$assets" || continue
+        log_debug "Downloading $container_name..."
         container_path="${version_dir}/${container_name}"
 
         if gh release download "$tag_name" --repo "$GITHUB_REPO" \
-             --pattern "$container_name" --dir "$version_dir" --clobber 2>/dev/null; then
-            if [ -f "$container_path" ] && [ -s "$container_path" ]; then
-                found_container="$container_name"
-                log_success "Found and downloaded $container_name ($(du -h "$container_path" | cut -f1))"
-                break
-            fi
+             --pattern "$container_name" --dir "$version_dir" --clobber &&
+            [ -s "$container_path" ]; then
+            found_container="$container_name"
+            log_success "Found and downloaded $container_name ($(du -h "$container_path" | cut -f1))"
+            break
         fi
+        log_error "Failed to download $container_name for release $tag_name"
+        return 1
     done
 
     if [ -z "$found_container" ]; then
         log_warning "No container tarball found for release $tag_name"
-        return 1
+        return 0
     fi
 
     # Upload container tarball to bucket
@@ -371,54 +422,65 @@ process_deliverables() {
     local extract_dir="${temp_dir}/extracted"
     mkdir -p "$extract_dir"
 
-    log_debug "Extracting deliverables.tar.gz to $extract_dir"
-    tar -xzf "$deliverables_path" -C "$extract_dir"
+    # Start from an empty folder, as a folder kept from an earlier run can be incomplete
+    rm -rf "$extract_dir"
+    mkdir -p "$extract_dir"
 
-    # Find all directories under extracted/
+    log_debug "Extracting deliverables.tar.gz to $extract_dir"
+    if ! tar -xzf "$deliverables_path" -C "$extract_dir"; then
+        log_error "Failed to extract $deliverables_path"
+        return 1
+    fi
+
+    # The package folders and the files at the top, such as release.json and the schemas
     local package_dirs
-    package_dirs=$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d)
+    package_dirs=$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d -name 'package-*')
 
     if [ -z "$package_dirs" ]; then
         log_warning "No package directories found in deliverables.tar.gz"
         return 1
     fi
 
-    local dir_count=0
-    while IFS= read -r package_dir; do
-        [ -z "$package_dir" ] && continue
-        dir_count=$((dir_count + 1))
+    local dir_count file_count
+    dir_count=$(wc -l <<< "$package_dirs")
+    file_count=$(find "$extract_dir" -type f | wc -l)
 
-        local dir_basename
-        dir_basename=$(basename "$package_dir")
+    # Upload to bucket, where the release workflow puts the contents of its output folder
+    local bucket_path="gs://${GCS_BUCKET}/${version}/output/"
 
-        log "Processing package directory: $dir_basename"
+    if [ "$DRY_RUN" = "true" ]; then
+        log_warning "[DRY RUN] Would upload $file_count file(s) in $dir_count package director(ies) to $bucket_path"
+    else
+        log "Uploading contents to $bucket_path"
 
-        # Upload to bucket
-        local bucket_path="gs://${GCS_BUCKET}/${version}/output/${dir_basename}/"
-
-        if [ "$DRY_RUN" = "true" ]; then
-            log_warning "[DRY RUN] Would upload contents of $dir_basename to $bucket_path"
-            local file_count
-            file_count=$(find "$package_dir" -type f | wc -l)
-            log_debug "[DRY RUN] Would upload $file_count file(s)"
+        # Use gsutil to upload all files, preserving directory structure
+        # -m enables parallel uploads, -r for recursive
+        if gsutil -m rsync -r "$extract_dir" "$bucket_path"; then
+            log_success "Uploaded $file_count file(s)"
         else
-            log "Uploading contents to $bucket_path"
-
-            # Use gsutil to upload all files, preserving directory structure
-            # -m enables parallel uploads, -r for recursive
-            if gsutil -m rsync -r "$package_dir" "$bucket_path"; then
-                local file_count
-                file_count=$(find "$package_dir" -type f | wc -l)
-                log_success "Uploaded $file_count file(s) from $dir_basename"
-            else
-                log_error "Failed to upload files from $dir_basename"
-                return 1
-            fi
+            log_error "Failed to upload files for version $version"
+            return 1
         fi
-
-    done <<< "$package_dirs"
+    fi
 
     log_success "Processed $dir_count package director(ies) for version $version"
+}
+
+# Clean up the temporary directory when the script exits, also after a failure
+TEMP_DIR_CREATED=false
+cleanup_temp_dir() {
+    local exit_code=$?
+    echo "" >&2
+    if [ "$KEEP_TEMP" = "true" ]; then
+        log_warning "Keeping temporary directory: $TEMP_DIR"
+    elif [ "$KEEP_TEMP_ON_FAILURE" = "true" ] && [ "$exit_code" -ne 0 ]; then
+        log_warning "Keeping temporary directory due to failures: $TEMP_DIR"
+    elif [ "$TEMP_DIR_CREATED" = "true" ]; then
+        log "Cleaning up temporary directory: $TEMP_DIR"
+        rm -rf "$TEMP_DIR"
+    else
+        log "Temporary directory was provided by user, not removing: $TEMP_DIR"
+    fi
 }
 
 # Main function
@@ -439,20 +501,21 @@ main() {
     echo ""
 
     # Setup temporary directory
-    local temp_dir_created=false
     if [ -n "$TEMP_DIR" ]; then
         if [ -d "$TEMP_DIR" ]; then
             log "Using existing temporary directory: $TEMP_DIR"
         else
             log "Creating specified temporary directory: $TEMP_DIR"
             mkdir -p "$TEMP_DIR"
-            temp_dir_created=true
+            TEMP_DIR_CREATED=true
         fi
     else
         TEMP_DIR=$(mktemp -d)
-        temp_dir_created=true
+        TEMP_DIR_CREATED=true
         log "Created temporary directory: $TEMP_DIR"
     fi
+    # Also clean up when the script stops early
+    trap cleanup_temp_dir EXIT
     echo ""
 
     # Get releases from GitHub
@@ -504,14 +567,14 @@ main() {
         fi
 
         # Check if version already exists in bucket
-        if check_version_in_bucket "$version"; then
+        if check_version_in_bucket "$version" "$tag_name"; then
             log_success "Version $version already exists in bucket - skipping"
             skipped=$((skipped + 1))
             echo ""
             continue
         fi
 
-        log_warning "Version $version is missing from bucket - will sync"
+        log_warning "Version $version is missing or incomplete in bucket - will sync"
 
         # Create version-specific subdirectory
         local version_dir="${TEMP_DIR}/${version}"
@@ -538,8 +601,17 @@ main() {
             continue
         fi
 
-        # Download and upload container tarball (non-fatal if missing)
-        download_and_upload_container "$tag_name" "$version" "$version_dir"
+        # Download and upload container tarball (non-fatal if missing), unless the
+        # deliverables had it
+        if compgen -G "${version_dir}/extracted/*-container.tar.gz" >/dev/null; then
+            log_debug "Container tarball was in deliverables.tar.gz"
+        elif ! download_and_upload_container "$tag_name" "$version" "$version_dir"; then
+            log_error "Failed to upload the container tarball for version $version"
+            failed=$((failed + 1))
+            processed=$((processed + 1))
+            echo ""
+            continue
+        fi
 
         # Mark as synced
         if [ "$DRY_RUN" = "true" ]; then
@@ -567,19 +639,7 @@ main() {
         log_warning "This was a DRY RUN - no actual uploads were performed"
     fi
 
-    # Clean up temporary directory
     echo ""
-    if [ "$KEEP_TEMP" = "true" ]; then
-        log_warning "Keeping temporary directory: $TEMP_DIR"
-    elif [ "$KEEP_TEMP_ON_FAILURE" = "true" ] && [ $failed -gt 0 ]; then
-        log_warning "Keeping temporary directory due to failures: $TEMP_DIR"
-    elif [ "$temp_dir_created" = "true" ]; then
-        log "Cleaning up temporary directory: $TEMP_DIR"
-        rm -rf "$TEMP_DIR"
-    else
-        log "Temporary directory was provided by user, not removing: $TEMP_DIR"
-    fi
-
     if [ $failed -gt 0 ]; then
         log_error "Resync completed with $failed failure(s)"
         exit 1

@@ -36,7 +36,7 @@
 #endif
 
 /* Ensure we update the default once ready: https://github.com/telemetryforge/agent/issues/183 */
-#define TELEMETRY_FORGE_DEFAULT_URL "https://api.telemetryforge.io/graphql"
+#define TELEMETRY_FORGE_DEFAULT_URL "https://manager.telemetryforge.io/graphql"
 
 /* Cross-platform default session store path */
 #ifdef _WIN32
@@ -55,6 +55,13 @@ struct flb_telemetryforge {
     int metrics_interval;
     char *session_store_path;
     char *proxy;
+    int tls_verify;
+    char *tls_vhost;
+    char *tls_ca_path;
+    char *tls_ca_file;
+    char *tls_min_version;
+    char *tls_max_version;
+    char *tls_ciphers;
     struct mk_list *label_list;
     struct flb_config *config;
     struct flb_input_instance *input_instance;
@@ -129,6 +136,38 @@ static int cb_telemetryforge_init(struct flb_custom_instance *ins,
         flb_input_set_property(ctx->input_instance, "proxy", ctx->proxy);
     }
 
+#ifdef FLB_HAVE_TLS
+    /* TLS itself is enabled by the input plugin when api_url uses https:// */
+    flb_input_set_property(ctx->input_instance, "tls.verify",
+                           ctx->tls_verify ? "on" : "off");
+
+    if (ctx->tls_vhost) {
+        flb_input_set_property(ctx->input_instance, "tls.vhost", ctx->tls_vhost);
+    }
+
+    if (ctx->tls_ca_path) {
+        flb_input_set_property(ctx->input_instance, "tls.ca_path", ctx->tls_ca_path);
+    }
+
+    if (ctx->tls_ca_file) {
+        flb_input_set_property(ctx->input_instance, "tls.ca_file", ctx->tls_ca_file);
+    }
+
+    if (ctx->tls_min_version) {
+        flb_input_set_property(ctx->input_instance, "tls.min_version",
+                               ctx->tls_min_version);
+    }
+
+    if (ctx->tls_max_version) {
+        flb_input_set_property(ctx->input_instance, "tls.max_version",
+                               ctx->tls_max_version);
+    }
+
+    if (ctx->tls_ciphers) {
+        flb_input_set_property(ctx->input_instance, "tls.ciphers", ctx->tls_ciphers);
+    }
+#endif
+
     /* Forward labels from custom config to input plugin */
     if (ctx->label_list && mk_list_size(ctx->label_list) > 0) {
         struct mk_list *head;
@@ -201,8 +240,43 @@ static struct flb_config_map config_map[] = {
     },
     {
      FLB_CONFIG_MAP_STR, "proxy", NULL,
-     0, FLB_FALSE, offsetof(struct flb_telemetryforge, proxy),
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, proxy),
      "Specify an HTTP Proxy in format http://host:port"
+    },
+    {
+     FLB_CONFIG_MAP_BOOL, "tls.verify", "on",
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_verify),
+     "Verify the certificate and host name of an https:// api_url"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.vhost", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_vhost),
+     "Host name to request and verify instead of the one in api_url"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.ca_path", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_ca_path),
+     "Absolute path to a directory of CA certificates"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.ca_file", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_ca_file),
+     "Absolute path to a CA certificate file"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.min_version", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_min_version),
+     "Minimum TLS version for an https:// api_url, such as TLSv1.2"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.max_version", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_max_version),
+     "Maximum TLS version for an https:// api_url, such as TLSv1.3"
+    },
+    {
+     FLB_CONFIG_MAP_STR, "tls.ciphers", NULL,
+     0, FLB_TRUE, offsetof(struct flb_telemetryforge, tls_ciphers),
+     "TLS ciphers for an https:// api_url, in OpenSSL cipher list format"
     },
     {
      FLB_CONFIG_MAP_STR, "label", NULL,

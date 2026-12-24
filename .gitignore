@@ -2,6 +2,7 @@ targets.txt
 gha-creds*.json
 *.log
 .vagrant/
+dev/windows/out/
 .aider*
 downloads/
 upstream/

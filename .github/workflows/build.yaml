@@ -12,7 +12,8 @@ env:
 # Default to least permissions and then we can add as needed for each job.
 # This is a secure by default approach and also makes it easier to reason
 # about permissions for each job since they are not implicit from the workflow
-permissions: read-all
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -26,7 +27,7 @@ jobs:
     with:
       get-version-from-tag: false
       use-full-linux-targets: false
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
   build-image:
     uses: ./.github/workflows/call-build-containers.yaml
     needs:
@@ -37,7 +38,7 @@ jobs:
       id-token: write
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
@@ -54,7 +55,7 @@ jobs:
       packages: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       target-matrix: ${{ needs.get-meta.outputs.linux-targets }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
       run-tests: ${{ github.ref_type != 'tag' }}
@@ -70,7 +71,7 @@ jobs:
       contents: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
       run-tests: ${{ github.ref_type != 'tag' }}
 
@@ -82,7 +83,7 @@ jobs:
       contents: read
     with:
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       nightly-build-info: ${{ needs.get-meta.outputs.date }}
       run-tests: ${{ github.ref_type != 'tag' }}
 
@@ -92,7 +93,7 @@ jobs:
     with:
       image: ${{ matrix.image-base }}
       image-tag: ${{ needs.build-image.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
     secrets:
       github-token: ${{ secrets.GITHUB_TOKEN }}
     needs:
@@ -120,7 +121,7 @@ jobs:
     with:
       build-matrix: ${{ needs.get-meta.outputs.linux-targets }}
       version: ${{ needs.get-meta.outputs.version }}
-      ref: ${{ github.ref }}
+      ref: ${{ github.sha }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
       dockerhub-token: ${{ secrets.DOCKERHUB_PUBLIC_READ_TOKEN }}
@@ -135,6 +136,8 @@ jobs:
       - build-linux
       - build-windows
       - build-macos
+    # Upload the packages that were built even if another package build failed, but not after a cancel
+    if: ${{ !cancelled() && needs.get-meta.result == 'success' && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -148,6 +151,9 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Authenticate with GCP
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -156,8 +162,7 @@ jobs:
           service_account: "terraform-infra@infrastructure-464010.iam.gserviceaccount.com"
 
       - name: Sign packages
-        # Ignore any failures so we upload anything we do have
-        continue-on-error: true
+        # A signing failure stops the upload so that no unsigned package reaches staging
         uses: ./.github/actions/sign-packages
 
       - name: Upload packages to Google Cloud Storage
@@ -175,6 +180,8 @@ jobs:
     # We use this to always run even if a previous job fails or is skipped (which we check for)
     if: always()
     needs:
+      # A failed metadata job skips every other job, so it must be checked too
+      - get-meta
       - build-linux
       - build-windows
       - build-macos

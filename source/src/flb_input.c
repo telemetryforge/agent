@@ -791,6 +791,7 @@ int flb_input_set_property(struct flb_input_instance *ins,
 #endif
     int enabled;
     ssize_t limit;
+    struct flb_ring_buffer *rb;
     flb_sds_t tmp = NULL;
 #ifdef FLB_HAVE_METRICS
     char *end;
@@ -995,15 +996,17 @@ int flb_input_set_property(struct flb_input_instance *ins,
         if (ret <= 0) {
             return -1;
         }
-        ins->ring_buffer_size = (size_t) ret * sizeof(void *);
         if (ins->rb) {
-            flb_ring_buffer_destroy(ins->rb);
-            ins->rb = flb_ring_buffer_create(ins->ring_buffer_size);
-            if (!ins->rb) {
+            /* keep the current ring buffer if the new one cannot be created */
+            rb = flb_ring_buffer_create((size_t) ret * sizeof(void *));
+            if (!rb) {
                 flb_error("instance %s could not initialize ring buffer", flb_input_name(ins));
                 return -1;
             }
+            flb_ring_buffer_destroy(ins->rb);
+            ins->rb = rb;
         }
+        ins->ring_buffer_size = (size_t) ret * sizeof(void *);
     }
     else if (prop_key_check("thread.ring_buffer.window", k, len) == 0 && tmp) {
         ret = atoi(tmp);
@@ -2069,7 +2072,13 @@ int flb_input_init_all(struct flb_config *config)
             return -1;
         }
 
-        if (ins->tls_min_version != NULL || ins->tls_max_version != NULL) {
+#ifdef FLB_HAVE_TLS
+        /*
+         * ins->tls only exists when TLS is on. A plugin that creates its own
+         * context, such as in_telemetryforge, applies these settings itself.
+         */
+        if (ins->tls != NULL &&
+            (ins->tls_min_version != NULL || ins->tls_max_version != NULL)) {
             ret = flb_tls_set_minmax_proto(ins->tls, ins->tls_min_version, ins->tls_max_version);
             if (ret != 0) {
                 flb_error("[input %s] error setting up minmax protocol version of TLS",
@@ -2079,7 +2088,7 @@ int flb_input_init_all(struct flb_config *config)
             }
         }
 
-        if (ins->tls_ciphers != NULL) {
+        if (ins->tls != NULL && ins->tls_ciphers != NULL) {
             ret = flb_tls_set_ciphers(ins->tls, ins->tls_ciphers);
             if (ret != 0) {
                 flb_error("[input %s] error setting up TLS ciphers up to TLSv1.2",
@@ -2088,6 +2097,7 @@ int flb_input_init_all(struct flb_config *config)
                 return -1;
             }
         }
+#endif
     }
 
     return 0;

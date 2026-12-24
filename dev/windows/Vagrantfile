@@ -1,0 +1,99 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+#
+# Windows Server 2025 VM for building and testing the agent as CI does.
+# See README.md in this directory for usage.
+#
+# The dependency, configure, build and test commands are read from the CI
+# workflow so that this VM cannot drift from it.
+require "yaml"
+
+REPO_ROOT = File.expand_path("../..", __dir__)
+WORKFLOW = File.join(REPO_ROOT, ".github/workflows/call-build-windows-packages.yaml")
+JOB = YAML.load_file(WORKFLOW).fetch("jobs").fetch("call-build-windows-package")
+MATRIX = JOB.fetch("strategy").fetch("matrix").fetch("config").first
+
+def expand(text)
+  expanded = text.to_s.gsub(/\$\{\{\s*matrix\.config\.(\w+)\s*\}\}/) { MATRIX.fetch(Regexp.last_match(1)).to_s }
+  raise "Unsupported workflow expression in: #{expanded}" if expanded.include?("${{")
+  expanded
+end
+
+# Convert a named workflow step to PowerShell, failing if CI renamed or removed it.
+def ci_step(name)
+  step = JOB.fetch("steps").find { |s| s["name"] == name } || raise("No step '#{name}' in #{WORKFLOW}")
+  directory = File.join("C:/agent", step.fetch("working-directory", "."))
+  env = (step["env"] || {}).map { |key, value| "$env:#{key} = '#{expand(value)}'" }
+  run = expand(step.fetch("run"))
+  run = "cmd /c @'\n#{run.strip}\n'@" if step["shell"] == "cmd"
+  <<~POWERSHELL
+    Write-Host "=== #{name}"
+    Set-Location '#{directory}'
+    #{env.join("\n")}
+    #{run}
+    if ($LASTEXITCODE -ne 0) { throw "'#{name}' failed with exit code $LASTEXITCODE" }
+  POWERSHELL
+end
+
+def script(name)
+  File.read(File.join(__dir__, name))
+end
+
+# Job-level settings, except PATH which environment.ps1 builds for this VM.
+JOB_ENV = JOB.fetch("env").reject { |key, _| key == "PATH" }
+             .map { |key, value| "$env:#{key} = '#{expand(value)}'" }.join("\n")
+# Otherwise the build silently uses the CMake included with the Build Tools
+CHECK_CMAKE = "if (-not (Test-Path 'C:/Program Files/CMake/bin/cmake.exe')) { throw 'CMake not found: run \"vagrant provision --provision-with tools\"' }"
+VCPKG_STEPS = JOB.fetch("steps").map { |s| s["name"] }.grep(/\AInstall .* with vcpkg\z/)
+
+Vagrant.configure("2") do |config|
+  config.vm.box = "gusztavvargadr/windows-server-2025-standard"
+  config.vm.box_version = "2601.0.0"
+  config.vm.hostname = "agent-win-dev"
+  config.vm.communicator = "winrm"
+  config.vm.boot_timeout = 1200
+  config.winrm.timeout = 300
+
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+  config.vm.synced_folder REPO_ROOT, "C:/src", mount_options: ["ro"]
+  config.vm.synced_folder "out", "C:/out", create: true
+
+  config.vm.provider "virtualbox" do |vb|
+    vb.memory = Integer(ENV.fetch("AGENT_WINDOWS_MEMORY", "8192"))
+    vb.cpus = Integer(ENV.fetch("AGENT_WINDOWS_CPUS", "4"))
+    vb.gui = false
+  end
+
+  config.vm.provision "tools", type: "shell", inline: [
+    script("tools.ps1"),
+    script("environment.ps1"),
+    JOB_ENV,
+    # CMake is installed last, so without it start the whole step again
+    "if (-not (Test-Path 'C:/Program Files/CMake/bin/cmake.exe')) {",
+    "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue C:/WinFlexBison, C:/ProgramData/chocolatey/lib/cmake, C:/ProgramData/chocolatey/lib/cmake.install",
+    ci_step("Get dependencies"),
+    "}",
+    CHECK_CMAKE,
+    *VCPKG_STEPS.map { |name| ci_step(name) }
+  ].join("\n")
+
+  config.vm.provision "build", type: "shell", run: "never", inline: [
+    script("environment.ps1"),
+    JOB_ENV,
+    CHECK_CMAKE,
+    script("sync-source.ps1"),
+    # The tests turn this on in the same build directory, but not all of them build on Windows
+    "if (Test-Path C:/agent/source/build/CMakeCache.txt) { cmake -DFLB_TESTS_RUNTIME=Off C:/agent/source/build }",
+    ci_step("Configure build"),
+    ci_step("Build hardened Fluent Bit packages"),
+    "Copy-Item C:/agent/source/build/*-agent-*.exe, C:/agent/source/build/*-agent-*.msi, C:/agent/source/build/*-agent-*.zip C:/out"
+  ].join("\n")
+
+  config.vm.provision "test", type: "shell", run: "never", inline: [
+    script("environment.ps1"),
+    JOB_ENV,
+    # As in the workflow: LTS branches do not have this test
+    "if (-not (Test-Path C:/agent/source/tests/runtime/in_winevtlog.c)) { Write-Host 'No event log test on this branch'; exit 0 }",
+    ci_step("Test Windows event log input")
+  ].join("\n")
+end

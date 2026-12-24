@@ -5,6 +5,39 @@ Telemetry Forge Agent maintains a downstream Fluent Bit source tree in
 in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 [testing AGENTS.md](testing/AGENTS.md) when working in those directories.
 
+## Skills
+
+- Before changing code under `source/`, read
+  [source/AGENTS.md](source/AGENTS.md) and the Fluent Bit skill at
+  [source/skills/fluent-bit/SKILL.md](source/skills/fluent-bit/SKILL.md), then
+  follow the skill's reading order for the task. The skill is copied from
+  upstream Fluent Bit; do not edit it here except as part of an upstream sync.
+- Shell commands and source paths in the skill are relative to `source/`, not
+  to this repository's root. Its companion documents, such as `testing.md`,
+  are in `source/skills/fluent-bit/`. Its Windows CI workflow,
+  `.github/workflows/call-windows-unit-tests.yaml`, does not exist here: follow
+  the Windows rules in this file instead.
+- `AGENTS.md` files state the repository rules. When a skill and an
+  `AGENTS.md` disagree, the `AGENTS.md` wins.
+
+## Sessions, pull requests and merging
+
+- Every session that will produce a pull request works in its own git
+  worktree, branched from freshly fetched `origin/main` (or the requested
+  release branch). Never prepare a PR in the shared main checkout or in another
+  session's worktree.
+- Parallel sessions must not change the same files. If their changes would
+  overlap, run them one after another or combine them into one session.
+  Sessions that only read may share a checkout.
+- Do not merge a PR until both of these hold for its current head SHA:
+  - The Cubic review has been posted and its findings have been handled:
+    fixed, or answered with a reason.
+  - Every CI check has finished and passed. Pending, cancelled or failed checks
+    block the merge.
+- A new push resets that gate: wait for Cubic and CI again on the new head.
+  Do not use auto-merge to skip the Cubic wait, because auto-merge only waits
+  for required checks.
+
 ## Upgrading upstream Fluent Bit
 
 ### Scope and preparation
@@ -82,8 +115,13 @@ in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 - Repeat flaky cases under the relevant configuration. Prefer existing bounded
   waits for expected callback results and synchronized counters over fixed
   sleeps, arbitrary timeout increases or disabling tests. Preserve assertions.
-- Verify Windows changes natively in an isolated local Windows VM with the
-  workflow's MSVC, vcpkg triplet and features. A focused test build is not proof
+- Always build any change that could affect Windows natively in an isolated local
+  Windows VM, with the workflow's vcpkg triplet and features, before reporting it
+  as verified. Use the VM defined in [dev/windows](dev/windows/README.md), and
+  report a different Visual Studio version: that page lists how the VM can differ
+  from the CI runner. This covers shared sources, headers, CMake files and
+  upstream syncs, not only Windows-specific code. If no VM is usable, say so and
+  ask; do not leave it to CI silently. A focused test build is not proof
   of a production Release build: verify default IPO, package generation and
   post-package tests separately. Report which ZIP/MSI/EXE formats were tested.
 - Preserve `run-tests` across Linux, macOS and Windows package workflows.
@@ -95,7 +133,7 @@ in [workflow AGENTS.md](.github/workflows/AGENTS.md) and
 
 ### Checking upstream before writing fixes
 
-Before writing any patch — test fixes, source bug fixes, or build changes —
+Before writing any patch (test fixes, source bug fixes, or build changes),
 check whether upstream has already resolved the issue:
 
 1. Fetch the upstream remote: `git fetch upstream master --no-tags -q`

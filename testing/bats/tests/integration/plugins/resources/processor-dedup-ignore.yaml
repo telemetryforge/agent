@@ -1,0 +1,27 @@
+service:
+  flush: 1
+  log_level: info
+  storage.path: ${DEDUP_STORAGE_PATH}
+parsers:
+  - name: dedup_json
+    format: json
+pipeline:
+  inputs:
+    - name: tail
+      tag: smoke
+      path: ${DEDUP_INPUT_FILE}
+      read_from_head: true
+      parser: dedup_json
+      processors:
+        logs:
+          - name: dedup
+            ttl: 1h
+            ignore_fields:
+              - seq
+              - kubernetes.pod_id
+            ignore_regexes:
+              - ^trace_
+  outputs:
+    - name: stdout
+      match: '*'
+      format: json_lines
