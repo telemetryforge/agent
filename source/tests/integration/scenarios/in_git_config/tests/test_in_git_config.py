@@ -53,6 +53,10 @@ class GitRepository:
     def branch(self, name):
         self._git("checkout", "-q", "-b", name)
 
+    def head(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
 
 @pytest.fixture
 def repository(tmp_path):
@@ -89,9 +93,9 @@ class Agent:
         return output, FluentBitTestService(
             str(config), extra_env={"GIT_CONFIG_TEST_OUTPUT": str(output)})
 
-    def start_only(self, repo, path, check):
+    def start_only(self, repo, path, check, **options):
         """Run the agent without expecting a config from the repository."""
-        _, service = self._service(repo, path)
+        _, service = self._service(repo, path, **options)
         service.start()
         try:
             check(service)
@@ -197,9 +201,9 @@ CANNOT_START = {"name": "parser", "match": "*", "key_name": "msg", "parser": "no
 REFUSED = {"name": "grep", "match": "*", "not_an_option": "value"}
 
 
-def run_until_exit(agent, repository):
+def run_until_exit(agent, repository, **options):
     """Start the agent and wait for a config from the repository to stop it."""
-    _, service = agent._service(repository.path, "one")
+    _, service = agent._service(repository.path, "one", **options)
     try:
         service.start()
         service.wait_for_condition(lambda: service.flb.process.poll() is not None,
@@ -256,6 +260,90 @@ def test_working_config_is_kept_when_stopped_before_the_next_poll(agent, reposit
     agent.run("working", repo=repository.path, path="one", poll_interval=4)
     repository.path.rename(repository.path.with_name("moved"))
     agent.run("working", repo=repository.path, path="one")
+
+
+# Longer than the agent is given to write the expected messages, so that only the
+# fetch at startup can load a config from the repository.
+NO_POLL = {"fetch_on_startup": True, "poll_interval": 600}
+
+
+def test_startup_fetch_loads_the_config_before_the_first_poll(agent, repository):
+    repository.commit(one="from one")
+    log = agent.run("from one", repo=repository.path, path="one", **NO_POLL)
+    assert "fetching the latest config at startup" in log
+
+
+def test_startup_fetch_skips_an_out_of_date_saved_config(agent, repository):
+    repository.commit(one="first")
+    agent.run("first", repo=repository.path, path="one")
+    repository.commit(one="second")
+    # Nothing else may be written, so the saved config must not be loaded first.
+    log = agent.run("second", repo=repository.path, path="one", **NO_POLL)
+    assert "triggering startup reload with existing config" not in log
+
+
+def test_startup_fetch_loads_an_up_to_date_saved_config(agent, repository):
+    repository.commit(one="from one")
+    agent.run("from one", repo=repository.path, path="one")
+    log = agent.run("from one", repo=repository.path, path="one", **NO_POLL)
+    assert "triggering startup reload with existing config" in log
+    assert "new commit detected" not in log
+
+
+def test_startup_fetch_uses_the_saved_config_while_the_repository_is_unavailable(
+        agent, repository):
+    repository.commit(one="from one")
+    agent.run("from one", repo=repository.path, path="one")
+    repository.path.rename(repository.path.with_name("moved"))
+    log = agent.run("from one", repo=repository.path, path="one", **NO_POLL)
+    assert "failed to get remote SHA" in log
+    assert "using the saved config" in log
+
+
+def test_startup_fetch_without_a_saved_config_keeps_the_startup_config(agent, tmp_path):
+    def still_running(service):
+        path = Path(service.flb.log_file)
+        service.wait_for_condition(lambda: "failed to get remote SHA" in path.read_text(),
+                                   timeout=10, interval=0.1, description="failed fetch")
+        time.sleep(2)
+        assert service.flb.process.poll() is None
+        assert "triggering hot reload" not in path.read_text()
+
+    agent.start_only(tmp_path / "missing", "one", still_running, **NO_POLL)
+
+
+def test_startup_fetch_of_a_refused_commit_loads_the_saved_config(agent, repository):
+    repository.commit(one="working")
+    agent.run("working", repo=repository.path, path="one")
+    repository.commit(one="broken", filters=[REFUSED])
+    log = agent.run("working", repo=repository.path, path="one", **NO_POLL)
+    assert log.count("Reloading is halted") == 1
+    assert "loading the saved config instead" in log
+
+
+def test_startup_fetch_skips_a_commit_that_cannot_start(agent, repository):
+    repository.commit(one="working")
+    agent.run("working", repo=repository.path, path="one")
+    repository.commit(one="broken", filters=[CANNOT_START])
+    run_until_exit(agent, repository, **NO_POLL)
+    # The commit is fetched again, but must not stop the agent a second time.
+    log = agent.run("working", repo=repository.path, path="one",
+                    check=lambda service: time.sleep(3), **NO_POLL)
+    assert "new commit detected" not in log
+
+
+def test_startup_fetch_publishes_the_loaded_commit(agent, repository):
+    """The info metric must not wait for the next poll after a reload."""
+    repository.commit(one="from one")
+    sha = repository.head()[:7]
+
+    def scrape(service):
+        url = f"http://127.0.0.1:{service.flb.http_monitoring_port}/api/v2/metrics/prometheus"
+        service.wait_for_condition(
+            lambda: f'sha="{sha}"' in requests.get(url, timeout=5).text,
+            timeout=10, interval=0.2, description="git_config info metric")
+
+    agent.run("from one", repo=repository.path, path="one", check=scrape, **NO_POLL)
 
 
 class GitHttpServer(ThreadingHTTPServer):
