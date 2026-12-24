@@ -184,3 +184,15 @@ checksums_match() {
 	[ "$status" -ne 0 ]
 	[[ "$output" == *"GPG_KEY is required"* ]]
 }
+
+@test "DRY_RUN must be true or false so that a typo cannot upload" {
+	publish 26.12.3
+	before=$(find "$BUCKETS" -type f -exec sha256sum {} + | sort)
+	for value in yes 1 TRUE; do
+		DRY_RUN=$value run "$SCRIPTS/regenerate-release-checksums.sh" 26.12.3
+		echo "$output"
+		[ "$status" -ne 0 ]
+		[[ "$output" == *"DRY_RUN must be true or false, not $value"* ]]
+	done
+	[ "$(find "$BUCKETS" -type f -exec sha256sum {} + | sort)" == "$before" ]
+}
