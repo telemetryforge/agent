@@ -136,7 +136,7 @@ It repeats the merge and warns, without failing, when:
 - a file that merged cleanly differs from the merge result, because a later commit may have dropped an upstream or downstream change;
 - a conflicted file is identical to our version before the sync, because the upstream change may have been dropped.
 
-`verify` cannot judge a manual resolution: a conflicted file without markers that differs from our old version passes, even if the resolution dropped part of upstream's change. That is left to the reviews, which get the list of conflicts and the upstream diff of each conflicted file.
+`verify` cannot judge a manual resolution: a conflicted file without markers that differs from our old version passes, even if the resolution dropped part of upstream's change. That is left to the reviews, which get the list of conflicts and the upstream diff for the files that the branch had also modified. That diff does not cover every conflict: a file that upstream moved into a directory we deleted, for example, is only in the list.
 
 ### Testing the upstream changes
 
