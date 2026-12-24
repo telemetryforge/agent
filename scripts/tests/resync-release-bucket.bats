@@ -73,6 +73,14 @@ done
 path() { echo "$BUCKET_ROOT/${1#gs://}"; }
 case ${args[0]} in
 ls)
+	if [[ "${args[1]}" == *'**' ]]; then
+		# Every object under the prefix
+		prefix=${args[1]%'**'}
+		dir=$(path "$prefix")
+		[ -d "$dir" ] || exit 1
+		(cd "$dir" && find . -type f | sed "s#^\./#${prefix}#")
+		exit 0
+	fi
 	dir=$(path "${args[1]}")
 	[ -d "$dir" ] || exit 1
 	for entry in "$dir"/*; do
@@ -102,6 +110,7 @@ release() {
 	local tag=$1 content=$BATS_TEST_TMPDIR/content/$1
 	mkdir -p "$content/package-debian-bookworm" "$ASSETS/$tag"
 	echo deb >"$content/package-debian-bookworm/agent.deb"
+	(cd "$content/package-debian-bookworm" && sha256sum agent.deb >agent.deb.sha256)
 	echo '{}' >"$content/release.json"
 	cp "$content/release.json" "$ASSETS/$tag/"
 	if [ "${2:-}" != "no-container" ]; then
@@ -146,6 +155,36 @@ resync() {
 	[ "$status" -eq 0 ]
 	[ -f "$BUCKET_ROOT/test-bucket/26.12.4/output/release.json" ]
 	[ -f "$BUCKET_ROOT/test-bucket/26.12.4/output/package-debian-bookworm/agent.deb" ]
+}
+
+@test "a release with a package or checksum missing in the bucket is uploaded again" {
+	release v26.12.4
+	resync
+	[ "$status" -eq 0 ]
+	bucket=$BUCKET_ROOT/test-bucket/26.12.4/output
+	for missing in agent.deb.sha256 agent.deb; do
+		rm "$bucket/package-debian-bookworm/$missing"
+		resync
+		[ "$status" -eq 0 ]
+		[[ "$output" == *"Version 26.12.4 is missing or incomplete in bucket - will sync"* ]]
+		[ -f "$bucket/package-debian-bookworm/$missing" ]
+	done
+	# A package folder without any package is incomplete too
+	mkdir -p "$bucket/package-ubuntu-24.04"
+	resync
+	[[ "$output" == *"will sync"* ]]
+}
+
+@test "a stale file in a kept temporary folder is not uploaded" {
+	release v26.12.4
+	mkdir -p "$TMPDIR/keep/26.12.4/extracted/package-debian-bookworm"
+	echo old >"$TMPDIR/keep/26.12.4/extracted/package-debian-bookworm/agent.deb"
+	echo old >"$TMPDIR/keep/26.12.4/extracted/package-debian-bookworm/stale.deb"
+	resync --temp-dir "$TMPDIR/keep"
+	[ "$status" -eq 0 ]
+	bucket=$BUCKET_ROOT/test-bucket/26.12.4/output
+	[ "$(cat "$bucket/package-debian-bookworm/agent.deb")" = deb ]
+	[ ! -e "$bucket/package-debian-bookworm/stale.deb" ]
 }
 
 @test "a release without a container archive is still uploaded" {
@@ -196,6 +235,10 @@ resync() {
 		[ "$status" -eq 1 ]
 		[[ "$output" == *"Option $option needs a value"* ]]
 		[[ "$output" != *"unbound variable"* ]]
+		# An option is not taken as the value
+		resync "$option" --dry-run
+		[ "$status" -eq 1 ]
+		[[ "$output" == *"Option $option needs a value"* ]]
 	done
 }
 
