@@ -13,7 +13,8 @@ set -euo pipefail
 # Environment:
 #   GCS_BUCKET  the release bucket (default: fluentdo-agent-release)
 #   GPG_KEY     the key to sign the checksums with, required unless DRY_RUN is true
-#   DRY_RUN     true to only report which checksums are wrong, without uploading anything (default: true)
+#   DRY_RUN     true to only report which checksums are wrong, without uploading anything, or false to
+#               upload them (default: true)
 #   WORK_DIR    where to download the packages (default: a temporary folder that is removed afterwards)
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,7 +41,12 @@ for version in "$@"; do
 		exit 1
 	fi
 done
-if [[ "$DRY_RUN" != "true" && -z "$GPG_KEY" ]]; then
+# Anything but false would upload, so a typo such as DRY_RUN=yes must not count as false
+if [[ "$DRY_RUN" != "true" && "$DRY_RUN" != "false" ]]; then
+	echo "ERROR: DRY_RUN must be true or false, not $DRY_RUN" >&2
+	exit 1
+fi
+if [[ "$DRY_RUN" == "false" && -z "$GPG_KEY" ]]; then
 	echo "ERROR: GPG_KEY is required to sign the checksums" >&2
 	exit 1
 fi

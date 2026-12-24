@@ -7,7 +7,7 @@ setup() {
 	export BASE_DIR=$BATS_TEST_TMPDIR/output
 	export CALLS=$BATS_TEST_TMPDIR/calls
 	export GPG_KEY=test-key
-	unset FAIL_ON CORRUPT
+	unset FAIL_ON CORRUPT CHECKSUMS_ONLY
 	mkdir -p "$STUBS" "$BASE_DIR"
 	: >"$CALLS"
 

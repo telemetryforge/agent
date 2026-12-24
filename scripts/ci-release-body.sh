@@ -17,7 +17,7 @@ set -euo pipefail
 : "${REF_NAME:?}" "${VERSION:?}" "${OSS_VERSION:?}"
 
 cat <<EOF
-Telemetry Forge Agent release for ${REF_NAME} version
+Telemetry Forge Agent ${REF_NAME} release
 
 Version: ${VERSION}
 OSS Version: ${OSS_VERSION}
