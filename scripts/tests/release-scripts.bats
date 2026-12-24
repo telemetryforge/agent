@@ -226,3 +226,29 @@ check_packages() {
 	echo "$output"
 	[ "$status" -eq 1 ]
 }
+
+@test "a commit that git does not know fails instead of passing the repeat check" {
+	git tag v26.12.2
+	for sha in 0123456789abcdef0123456789abcdef01234567 deadbeef; do
+		SHA=$sha run "$SCRIPTS/get-next-release-tag.sh"
+		echo "$output"
+		[ "$status" -ne 0 ]
+		[[ "$output" == *"$sha is not a commit"* ]]
+		[[ "$output" != *"next tag"* ]]
+	done
+}
+
+@test "a failure to list the tags is not taken as no tags" {
+	git tag v26.12.2
+	# A git that fails to list the tags at a commit
+	mkdir -p "$BATS_TEST_TMPDIR/bin"
+	printf '#!/bin/bash
+[[ " $* " == *" --points-at "* ]] && exit 1
+exec %q "$@"
+' "$(command -v git)" >"$BATS_TEST_TMPDIR/bin/git"
+	chmod +x "$BATS_TEST_TMPDIR/bin/git"
+	PATH=$BATS_TEST_TMPDIR/bin:$PATH next_tag
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"cannot list the tags"* ]]
+	[[ "$output" != *"next tag"* ]]
+}

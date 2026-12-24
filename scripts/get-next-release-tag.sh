@@ -19,10 +19,16 @@ RELEASE_DATE=$(date -d "${RELEASE_DATE:-today}" +%F)
 
 # Print the release tags (vX.Y.Z) of the given tag list arguments, oldest first.
 # The pattern of git only narrows the list: "v25.10.*" also matches "v25.10.1-rc1".
+# A failure of git, such as for a commit it does not know, is a failure: no tags at all
+# would let the same commit be released twice.
 release_tags() {
-	local series_regex=$1
+	local series_regex=$1 tags
 	shift
-	git tag --list --sort=version:refname "$@" | grep -E "^${series_regex}\.[0-9]+$" || true
+	if ! tags=$(git tag --list --sort=version:refname "$@"); then
+		echo "ERROR: cannot list the tags: git tag --list $*" >&2
+		return 1
+	fi
+	grep -E "^${series_regex}\.[0-9]+$" <<<"$tags" || true
 }
 
 if [[ "$BRANCH" == "main" ]]; then
@@ -47,8 +53,16 @@ else
 fi
 
 if [[ "$SHA" != "none" ]]; then
+	# git tag --points-at lists nothing for a full SHA that it does not have, which would
+	# pass the check below
+	if ! git rev-parse -q --verify "$SHA^{commit}" >/dev/null; then
+		echo "ERROR: $SHA is not a commit of this repository, fetch it with its tags first" >&2
+		exit 1
+	fi
 	RELEASED_AS=""
-	for TAG in $(release_tags "$SERIES_REGEX" --points-at "$SHA" "$TAG_PATTERN"); do
+	# Not in the list of the loop, where a failure would be ignored
+	TAGS=$(release_tags "$SERIES_REGEX" --points-at "$SHA" "$TAG_PATTERN")
+	for TAG in $TAGS; do
 		if [[ " $LTS_SERIES " != *" ${TAG%.*} "* ]]; then
 			RELEASED_AS="${RELEASED_AS:+$RELEASED_AS }$TAG"
 		fi
@@ -77,7 +91,8 @@ if [[ "$BRANCH" == "main" ]]; then
 	# Versions only go up: after a release ahead of its week, such as v26.12.4 with no
 	# v26.12.2, the free number of an earlier week is older than the last release.
 	LAST_TAG=""
-	for TAG in $(release_tags "$SERIES_REGEX" "$TAG_PATTERN"); do
+	TAGS=$(release_tags "$SERIES_REGEX" "$TAG_PATTERN")
+	for TAG in $TAGS; do
 		if [[ " $LTS_SERIES " != *" ${TAG%.*} "* ]]; then
 			LAST_TAG=$TAG
 		fi
