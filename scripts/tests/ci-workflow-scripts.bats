@@ -174,6 +174,7 @@ release_body() {
 @test "the release lists the images that were built" {
 	IMAGE_BUILD_RESULT=success IMAGE_TAG=26.12.3 release_body
 	[ "$status" -eq 0 ]
+	[ "${lines[0]}" = "Telemetry Forge Agent v26.12.3 release" ]
 	[[ "$output" == *"Version: 26.12.3"* ]]
 	[[ "$output" == *"Linux: ubuntu/24.04, centos/7"* ]]
 	[[ "$output" == *"  - ghcr.io/example/ubi:26.12.3"* ]]
