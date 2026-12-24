@@ -147,7 +147,7 @@ elif [[ ${#linux_targets[@]} -gt 0 ]]; then
 fi
 
 if [[ ${#unknown[@]} -gt 0 ]]; then
-	errors+=("Unknown keyword: ${unknown[*]}. Valid keywords are container=, linux=, windows and macos.")
+	errors+=("Unknown keyword: ${unknown[*]}. Valid keywords are container=, linux=, windows, macos, macosx and osx.")
 fi
 if [[ ${#invalid[@]} -gt 0 ]]; then
 	errors+=("Unknown container platform: ${invalid[*]}. Valid values are ${VALID_PLATFORMS[*]} and all.")

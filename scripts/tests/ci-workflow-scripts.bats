@@ -73,6 +73,8 @@ parse() {
 	[[ "$output" == *"should_run=false"* ]]
 	[[ "$output" == *"container=false"* ]]
 	[[ "$output" == *"error=Unknown keyword: windws."* ]]
+	# Every keyword that the parser accepts is named
+	[[ "$output" == *"windows, macos, macosx and osx."* ]]
 }
 
 @test "linux= or container= without a value is reported and nothing is built" {
