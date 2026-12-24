@@ -61,6 +61,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
+          persist-credentials: false
 
       - name: Ensure we apply specific version from tag
         run: ./scripts/setup-code.sh
@@ -101,7 +102,7 @@ jobs:
       - name: Get Date
         id: get-date
         run: |
-          echo "date=$(/bin/date -u "+%Y%m%d")" >> $GITHUB_OUTPUT
+          echo "date=$(/bin/date -u "+%Y%m%d")" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: Ensure we have the build directory
