@@ -62,7 +62,7 @@ next_tag() {
 	[[ "$output" == *" is v26.4.11" ]]
 }
 
-@test "an LTS commit is not released again when its branch has newer commits" {
+@test "an LTS commit is released again with a louder warning when its branch has newer commits" {
 	git tag v26.4.10
 	released=$(git rev-parse HEAD)
 	git commit -q --allow-empty -m second
@@ -70,13 +70,12 @@ next_tag() {
 	export BRANCH=release/26.4-lts TAG_PREFIX='v26.4*'
 	SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
 	echo "$output"
-	[ "$status" -ne 0 ]
-	[[ "$output" == *"::error::"*"already released as: v26.4.10"*"No newer commit has passed"* ]]
-	[[ "$output" != *" is v26.4.11"* ]]
-	ALLOW_REPEAT=true SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
 	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"*"already released as: v26.4.10"*"release/26.4-lts has newer commits and none of them has passed its tests"* ]]
+	[[ "$output" != *"::error::"* ]]
+	[[ "$output" != *"still the head of the branch"* ]]
 	[[ "$output" == *" is v26.4.11" ]]
-	# A newer commit that has not been released is fine
+	# A newer commit that has not been released gets no warning
 	next_tag
 	[ "$status" -eq 0 ]
 	[[ "$output" != *"already released"* ]]
@@ -89,15 +88,18 @@ next_tag() {
 	git commit -q --allow-empty -m second
 	git update-ref refs/remotes/origin/release/26.4-lts HEAD
 	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' SHA=$released run "$SCRIPTS/get-next-release-tag.sh"
-	[ "$status" -ne 0 ]
-	[[ "$output" == *"No newer commit has passed"* ]]
+	echo "$output"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"*"has newer commits and none of them has passed its tests"* ]]
 }
 
-@test "an LTS commit is not released again when its branch cannot be found" {
+@test "an LTS commit is released again when its branch cannot be found" {
 	git tag v26.4.10
 	BRANCH=release/26.4-lts TAG_PREFIX='v26.4*' next_tag
-	[ "$status" -ne 0 ]
-	[[ "$output" == *"cannot find branch release/26.4-lts"* ]]
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"::warning::"*"Cannot find branch release/26.4-lts to check for newer commits"* ]]
+	[[ "$output" != *"still the head of the branch"* ]]
+	[[ "$output" == *" is v26.4.11" ]]
 }
 
 @test "an LTS series does not take the tags of a longer one" {
