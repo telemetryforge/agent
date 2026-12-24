@@ -20,6 +20,36 @@ function ensure_variables_set() {
 }
 
 function skipIfNotLinux() {
+	if [[ "$(uname -s)" != "Linux" ]]; then
+		skip 'Skipping test: not running on Linux'
+	fi
+}
+
+function skipIfPackageNotInstalled() {
+	if [[ "${TELEMETRY_FORGE_AGENT_PACKAGE_INSTALLED:-}" != "true" ]]; then
+		skip 'Skipping test: package not installed'
+	fi
+}
+
+function skipIfCentos6() {
+	if [[ -f /etc/redhat-release ]] && grep -qi "centos.*6" /etc/redhat-release; then
+		skip 'Skipping test: detected CentOS 6'
+	elif [[ -f /etc/centos-release ]] && grep -qi "centos.*6" /etc/centos-release; then
+		skip 'Skipping test: detected CentOS 6'
+	fi
+}
+
+function skipIfNotCentos6() {
+	if [[ -f /etc/redhat-release ]] && grep -qi "centos.*6" /etc/redhat-release; then
+		echo "CentOS 6 detected"
+	elif [[ -f /etc/centos-release ]] && grep -qi "centos.*6" /etc/centos-release; then
+		echo "CentOS 6 detected"
+	else
+		skip 'Skipping test: not CentOS 6'
+	fi
+}
+
+function skipIfNotWindows() {
     if [[ "${OSTYPE:-}" != "msys" ]]; then
         skip "Skipping test: not running on Windows"
     fi
@@ -35,11 +65,11 @@ function skipIfNotMacOS() {
 }
 
 function skipIfNotContainer() {
-	if [ -z "${FLUENTDO_AGENT_IMAGE}" ]; then
-        skip "Skipping test: FLUENTDO_AGENT_IMAGE not set"
+	if [ -z "${TELEMETRY_FORGE_AGENT_IMAGE}" ]; then
+        skip "Skipping test: TELEMETRY_FORGE_AGENT_IMAGE not set"
     fi
-    if [ -z "${FLUENTDO_AGENT_TAG}" ]; then
-        fail "FLUENTDO_AGENT_TAG not set"
+    if [ -z "${TELEMETRY_FORGE_AGENT_TAG}" ]; then
+        fail "TELEMETRY_FORGE_AGENT_TAG not set"
     fi
 	CONTAINER_RUNTIME=${CONTAINER_RUNTIME:-docker}
 	# All container tests assume Docker is available and can run containers
@@ -202,14 +232,22 @@ function helmTeardown() {
 # Starts fluent-bit in the background, redirecting output to a temp file
 # Sets FB_PID and FB_LOG as global variables
 function startFluentBit() {
-    FB_LOG=$(mktemp)
+    if [[ -z "${FLUENT_BIT_BINARY:-}" ]]; then
+        if [[ $(type -t fail) == function ]]; then
+            fail "FLUENT_BIT_BINARY not set, cannot start Fluent Bit"
+        else
+            echo "ERROR: FLUENT_BIT_BINARY not set, cannot start Fluent Bit" >&2
+        fi
+        return 1
+    fi
+    FB_LOG=$(mktemp "${TMPDIR:-/tmp}/fluent-bit-log.XXXXXX")
     "$FLUENT_BIT_BINARY" "$@" > "$FB_LOG" 2>&1 &
     FB_PID=$!
 	echo "Started $FLUENT_BIT_BINARY with PID $FB_PID and log file $FB_LOG: $*"
 }
 
 # After a successful match, call this to record the current log position.
-# Future calls to waitForOutput can then only check for new output since this point
+# Future calls to waitForNewOutput can then only check for new output since this point
 function markLogPosition() {
 	if [[ -z "${FB_LOG:-}" ]]; then
 		fail "FB_LOG not set, cannot mark log position"
@@ -240,7 +278,8 @@ function waitForOutputFromOffset() {
 	fi
 
     while (( elapsed < timeout )); do
-        if tail -c +"$((offset + 1))" "$FB_LOG" 2>/dev/null | grep -qE "$pattern"; then
+        # Not a pipe: with pipefail, tail fails with SIGPIPE when grep -q stops reading at the first match
+        if grep -qE "$pattern" < <(tail -c +"$((offset + 1))" "$FB_LOG" 2>/dev/null); then
             return 0
         fi
 
@@ -273,11 +312,13 @@ function waitForNewOutput() {
 # Cleanup function to kill fluent-bit and remove temp files
 function stopFluentBit() {
     if [[ -n "${FB_PID:-}" ]] && kill -0 "$FB_PID" 2>/dev/null; then
-        kill -9 "$FB_PID"
+        # The process can end between the check and the kill
+        kill -9 "$FB_PID" 2>/dev/null || true
         wait "$FB_PID" 2>/dev/null || true
     fi
     if [[ -n "${FB_LOG:-}" ]]; then
         rm -f "$FB_LOG"
     fi
+    unset FB_PID FB_LOG
 	resetLogPosition
 }

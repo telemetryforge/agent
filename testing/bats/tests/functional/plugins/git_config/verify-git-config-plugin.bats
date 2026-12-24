@@ -6,6 +6,7 @@ ensure_variables_set BATS_SUPPORT_ROOT BATS_ASSERT_ROOT BATS_FILE_ROOT FLUENT_BI
 load "$BATS_SUPPORT_ROOT/load.bash"
 load "$BATS_ASSERT_ROOT/load.bash"
 load "$BATS_FILE_ROOT/load.bash"
+load "$BATS_TEST_DIRNAME/git-config-helpers.bash"
 
 # bats file_tags=functional
 teardown() {
@@ -25,27 +26,6 @@ teardown() {
 #
 # We want to set up a simple local repo we can always access and then confirm
 # the various configuration options for the git_config plugin work as expected.
-
-setupRepo() {
-    local repoDir=${1:-"$BATS_TEST_TMPDIR/repo"}
-    rm -rf "${repoDir:?}"/
-    mkdir -p "$repoDir"
-    pushd "$repoDir"
-        git init
-        
-        git config user.name "Test User"
-        git config user.email "ignore@telemetryforge.io"
-
-        cp "$BATS_TEST_DIRNAME/resources/"*.yaml .
-        git add .
-        git commit -m "Initial commit"
-
-        # We do this here so it does not fail on older git versions after initialising the repo
-        git branch -M main
-        
-        echo "Made initial commit with SHA '$(git rev-parse HEAD)'"
-    popd
-}
 
 setup() {
     # Remove any old instances
@@ -111,13 +91,15 @@ setup() {
 
     # Make a new commit to the repository with the updated configuration
     pushd "$GIT_REPO_PATH"
-        sed -i "s/$initialMessage/$updatedMessage/" fluent-bit-no-exit.yaml
+        # Write a new file, as the in-place option of sed differs on macOS
+        sed "s/$initialMessage/$updatedMessage/" fluent-bit-no-exit.yaml > fluent-bit-no-exit.yaml.new
+        mv fluent-bit-no-exit.yaml.new fluent-bit-no-exit.yaml
         cat fluent-bit-no-exit.yaml
         git add .
         git commit -m "Update configuration"
         echo "Made new commit with SHA '$(git rev-parse HEAD)'"
     popd
-    
+
     # We then check the output to confirm the new commit was detected and the configuration was switched to the updated one
     waitForNewOutput "$updatedMessage" 30
     markLogPosition
