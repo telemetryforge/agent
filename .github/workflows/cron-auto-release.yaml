@@ -57,6 +57,7 @@ jobs:
           # All tags and their commits are needed to find the next tag
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
 
       - name: 25.10 run
         if: github.event_name == 'schedule' && github.event.schedule=='0 14 1 * *'
@@ -114,10 +115,13 @@ jobs:
 
       - name: Debug
         run: |
-          echo "SHA: ${{ steps.get-commit.outputs.sha }}"
-          echo "Run ID: ${{ steps.get-commit.outputs.run-id }}"
-          echo "Run URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.get-commit.outputs.run-id }}"
+          echo "SHA: ${STEPS_GET_COMMIT_OUTPUTS_SHA}"
+          echo "Run ID: ${STEPS_GET_COMMIT_OUTPUTS_RUN_ID}"
+          echo "Run URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${STEPS_GET_COMMIT_OUTPUTS_RUN_ID}"
         shell: bash
+        env:
+          STEPS_GET_COMMIT_OUTPUTS_SHA: ${{ steps.get-commit.outputs.sha }}
+          STEPS_GET_COMMIT_OUTPUTS_RUN_ID: ${{ steps.get-commit.outputs.run-id }}
 
       # Done in this job as the other one checks out the commit to release, which can have older scripts
       - name: Get the tag name
@@ -170,6 +174,8 @@ jobs:
           fetch-tags: true
           # Need full history
           fetch-depth: 0
+          # The PAT must persist so the later git push can use it
+          persist-credentials: true # zizmor: ignore[artipacked]
 
       - name: Check if tag already exists
         run: |
@@ -186,11 +192,15 @@ jobs:
       # The tag must be pushed using a PAT to ensure workflows then run.
       - name: Create tag
         run: |
-          git tag ${{ needs.find-last-good.outputs.tag-name }}
+          git tag "$TAG_NAME"
         shell: bash
+        env:
+          TAG_NAME: ${{ needs.find-last-good.outputs.tag-name }}
 
       - name: Push tag
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry-run }}
         run: |
-          git push origin ${{ needs.find-last-good.outputs.tag-name }}
+          git push origin "$TAG_NAME"
         shell: bash
+        env:
+          TAG_NAME: ${{ needs.find-last-good.outputs.tag-name }}
