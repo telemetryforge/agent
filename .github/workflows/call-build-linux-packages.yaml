@@ -62,6 +62,8 @@ jobs:
       fail-fast: false
       matrix:
         distro: ${{ fromJson(inputs.target-matrix) }}
+    env:
+      HAS_DOCKERHUB_TOKEN: ${{ secrets.dockerhub-token != '' }}
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -73,6 +75,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           repository: telemetryforge/agent
+          persist-credentials: false
 
       - name: Ensure we apply specific version from tag
         run: ./scripts/setup-code.sh
@@ -102,7 +105,8 @@ jobs:
           distro: "${{ matrix.distro }}"
 
       - name: Log in to docker.io for authorised pulls
-        if: inputs.dockerhub-username != ''
+        # The token is not available to pull requests from forks
+        if: ${{ inputs.dockerhub-username != '' && env.HAS_DOCKERHUB_TOKEN == 'true' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ inputs.dockerhub-username }}
@@ -118,7 +122,7 @@ jobs:
       # Use the upstream packaging script to keep consistent and up-to-date
       - name: ${{ matrix.distro }} artefacts
         run: |
-          rm -rf source/packaging/packages/${{ matrix.distro }}/agent/
+          rm -rf "source/packaging/packages/${MATRIX_DISTRO}/agent/"
           set
           chmod +x ./build.sh
           ./build.sh
@@ -126,6 +130,7 @@ jobs:
           FLB_DISTRO: ${{ matrix.distro }}
           FLB_OUT_DIR: agent
           FLB_NIGHTLY_BUILD: ${{ inputs.nightly-build-info }}
+          MATRIX_DISTRO: ${{ matrix.distro }}
           # Optionally use separate caches for PRs to mainline
           # CACHE_ID: ${{ github.event_name != 'pull_request' && 'main' || 'pr' }}
         working-directory: source/packaging
@@ -146,8 +151,10 @@ jobs:
 
       - name: List packages
         continue-on-error: true
-        run: ls -lR source/packaging/packages/${{ matrix.distro }}/agent
+        run: ls -lR "source/packaging/packages/${MATRIX_DISTRO}/agent"
         shell: bash
+        env:
+          MATRIX_DISTRO: ${{ matrix.distro }}
 
       - name: Debug package structure
         continue-on-error: true

@@ -23,10 +23,10 @@ on:
         type: string
         default: ""
       platforms:
-        description: JSON array of platforms to build (e.g. '["amd64"]' or '["amd64", "arm64", "s390x"]').
+        description: JSON array of platforms to build (e.g. '["amd64"]'). Only those in `container_platforms` of build-config.json are built, which defaults to amd64, arm64 and s390x when it is not set. A blank input builds all of them; a list that leaves none of them, including `[]`, fails.
         required: false
         type: string
-        default: '["amd64", "arm64", "s390x"]'
+        default: ""
     secrets:
       cosign_private_key:
         description: The optional Cosign key to use for signing the images.
@@ -60,13 +60,41 @@ jobs:
       contents: read
     uses: ./.github/workflows/call-get-image-base-names.yaml
 
+  # The platforms differ per branch, so they come from build-config.json of the commit being built.
+  resolve-platforms:
+    name: Resolve container platforms
+    runs-on: ${{ vars.LINUX_AMD_RUNNER || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+    outputs:
+      platforms: ${{ steps.get-platforms.outputs.platforms }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: ${{ env.STEP_SECURITY_EGRESS_POLICY }}
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Get the platforms to build
+        id: get-platforms
+        run: ./scripts/get-container-platforms.sh
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.platforms }}
+
   build-ubi-single-arch-container-images:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJson(inputs.platforms) }}
+        platform: ${{ fromJson(needs.resolve-platforms.outputs.platforms) }}
     needs:
       - resolve-image-bases
+      - resolve-platforms
     uses: ./.github/workflows/call-build-container-single-arch.yaml
     permissions:
       contents: read
@@ -86,9 +114,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJson(inputs.platforms) }}
+        platform: ${{ fromJson(needs.resolve-platforms.outputs.platforms) }}
     needs:
       - resolve-image-bases
+      - resolve-platforms
     uses: ./.github/workflows/call-build-container-single-arch.yaml
     permissions:
       contents: read
