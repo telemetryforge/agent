@@ -356,7 +356,7 @@ jobs:
       id-token: write
     name: Update documentation on release
     # latest commit, updated by cron-update-docs-workflow-pin.yaml
-    uses: telemetryforge/documentation/.github/workflows/call-add-mapping-version.yaml@22ab1e2f40c0c20b59beb1db70ce804b61b8b719 # main # zizmor: ignore[ref-version-mismatch] tracks main, updated by cron-update-docs-workflow-pin
+    uses: telemetryforge/documentation/.github/workflows/call-add-mapping-version.yaml@ddc4eeaa78f35a68db688372cf0e4084898fead5 # main # zizmor: ignore[ref-version-mismatch] tracks main, updated by cron-update-docs-workflow-pin
     with:
       agent-version: ${{ needs.get-meta.outputs.version }}
       oss-version: ${{ needs.get-meta.outputs.oss-version }}

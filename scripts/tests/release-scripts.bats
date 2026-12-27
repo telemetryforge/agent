@@ -276,6 +276,41 @@ check_packages() {
 	done
 }
 
+@test "the default version in the BATS README is updated, and the README is optional" {
+	for name in TELEMETRY_FORGE FLUENTDO; do
+		root="$BATS_TEST_TMPDIR/readme-$name"
+		mkdir -p "$root/scripts" "$root/testing/bats"
+		version="${name}_AGENT_VERSION"
+		printf '#!/bin/bash\n' >"$root/scripts/setup-code.sh"
+		chmod +x "$root/scripts/setup-code.sh"
+		printf 'FROM registry.access.redhat.com/ubi10:10.3 AS base-builder\n' >"$root/Dockerfile.ubi"
+		printf 'FROM debian:trixie-slim AS base-builder\n' >"$root/Dockerfile.debian"
+		touch "$root/install.sh" "$root/testing/bats/run-bats.sh" "$root/testing/bats/run-package-functional-tests.sh"
+		readme="$root/testing/bats/README.md"
+		printf -- '- `%s` (default: `26.7.2`)\n' "$version" >"$readme"
+		printf -- '- `KIND_VERSION` (default: `v1.34.0`)\n' >>"$readme"
+		printf -- '- `%s_AGENT_WINDOWS_VERSION` (MSI version to test; default: latest GitHub release)\n' "$name" >>"$readme"
+		printf -- '%s_AGENT_WINDOWS_VERSION=26.11.5 \\\n' "$name" >>"$readme"
+		printf -- '- `%s` (default: `26.7.2`)\n' "$version" >>"$readme"
+
+		REPO_ROOT="$root" NEW_TELEMETRY_FORGE_AGENT_VERSION=v4.5.6 run "$SCRIPTS/update-version.sh"
+		echo "$output"
+		[ "$status" -eq 0 ]
+		cat "$readme"
+		[ "$(grep -cxF -- "- \`$version\` (default: \`4.5.6\`)" "$readme")" -eq 2 ]
+		grep -qxF -- '- `KIND_VERSION` (default: `v1.34.0`)' "$readme"
+		grep -qxF -- "- \`${name}_AGENT_WINDOWS_VERSION\` (MSI version to test; default: latest GitHub release)" "$readme"
+		grep -qxF -- "${name}_AGENT_WINDOWS_VERSION=26.11.5 \\" "$readme"
+
+		# The LTS branches get this script from main but have no such README
+		rm "$readme"
+		REPO_ROOT="$root" NEW_TELEMETRY_FORGE_AGENT_VERSION=v4.5.6 run "$SCRIPTS/update-version.sh"
+		echo "$output"
+		[ "$status" -eq 0 ]
+		[ ! -e "$readme" ]
+	done
+}
+
 @test "workflows do not negate inputs as text" {
 	# github.event.inputs holds text, so !'false' is false and the option cannot be turned off
 	run grep -rnE '![[:space:]]*github\.event\.inputs\.' "$SCRIPTS/../.github/workflows" --include='*.y*ml'
